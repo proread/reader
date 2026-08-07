@@ -1,0 +1,253 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:is(.dark *));
+
+:root {
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.141 0.005 285.823);
+  --sidebar: oklch(0.977 0.001 286);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.141 0.005 285.823);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.141 0.005 285.823);
+  --primary: oklch(0.21 0.006 285.885);
+  --primary-foreground: oklch(0.985 0.002 247.839);
+  --secondary: oklch(0.967 0.001 286.375);
+  --secondary-foreground: oklch(0.21 0.006 285.885);
+  --muted: oklch(0.967 0.001 286.375);
+  --muted-foreground: oklch(0.552 0.016 285.938);
+  --accent: oklch(0.967 0.001 286.375);
+  --accent-foreground: oklch(0.21 0.006 285.885);
+  --destructive: oklch(0.577 0.245 27.325);
+  --border: oklch(0.945 0.003 286.32);
+  --input: oklch(0.92 0.004 286.32);
+  --ring: oklch(0.705 0.015 286.067);
+  --radius: 0.625rem;
+}
+
+.dark {
+  --background: oklch(0.195 0.005 285);
+  --foreground: oklch(0.985 0.002 247.839);
+  --sidebar: oklch(0.16 0.004 285);
+  --card: oklch(0.225 0.005 285);
+  --card-foreground: oklch(0.985 0.002 247.839);
+  --popover: oklch(0.19 0.005 285);
+  --popover-foreground: oklch(0.985 0.002 247.839);
+  --primary: oklch(0.985 0.002 247.839);
+  --primary-foreground: oklch(0.21 0.006 285.885);
+  --secondary: oklch(0.3 0.006 286.033);
+  --secondary-foreground: oklch(0.985 0.002 247.839);
+  --muted: oklch(0.3 0.006 286.033);
+  --muted-foreground: oklch(0.705 0.015 286.067);
+  --accent: oklch(0.3 0.006 286.033);
+  --accent-foreground: oklch(0.985 0.002 247.839);
+  --destructive: oklch(0.577 0.245 27.325);
+  --border: oklch(0.25 0.005 286.033);
+  --input: oklch(0.3 0.006 286.033);
+  --ring: oklch(0.552 0.016 285.938);
+}
+
+/* Soft dark — easier on the eyes than full dark, slightly warm tones */
+.soft-dark {
+  --background: oklch(0.245 0.008 270);
+  --foreground: oklch(0.90 0.012 90);
+  --sidebar: oklch(0.225 0.008 270);
+  --card: oklch(0.275 0.008 270);
+  --card-foreground: oklch(0.90 0.012 90);
+  --popover: oklch(0.275 0.008 270);
+  --popover-foreground: oklch(0.90 0.012 90);
+  --primary: oklch(0.78 0.10 75);
+  --primary-foreground: oklch(0.20 0.008 270);
+  --secondary: oklch(0.32 0.008 270);
+  --secondary-foreground: oklch(0.90 0.012 90);
+  --muted: oklch(0.32 0.008 270);
+  --muted-foreground: oklch(0.68 0.012 90);
+  --accent: oklch(0.34 0.008 270);
+  --accent-foreground: oklch(0.90 0.012 90);
+  --destructive: oklch(0.62 0.20 27);
+  --border: oklch(0.295 0.008 270);
+  --input: oklch(0.32 0.008 270);
+  --ring: oklch(0.55 0.05 270);
+}
+
+/* Soft light — paper-like off-white, gentler contrast than pure light */
+.soft-light {
+  --background: oklch(0.972 0.006 90);
+  --foreground: oklch(0.32 0.012 270);
+  --sidebar: oklch(0.95 0.006 90);
+  --card: oklch(0.965 0.006 90);
+  --card-foreground: oklch(0.32 0.012 270);
+  --popover: oklch(0.965 0.006 90);
+  --popover-foreground: oklch(0.32 0.012 270);
+  --primary: oklch(0.45 0.10 250);
+  --primary-foreground: oklch(0.98 0.006 90);
+  --secondary: oklch(0.92 0.006 90);
+  --secondary-foreground: oklch(0.32 0.012 270);
+  --muted: oklch(0.93 0.006 90);
+  --muted-foreground: oklch(0.50 0.010 270);
+  --accent: oklch(0.91 0.010 90);
+  --accent-foreground: oklch(0.32 0.012 270);
+  --destructive: oklch(0.55 0.22 27);
+  --border: oklch(0.905 0.008 90);
+  --input: oklch(0.86 0.008 90);
+  --ring: oklch(0.55 0.08 250);
+}
+
+/* Ghostty — inspired by Ghostty terminal's default dark look */
+.ghostty {
+  --background: oklch(0.205 0.004 250);
+  --foreground: oklch(0.88 0.010 85);
+  --sidebar: oklch(0.185 0.004 250);
+  --card: oklch(0.235 0.004 250);
+  --card-foreground: oklch(0.88 0.010 85);
+  --popover: oklch(0.235 0.004 250);
+  --popover-foreground: oklch(0.88 0.010 85);
+  --primary: oklch(0.78 0.13 60);
+  --primary-foreground: oklch(0.18 0.004 250);
+  --secondary: oklch(0.30 0.004 250);
+  --secondary-foreground: oklch(0.88 0.010 85);
+  --muted: oklch(0.30 0.004 250);
+  --muted-foreground: oklch(0.65 0.010 85);
+  --accent: oklch(0.32 0.004 250);
+  --accent-foreground: oklch(0.88 0.010 85);
+  --destructive: oklch(0.62 0.22 25);
+  --border: oklch(0.26 0.004 250);
+  --input: oklch(0.30 0.004 250);
+  --ring: oklch(0.55 0.08 60);
+}
+
+.solarized-light {
+  --background: oklch(0.973 0.021 95);
+  --foreground: oklch(0.531 0.03 194);
+  --sidebar: oklch(0.94 0.021 95);
+  --card: oklch(0.933 0.021 95);
+  --card-foreground: oklch(0.531 0.03 194);
+  --popover: oklch(0.933 0.021 95);
+  --popover-foreground: oklch(0.531 0.03 194);
+  --primary: oklch(0.57 0.14 245);
+  --primary-foreground: oklch(0.973 0.021 95);
+  --secondary: oklch(0.91 0.021 95);
+  --secondary-foreground: oklch(0.531 0.03 194);
+  --muted: oklch(0.91 0.021 95);
+  --muted-foreground: oklch(0.58 0.025 194);
+  --accent: oklch(0.9 0.025 95);
+  --accent-foreground: oklch(0.531 0.03 194);
+  --destructive: oklch(0.54 0.22 25);
+  --border: oklch(0.875 0.025 95);
+  --input: oklch(0.82 0.025 95);
+  --ring: oklch(0.57 0.14 245);
+}
+
+* {
+  border-color: var(--border);
+}
+
+body {
+  background-color: var(--background);
+  color: var(--foreground);
+  margin: 0;
+  overflow: hidden;
+  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+
+/* Drag region for frameless window */
+.drag-region {
+  -webkit-app-region: drag;
+}
+.no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* Chat prose link styling */
+.prose a {
+  color: oklch(0.7 0.15 250);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.prose a:hover {
+  color: oklch(0.8 0.15 250);
+}
+
+/* xterm overrides */
+.xterm {
+  padding: 10px 8px;
+}
+/* xterm paints the viewport with the theme background at creation time and
+   doesn't reliably repaint it on live theme changes — a stale near-black
+   layer framed the terminal. The TerminalPanel wrapper already carries the
+   theme background, so let it show through. */
+.xterm-viewport {
+  background-color: transparent !important;
+}
+
+/* Reading prose — the center pane is for reading; give it book typography.
+   Shell chrome stays in the system sans. */
+.reading-prose {
+  font-family: Charter, 'Iowan Old Style', 'Palatino', Georgia, 'Source Serif 4', serif;
+  font-size: 1.0625rem;
+  line-height: 1.75;
+  letter-spacing: 0.001em;
+}
+.reading-prose code, .reading-prose pre {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* [cite:...] tokens in the markdown editor — visually a link, but the raw text
+   stays editable; opens on Cmd+click */
+.md-cite-token {
+  color: var(--primary) !important;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: color-mix(in oklch, var(--primary) 45%, transparent);
+  cursor: pointer;
+}
+
+/* Zen mode: fade left/right panels when cursor is idle in center */
+.zen-fadeable {
+  transition: opacity 300ms ease;
+}
+.zen-faded {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Keep selections visible while the pointer is on the selection toolbar:
+   Chromium renders an unfocused selection with a washed-out system colour
+   unless ::selection is styled explicitly. */
+::selection {
+  background: color-mix(in srgb, var(--primary) 30%, transparent);
+  color: inherit;
+}
+
+/* The word being read aloud. Painted with the CSS Custom Highlight API, so it
+   sits over the chapter without touching the DOM the annotation painter and
+   React are both already writing to. */
+::highlight(proread-speech) {
+  background: color-mix(in srgb, var(--primary) 28%, transparent);
+  color: var(--foreground);
+}
+
+/* The passage the reader was sent to, or is listening to.
+   Nothing here affects layout. The old style added a left border and left
+   padding, so the text jumped sideways every time a passage was highlighted —
+   once per block while reading aloud, which is impossible to ignore. The
+   accent bar is drawn as an inset shadow instead, and the wash sits behind the
+   text, so applying and removing the class moves nothing. */
+.highlight-chunk {
+  background: var(--reading-highlight);
+  box-shadow: inset 3px 0 0 0 var(--reading-highlight-accent);
+  border-radius: 3px;
+  transition: background 500ms ease, box-shadow 500ms ease;
+}
+
+:root {
+  --reading-highlight: color-mix(in srgb, var(--primary) 10%, transparent);
+  --reading-highlight-accent: color-mix(in srgb, var(--primary) 45%, transparent);
+}
+
+/* Dark themes need a lighter touch: the same mix over a dark page reads as a
+   muddy block rather than a highlight. */
+.dark, .soft-dark, .ghostty {
+  --reading-highlight: color-mix(in srgb, var(--primary) 16%, transparent);
+  --reading-highlight-accent: color-mix(in srgb, var(--primary) 60%, transparent);
+}

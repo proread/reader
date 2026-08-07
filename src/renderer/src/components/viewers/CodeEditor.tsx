@@ -1,0 +1,289 @@
+/**
+ * The text editor, on CodeMirror 6.
+ *
+ * Replaces Monaco, which is a full IDE — a few megabytes of workers, language
+ * services and features this app never uses, for editing markdown notes. It
+ * also insisted on its own theme, so the editor stayed dark while the rest of
+ * the app was in Soft Light.
+ *
+ * Themed from the app's CSS variables, so it follows whatever theme is set
+ * without a per-theme definition here.
+ */
+
+import React, { useEffect, useRef } from 'react'
+import { EditorState, Compartment, type Extension } from '@codemirror/state'
+import {
+  EditorView,
+  keymap,
+  lineNumbers,
+  highlightActiveLine,
+  highlightActiveLineGutter,
+  drawSelection,
+  rectangularSelection,
+  Decoration,
+  ViewPlugin,
+  type DecorationSet,
+  type ViewUpdate,
+} from '@codemirror/view'
+import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
+import { syntaxHighlighting, defaultHighlightStyle, bracketMatching, foldGutter, foldKeymap } from '@codemirror/language'
+import { markdown } from '@codemirror/lang-markdown'
+import { json } from '@codemirror/lang-json'
+import { languages } from '@codemirror/language-data'
+import { searchKeymap, highlightSelectionMatches } from '@codemirror/search'
+import { vim } from '@replit/codemirror-vim'
+
+const CITATION_RE = /\[cite:([a-f0-9]+):((?:pdf|epub|html|youtube)-block-\d+)\]/g
+
+/** Marks `[cite:…]` tokens so they read as links. The token stays in the text —
+ *  hiding it would make the cursor and selection behave oddly. */
+const citationMark = Decoration.mark({ class: 'md-cite-token' })
+
+const citationHighlighter = ViewPlugin.fromClass(
+  class {
+    decorations: DecorationSet
+    constructor(view: EditorView) {
+      this.decorations = this.build(view)
+    }
+    update(update: ViewUpdate) {
+      if (update.docChanged || update.viewportChanged) this.decorations = this.build(update.view)
+    }
+    build(view: EditorView): DecorationSet {
+      const marks: any[] = []
+      // Only the visible ranges: a long note should not be rescanned whole on
+      // every keystroke.
+      for (const { from, to } of view.visibleRanges) {
+        const text = view.state.doc.sliceString(from, to)
+        CITATION_RE.lastIndex = 0
+        let match: RegExpExecArray | null
+        while ((match = CITATION_RE.exec(text)) !== null) {
+          marks.push(citationMark.range(from + match.index, from + match.index + match[0].length))
+        }
+      }
+      return Decoration.set(marks, true)
+    }
+  },
+  { decorations: (plugin) => plugin.decorations }
+)
+
+/** The citation under a document position, if any. */
+function citationAt(view: EditorView, pos: number): { hash: string; blockId: string } | null {
+  const line = view.state.doc.lineAt(pos)
+  CITATION_RE.lastIndex = 0
+  let match: RegExpExecArray | null
+  while ((match = CITATION_RE.exec(line.text)) !== null) {
+    const start = line.from + match.index
+    if (pos >= start && pos < start + match[0].length) {
+      return { hash: match[1], blockId: match[2] }
+    }
+  }
+  return null
+}
+
+/**
+ * Colours come from the app's CSS variables rather than a fixed palette, so
+ * the editor matches the current theme.
+ */
+const appTheme = EditorView.theme({
+  '&': {
+    height: '100%',
+    fontSize: '14px',
+    backgroundColor: 'var(--background)',
+    color: 'var(--foreground)',
+  },
+  '.cm-content': {
+    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+    lineHeight: '1.7',
+    padding: '16px 0',
+    caretColor: 'var(--foreground)',
+  },
+  '.cm-gutters': {
+    backgroundColor: 'var(--background)',
+    color: 'var(--muted-foreground)',
+    border: 'none',
+  },
+  '.cm-activeLineGutter': { backgroundColor: 'transparent', color: 'var(--foreground)' },
+  '.cm-activeLine': { backgroundColor: 'color-mix(in srgb, var(--muted) 45%, transparent)' },
+  '.cm-selectionBackground, &.cm-focused .cm-selectionBackground, ::selection': {
+    backgroundColor: 'color-mix(in srgb, var(--primary) 25%, transparent)',
+  },
+  '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'var(--foreground)' },
+  '.cm-scroller': { overflow: 'auto' },
+  '.cm-panels, .cm-vim-panel': {
+    backgroundColor: 'var(--card)',
+    color: 'var(--muted-foreground)',
+    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+    fontSize: '11px',
+    borderTop: '1px solid var(--border)',
+  },
+  '.cm-vim-panel input': { color: 'var(--foreground)' },
+  '&.cm-focused': { outline: 'none' },
+})
+
+const centeredTheme = EditorView.theme({
+  '.cm-scroller': { justifyContent: 'center' },
+  '.cm-content': { maxWidth: '46rem', width: '100%' },
+})
+
+export interface CodeEditorProps {
+  value: string
+  /** Constrain the text to a readable column instead of the full pane. */
+  centered?: boolean
+  language?: 'markdown' | 'json'
+  readOnly?: boolean
+  vimEnabled?: boolean
+  onChange?: (value: string) => void
+  onSave?: () => void
+  onCitationClick?: (hash: string, blockId: string) => void
+  /** Receives the view, for callers that need to read or move the cursor. */
+  onReady?: (view: EditorView) => void
+}
+
+export function CodeEditor({
+  value,
+  centered = false,
+  language = 'markdown',
+  readOnly = false,
+  vimEnabled = false,
+  onChange,
+  onSave,
+  onCitationClick,
+  onReady,
+}: CodeEditorProps) {
+  const hostRef = useRef<HTMLDivElement>(null)
+  const viewRef = useRef<EditorView | null>(null)
+  // Callbacks are read through refs so the editor is never torn down and
+  // rebuilt just because a parent re-rendered with a new closure.
+  const onChangeRef = useRef(onChange)
+  const onSaveRef = useRef(onSave)
+  const onCitationRef = useRef(onCitationClick)
+  useEffect(() => {
+    onChangeRef.current = onChange
+    onSaveRef.current = onSave
+    onCitationRef.current = onCitationClick
+  })
+
+  const vimCompartment = useRef(new Compartment())
+  // The last value handed down by the parent. Typing makes the document differ
+  // from that value continuously, so "document !== prop" cannot be the signal
+  // to overwrite — that resets the buffer on every render and eats keystrokes.
+  const lastValueRef = useRef(value)
+  // What this editor last reported upward. Autosave writes the file, the panel
+  // re-reads it, and the same text comes back down as a new prop — replacing
+  // the document with it mid-typing loses whatever was typed in between.
+  const lastEmittedRef = useRef(value)
+  const mountedRef = useRef(false)
+
+  useEffect(() => {
+    if (!hostRef.current) return
+
+    const extensions: Extension[] = [
+      // Vim first: its keymap has to win over the defaults. `status` renders
+      // the mode line and the : prompt as a panel inside the editor.
+      vimCompartment.current.of(vimEnabled ? vim({ status: true }) : []),
+      lineNumbers(),
+      highlightActiveLineGutter(),
+      history(),
+      drawSelection(),
+      rectangularSelection(),
+      highlightActiveLine(),
+      highlightSelectionMatches(),
+      bracketMatching(),
+      foldGutter(),
+      syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
+      language === 'json' ? json() : markdown({ codeLanguages: languages }),
+      EditorView.lineWrapping,
+      citationHighlighter,
+      appTheme,
+      // Notes are prose. A line running the width of a wide window is as hard
+      // to read in an editor as it is anywhere else, so the text sits in a
+      // column of about 80 characters and the gutter travels with it.
+      centered ? centeredTheme : [],
+      keymap.of([
+        {
+          key: 'Mod-s',
+          preventDefault: true,
+          run: () => {
+            onSaveRef.current?.()
+            return true
+          },
+        },
+        ...searchKeymap,
+        ...historyKeymap,
+        ...foldKeymap,
+        indentWithTab,
+        ...defaultKeymap,
+      ]),
+      EditorView.updateListener.of((update) => {
+        if (update.docChanged) {
+          const text = update.state.doc.toString()
+          lastEmittedRef.current = text
+          onChangeRef.current?.(text)
+        }
+      }),
+      EditorView.domEventHandlers({
+        mousedown(event, view) {
+          if (!(event.metaKey || event.ctrlKey) || !onCitationRef.current) return false
+          const pos = view.posAtCoords({ x: event.clientX, y: event.clientY })
+          if (pos == null) return false
+          const cite = citationAt(view, pos)
+          if (!cite) return false
+          event.preventDefault()
+          onCitationRef.current(cite.hash, cite.blockId)
+          return true
+        },
+      }),
+      EditorState.readOnly.of(readOnly),
+      EditorView.editable.of(!readOnly),
+    ]
+
+    // Seed from the newest text this editor has held, not the prop it was
+    // first given. A remount would otherwise rebuild from a stale value and
+    // silently drop everything typed since — the parent re-mounts this
+    // component more than once while a file settles.
+    const seed = mountedRef.current ? lastEmittedRef.current : value
+    mountedRef.current = true
+    const view = new EditorView({
+      state: EditorState.create({ doc: seed, extensions }),
+      parent: hostRef.current,
+    })
+    viewRef.current = view
+    onReady?.(view)
+
+    return () => {
+      view.destroy()
+      viewRef.current = null
+    }
+    // Rebuilt only when something structural changes; `value` is applied below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [language, readOnly, centered])
+
+  // Vim can be toggled without losing the buffer or the cursor.
+  useEffect(() => {
+    viewRef.current?.dispatch({
+      effects: vimCompartment.current.reconfigure(vimEnabled ? vim({ status: true }) : []),
+    })
+  }, [vimEnabled])
+
+  // Adopt an external change — a file switch, or an agent editing the file —
+  // keeping the cursor where it was.
+  useEffect(() => {
+    if (value === lastValueRef.current) return
+    lastValueRef.current = value
+    // Our own text coming back around; the document already has it.
+    if (value === lastEmittedRef.current) return
+    const view = viewRef.current
+    if (!view) return
+    const current = view.state.doc.toString()
+    if (current === value) return
+    const selection = view.state.selection.main
+    view.dispatch({
+      changes: { from: 0, to: current.length, insert: value },
+      selection: { anchor: Math.min(selection.anchor, value.length) },
+    })
+  }, [value])
+
+  return <div ref={hostRef} className="h-full w-full overflow-hidden" data-testid="code-editor" />
+}
+
+export default CodeEditor

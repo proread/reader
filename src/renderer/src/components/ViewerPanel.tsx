@@ -1,0 +1,1200 @@
+import { useState, useEffect, useCallback, useRef } from 'react'
+import { CodeEditor } from './viewers/CodeEditor'
+import { MarkdownViewer } from './viewers/MarkdownViewer'
+import { HTMLViewer } from './viewers/HTMLViewer'
+import { PDFViewer } from './viewers/PDFViewer'
+import { EpubViewer } from './viewers/EpubViewer'
+import { KmapViewer } from './viewers/KmapViewer'
+import { BrowserViewer } from './viewers/BrowserViewer'
+import { savePosition, loadPosition } from '../lib/scroll-memory'
+import { loadAnnotations, blocksForAnnotation, colorFor, sidecarPathFor, ANNOTATION_COLORS, type Annotation, type IndexBlock } from '../lib/annotations'
+import { splitForSpeech } from '../lib/speech'
+import { paintSpokenWord, clearSpokenWord, scrollSpokenWordIntoView } from '../lib/speech-highlight'
+import { SpeechBar } from './SpeechBar'
+
+const ANNOTATION_COLOR_NAMES = Object.keys(ANNOTATION_COLORS)
+
+interface OpenFile {
+  path: string
+  name: string
+  type: string
+  weblinkData?: { url: string; type: string; title: string; indexHash: string; videoId?: string }
+}
+
+interface BboxHighlight {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+interface ViewerPanelProps {
+  file: OpenFile | null
+  onAskAgent: (prompt: string) => void
+  onSetChatInput?: (text: string) => void
+  onFileSelect?: (path: string, name: string) => void
+  currentPage?: number
+  onPageChange?: (page: number) => void
+  onDocumentReady?: () => void
+  highlightBboxes?: BboxHighlight[]
+  highlightPageNumber?: number
+  highlightRequestId?: number
+  epubCitationTarget?: { chunkFile: string; divId?: string; requestId: number }
+  vimEnabled?: boolean
+  mdViewMode?: 'editor' | 'preview'
+  kmapViewMode?: 'map' | 'json'
+  onCitationClick?: (hash: string, blockId: string) => void
+  onClose?: () => void
+  rootDir?: string
+  onGoBack?: () => void
+  canGoBack?: boolean
+  onToggleNotes?: (docPath: string) => void
+}
+
+// --- Find Bar (Cmd+F) ---
+// Scoped text search within a container using TreeWalker + mark highlights
+
+function collectTextRanges(container: HTMLElement, query: string): Range[] {
+  if (!query) return []
+  const lowerQuery = query.toLowerCase()
+  const ranges: Range[] = []
+  const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT)
+  let node: Text | null
+  while ((node = walker.nextNode() as Text | null)) {
+    const text = node.textContent?.toLowerCase() || ''
+    let idx = 0
+    while ((idx = text.indexOf(lowerQuery, idx)) !== -1) {
+      const range = document.createRange()
+      range.setStart(node, idx)
+      range.setEnd(node, idx + query.length)
+      ranges.push(range)
+      idx += query.length
+    }
+  }
+  return ranges
+}
+
+function FindBar({ onClose, scopeRef }: { onClose: () => void; scopeRef: React.RefObject<HTMLElement | null> }) {
+  const inputRef = useRef<HTMLInputElement>(null)
+  const [query, setQuery] = useState('')
+  const [matches, setMatches] = useState<Range[]>([])
+  const [currentIdx, setCurrentIdx] = useState(0)
+  const highlightStyleId = 'find-bar-highlight-style'
+
+  // Inject highlight styles once
+  useEffect(() => {
+    if (!document.getElementById(highlightStyleId)) {
+      const style = document.createElement('style')
+      style.id = highlightStyleId
+      style.textContent = `
+        mark.find-highlight { background: rgba(255, 213, 0, 0.4); color: inherit; border-radius: 1px; }
+        mark.find-highlight.active { background: rgba(255, 150, 0, 0.7); outline: 2px solid rgba(255, 150, 0, 0.8); }
+      `
+      document.head.appendChild(style)
+    }
+  }, [])
+
+  useEffect(() => { inputRef.current?.focus() }, [])
+
+  // Clear highlights on unmount
+  useEffect(() => {
+    return () => clearHighlights()
+  }, [])
+
+  const clearHighlights = useCallback(() => {
+    document.querySelectorAll('mark.find-highlight').forEach(mark => {
+      const parent = mark.parentNode
+      if (parent) {
+        parent.replaceChild(document.createTextNode(mark.textContent || ''), mark)
+        parent.normalize()
+      }
+    })
+  }, [])
+
+  const applyHighlights = useCallback((q: string) => {
+    clearHighlights()
+    const scope = scopeRef.current
+    if (!scope || !q) { setMatches([]); setCurrentIdx(0); return }
+
+    const ranges = collectTextRanges(scope, q)
+    // Wrap ranges in <mark> elements (reverse order to avoid offset shifts)
+    const marks: HTMLElement[] = []
+    for (let i = ranges.length - 1; i >= 0; i--) {
+      const mark = document.createElement('mark')
+      mark.className = 'find-highlight'
+      try {
+        ranges[i].surroundContents(mark)
+        marks.unshift(mark)
+      } catch {
+        // surroundContents fails if range crosses element boundaries — skip
+      }
+    }
+    setMatches(marks.map(m => { const r = document.createRange(); r.selectNode(m); return r }))
+    setCurrentIdx(0)
+
+    // Scroll first match into view
+    if (marks.length > 0) {
+      marks[0].classList.add('active')
+      marks[0].scrollIntoView({ block: 'center', behavior: 'smooth' })
+    }
+  }, [scopeRef, clearHighlights])
+
+  const goTo = useCallback((idx: number) => {
+    const allMarks = document.querySelectorAll('mark.find-highlight')
+    if (allMarks.length === 0) return
+    const wrapped = ((idx % allMarks.length) + allMarks.length) % allMarks.length
+    allMarks.forEach(m => m.classList.remove('active'))
+    allMarks[wrapped].classList.add('active')
+    allMarks[wrapped].scrollIntoView({ block: 'center', behavior: 'smooth' })
+    setCurrentIdx(wrapped)
+  }, [])
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'Escape') {
+      clearHighlights()
+      onClose()
+    } else if (e.key === 'Enter') {
+      e.preventDefault()
+      const allMarks = document.querySelectorAll('mark.find-highlight')
+      if (allMarks.length === 0) return
+      if (e.shiftKey) goTo(currentIdx - 1)
+      else goTo(currentIdx + 1)
+    }
+  }
+
+  const totalMarks = document.querySelectorAll('mark.find-highlight').length
+
+  return (
+    <div className="absolute top-0 right-0 z-50 flex items-center gap-1 border-l border-b border-border rounded-bl-lg shadow-lg px-2 py-1" style={{ background: 'var(--background)' }}>
+      <input
+        ref={inputRef}
+        value={query}
+        onChange={e => {
+          setQuery(e.target.value)
+          applyHighlights(e.target.value)
+        }}
+        onKeyDown={handleKeyDown}
+        placeholder="Find"
+        className="w-40 px-2 py-0.5 text-xs bg-input rounded border outline-none focus:ring-1 focus:ring-primary"
+      />
+      {query && (
+        <span className="text-[10px] text-muted-foreground tabular-nums whitespace-nowrap">
+          {totalMarks > 0 ? `${currentIdx + 1}/${totalMarks}` : 'No results'}
+        </span>
+      )}
+      <button onClick={() => goTo(currentIdx - 1)} className="p-0.5 rounded hover:bg-secondary text-muted-foreground hover:text-foreground" title="Previous (Shift+Enter)">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="18 15 12 9 6 15" /></svg>
+      </button>
+      <button onClick={() => goTo(currentIdx + 1)} className="p-0.5 rounded hover:bg-secondary text-muted-foreground hover:text-foreground" title="Next (Enter)">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="6 9 12 15 18 9" /></svg>
+      </button>
+      <button onClick={() => { clearHighlights(); onClose() }} className="p-0.5 rounded hover:bg-secondary text-muted-foreground hover:text-foreground" title="Close (Esc)">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg>
+      </button>
+    </div>
+  )
+}
+
+function YouTubeLayout({ videoId, file, rootDir, onClose, onAskAgent, citationTarget }: { videoId: string; file: OpenFile; rootDir: string; onClose?: () => void; onAskAgent: (prompt: string) => void; citationTarget?: { chunkFile: string; divId?: string; requestId: number } }) {
+  return (
+    <div className="h-full flex flex-col">
+      <EpubViewer
+        key={file.path + '-transcript'}
+        filePath={file.path}
+        fileName={file.name}
+        rootDir={rootDir}
+        onClose={onClose}
+        sendAgentMessage={onAskAgent}
+        overrideHash={file.weblinkData!.indexHash}
+        openInBrowserUrl={`https://www.youtube.com/watch?v=${videoId}`}
+        citationTarget={citationTarget}
+      />
+    </div>
+  )
+}
+
+export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, currentPage, onPageChange, onDocumentReady, highlightBboxes, highlightPageNumber, highlightRequestId, epubCitationTarget, vimEnabled, mdViewMode, kmapViewMode, onCitationClick, onClose, onGoBack, canGoBack, rootDir, onToggleNotes }: ViewerPanelProps) {
+  const [content, setContent] = useState<string>('')
+  const [kmapContent, setKmapContent] = useState<string>('')
+  const [annotations, setAnnotations] = useState<Annotation[]>([])
+  const [annotationHighlights, setAnnotationHighlights] = useState<
+    Array<{ id: string; page: number; bbox: { x: number; y: number; width: number; height: number }; color: string }>
+  >([])
+  const [loading, setLoading] = useState(false)
+  const containerRef = useRef<HTMLDivElement>(null)
+  const [findBarOpen, setFindBarOpen] = useState(false)
+
+  // (ref_filename) clicks in markdown preview: resolve against the md file's
+  // directory, mirroring KmapViewer's resolution.
+  const handleFileReferenceClick = useCallback((refId: string) => {
+    if (!file || !onFileSelect) return
+    const dir = file.path.substring(0, file.path.lastIndexOf('/'))
+    const baseName = refId.replace(/^ref_/, '').replace(/^ext_/, '')
+    const tryExtensions = ['', '.pdf', '.epub', '.md', '.html']
+    const tryOpen = async () => {
+      for (const ext of tryExtensions) {
+        const candidate = `${dir}/${baseName}${ext}`
+        try {
+          await window.electronAPI.readTextFile(candidate)
+          onFileSelect(candidate, baseName + ext)
+          return
+        } catch {
+          continue
+        }
+      }
+      if (refId.startsWith('ext_')) {
+        window.open(`https://${baseName}`, '_blank')
+      }
+    }
+    tryOpen()
+  }, [file, onFileSelect])
+
+  // Turn a text selection into a highlight. The block is resolved by matching
+  // the selected text against the document's index, which works the same way
+  // for PDFs (pdf.js text layer) and EPUBs (chapter HTML).
+  const [annotationBlocks, setAnnotationBlocks] = useState<IndexBlock[]>([])
+  useEffect(() => {
+    if (!file || !rootDir || (file.type !== 'pdf' && file.type !== 'epub')) {
+      setAnnotationBlocks([])
+      return
+    }
+    let cancelled = false
+    ;(async () => {
+      try {
+        const hash = await window.electronAPI.getFileHash(file.path)
+        if (!hash || cancelled) return
+        const raw = await window.electronAPI.readTextFile(`${rootDir}/.proread/indexes/${hash}/blocks.json`)
+        if (!cancelled) setAnnotationBlocks(JSON.parse(raw))
+      } catch {
+        if (!cancelled) setAnnotationBlocks([])
+      }
+    })()
+    return () => { cancelled = true }
+  }, [file, rootDir])
+
+  // ---- Read aloud -------------------------------------------------------
+  //
+  // The document index is already the right unit to speak: ordered blocks with
+  // the page and box (PDF) or chunk and div (EPUB) needed to follow along. So
+  // reading a book reuses the same plumbing citations use to jump to a passage.
+  const [speaking, setSpeaking] = useState(false)
+  const [speechPaused, setSpeechPaused] = useState(false)
+  const [speechText, setSpeechText] = useState('')
+  const [speechAt, setSpeechAt] = useState<{ index: number; total: number } | null>(null)
+  const [speechRate, setSpeechRate] = useState(1)
+  const speakingRef = useRef(false)
+  const [unrealVoice, setUnrealVoice] = useState('Scarlett')
+  const [hasUnrealKey, setHasUnrealKey] = useState(false)
+  const [charsUsed, setCharsUsed] = useState(0)
+  const unrealVoiceRef = useRef('Scarlett')
+  const audioRef = useRef<HTMLAudioElement | null>(null)
+  // The passage on screen, and which word of it is being spoken right now.
+  const [spokenWord, setSpokenWord] = useState<{ start: number; end: number } | null>(null)
+  // The element holding the passage being read, so the spoken word can be
+  // painted into the chapter rather than only into the transport.
+  const spokenScopeRef = useRef<Element | null>(null)
+  const spokenTextRef = useRef('')
+  const spokenDivIdRef = useRef<string | null>(null)
+  const spokenPageRef = useRef<number | null>(null)
+
+  /** The element that actually scrolls the chapter, for keeping up with the reader. */
+  const findScroller = useCallback((): HTMLElement | null => {
+    const container = containerRef.current
+    if (!container) return null
+    let node: HTMLElement | null = container.querySelector('div.epub-content')
+    while (node && node !== container && node.scrollHeight <= node.clientHeight + 1) {
+      node = node.parentElement
+    }
+    return node
+  }, [])
+  // Synthesis of the next passage runs while the current one plays; without it
+  // every paragraph break is a silent round-trip to the API.
+  const prefetchRef = useRef<Map<string, Promise<any>>>(new Map())
+  const docHashRef = useRef<string | null>(null)
+  // Cancelling is how a new voice or speed takes effect, but cancelling is
+  // also how stopping works — this tells the reading loop which one happened.
+  const restartingRef = useRef(false)
+  // +1 / -1 when the reader asks for the next or previous passage.
+  const skipRef = useRef(0)
+  const rateRef = useRef(1)
+  const [speechHighlight, setSpeechHighlight] = useState<{
+    bboxes: BboxHighlight[]
+    page?: number
+    requestId: number
+  } | null>(null)
+  // Which chapter the EPUB viewer is showing, so a visible div can be resolved
+  // to the right block: chunk ids repeat across chapters.
+  const [epubChapterFile, setEpubChapterFile] = useState<string | null>(null)
+  const handleChapterChange = useCallback((chunkFile: string) => setEpubChapterFile(chunkFile), [])
+
+  const [speechEpubTarget, setSpeechEpubTarget] = useState<{
+    chunkFile: string
+    divId?: string
+    requestId: number
+  } | null>(null)
+
+  useEffect(() => {
+    let cancelled = false
+    ;(async () => {
+      const savedRate = await window.electronAPI.getSetting('speech.rate').catch(() => null)
+      const savedVoice = await window.electronAPI.getSetting('speech.unrealVoice').catch(() => null)
+      if (cancelled) return
+      if (savedRate) {
+        const r = Number(savedRate)
+        if (r > 0) { setSpeechRate(r); rateRef.current = r }
+      }
+      if (savedVoice) { setUnrealVoice(savedVoice); unrealVoiceRef.current = savedVoice }
+    })()
+    return () => { cancelled = true }
+  }, [])
+
+  useEffect(() => {
+    if (!file || !rootDir) return
+    let cancelled = false
+    ;(async () => {
+      const hash = await window.electronAPI.getFileHash(file.path).catch(() => null)
+      if (cancelled) return
+      docHashRef.current = hash
+      const status = await window.electronAPI.ttsStatus(rootDir, hash || '').catch(() => null)
+      if (!cancelled && status) setHasUnrealKey(status.hasKey)
+    })()
+    return () => { cancelled = true }
+  }, [file, rootDir])
+
+  /**
+   * Speaks one passage through Unreal Speech. Synthesis happens in the main
+   * process (which caches to disk), so a passage heard before costs nothing
+   * and plays instantly.
+   */
+  const synthesize = useCallback(
+    (text: string) => {
+      const cacheKey = `${unrealVoiceRef.current}|${text}`
+      const pending = prefetchRef.current.get(cacheKey)
+      if (pending) return pending
+      const request = window.electronAPI.ttsSynthesize({
+        rootDir: rootDir || '',
+        docHash: docHashRef.current || 'unknown',
+        text,
+        voiceId: unrealVoiceRef.current,
+      })
+      prefetchRef.current.set(cacheKey, request)
+      // Bounded: a book would otherwise accumulate one entry per passage.
+      if (prefetchRef.current.size > 8) {
+        const oldest = prefetchRef.current.keys().next().value
+        if (oldest) prefetchRef.current.delete(oldest)
+      }
+      return request
+    },
+    [rootDir]
+  )
+
+  /**
+   * Speaks one passage. Synthesis happens in the main process (which caches to
+   * disk), so a passage heard before costs nothing and plays instantly.
+   */
+  const speakViaUnreal = useCallback(async (text: string): Promise<boolean> => {
+    const res = await synthesize(text)
+    if (!res.ok || !res.path) throw new Error(res.error || 'synthesis failed')
+    if (res.charged) setCharsUsed((n) => n + res.charged!)
+    const timings = res.timings || []
+
+    return await new Promise<boolean>((resolve, reject) => {
+      // Served through the app's own scheme: file:// media is blocked while the
+      // renderer runs over http in dev.
+      const audio = new Audio(`proread-tts://audio?p=${encodeURIComponent(res.path!)}`)
+      audioRef.current = audio
+      // Speed is applied to playback rather than baked into the audio, so one
+      // cached rendering serves every speed and changing it costs no quota.
+      audio.playbackRate = rateRef.current
+      audio.preservesPitch = true
+      // Test runs read real books aloud; the window is hidden, so the audio is
+      // the only thing left that intrudes on whoever is at the machine.
+      if (window.electronAPI.getTestConfig().e2e) audio.muted = true
+
+      spokenTextRef.current = text
+      if (timings.length) {
+        audio.ontimeupdate = () => {
+          const t = audio.currentTime
+          const word = timings.find((w) => t >= w.start && t < w.end)
+          if (!word) return
+          const range = { start: word.text_offset, end: word.text_offset + word.word.length }
+          setSpokenWord(range)
+
+          // The chapter may still have been loading when this passage began,
+          // and React re-applies the chapter HTML, so the element is resolved
+          // lazily and re-resolved whenever it goes stale.
+          let scope = spokenScopeRef.current
+          if (!scope || !scope.isConnected) {
+            const container = containerRef.current
+            if (spokenDivIdRef.current) {
+              // EPUB: the chapter div holding this passage.
+              scope = container?.querySelector(`#${CSS.escape(spokenDivIdRef.current)}`) || null
+            } else if (spokenPageRef.current) {
+              // PDF: pdf.js renders a text layer over the page image, and that
+              // is the only place the passage exists as selectable text.
+              const page = container?.querySelector(`[data-page="${spokenPageRef.current}"]`)
+              scope = page?.querySelector('.textLayer') || page || null
+            }
+            spokenScopeRef.current = scope
+          }
+          if (scope && paintSpokenWord(scope, text, range.start, range.end)) {
+            scrollSpokenWordIntoView(scope, findScroller())
+          }
+        }
+      } else {
+        setSpokenWord(null)
+        clearSpokenWord()
+      }
+
+      // A media element can stop making progress without ever firing `ended` —
+      // the tab is throttled, the decoder stalls, the OS suspends audio. The
+      // reading loop awaits this promise, so a silent stall stops the book for
+      // good. Watch the clock and move on if it flatlines.
+      let lastTime = 0
+      let stalledFor = 0
+      const watchdog = window.setInterval(() => {
+        if (audio.paused || audio.ended) return
+        if (audio.currentTime > lastTime + 0.01) {
+          lastTime = audio.currentTime
+          stalledFor = 0
+          return
+        }
+        stalledFor += 1
+        if (stalledFor >= 15) {
+          console.warn('[speech] audio stalled at', audio.currentTime, 'of', audio.duration, '— moving on')
+          cleanup()
+          resolve(true)
+        }
+      }, 1000)
+      const cleanup = () => window.clearInterval(watchdog)
+
+      audio.onended = () => { cleanup(); resolve(true) }
+      audio.onerror = () => { cleanup(); reject(new Error('could not play the generated audio')) }
+      // Pausing is how stop, skip and voice-change all interrupt playback, so
+      // each has to settle this promise or the reading loop waits forever. A
+      // plain user pause leaves every flag clear and must *not* settle it.
+      audio.onpause = () => {
+        if (!speakingRef.current || skipRef.current !== 0 || restartingRef.current) {
+          cleanup()
+          resolve(false)
+        }
+      }
+      audio.play().catch((e) => reject(e))
+    })
+  }, [synthesize, findScroller])
+
+  const stopSpeech = useCallback(() => {
+    speakingRef.current = false
+    restartingRef.current = false
+    try {
+      audioRef.current?.pause()
+      audioRef.current = null
+    } catch {}
+    setSpeaking(false)
+    setSpeechPaused(false)
+    setSpeechText('')
+    setSpeechAt(null)
+    setSpeechHighlight(null)
+    setSpeechEpubTarget(null)
+    setSpokenWord(null)
+    clearSpokenWord()
+    spokenScopeRef.current = null
+    spokenDivIdRef.current = null
+    spokenPageRef.current = null
+    prefetchRef.current.clear()
+  }, [])
+
+  // Stop when the document changes — nothing is more jarring than a closed
+  // book that keeps talking.
+  useEffect(() => stopSpeech, [file?.path, stopSpeech])
+
+  /** Where to start reading: the top of what the reader is currently looking at. */
+  const firstVisibleBlockIndex = useCallback((blocks: IndexBlock[]): number => {
+    if (file?.type === 'pdf' && currentPage && currentPage > 0) {
+      const idx = blocks.findIndex((b) => (b.page || 0) >= currentPage)
+      return idx >= 0 ? idx : 0
+    }
+    const container = containerRef.current
+    if (container) {
+      // The element that actually scrolls, not the content inside it: the
+      // content's own rect sits thousands of pixels above the viewport once
+      // scrolled, which made every chunk look visible and always started
+      // reading at the top of the chapter.
+      let scroller: HTMLElement | null = container.querySelector('div.epub-content')
+      while (scroller && scroller !== container && scroller.scrollHeight <= scroller.clientHeight + 1) {
+        scroller = scroller.parentElement
+      }
+      const top = (scroller || container).getBoundingClientRect().top
+      const chunks = Array.from(container.querySelectorAll('div.chunk')) as HTMLElement[]
+      const visible = chunks.find((el) => el.getBoundingClientRect().bottom > top + 8)
+      if (visible?.id) {
+        // Ids like "zoom-original-p-3" exist in every chapter, so matching on
+        // the id alone starts reading from whichever chapter happens to hold
+        // the first one. Scope it to the chapter on screen.
+        const inChapter = epubChapterFile
+          ? blocks.findIndex((b) => b.chunkFile === epubChapterFile && b.divId === visible.id)
+          : -1
+        if (inChapter >= 0) return inChapter
+        const anywhere = blocks.findIndex((b) => b.divId === visible.id)
+        if (anywhere >= 0) return anywhere
+      }
+      // No id match: at least start at the top of the chapter being read.
+      if (epubChapterFile) {
+        const chapterStart = blocks.findIndex((b) => b.chunkFile === epubChapterFile)
+        if (chapterStart >= 0) return chapterStart
+      }
+    }
+    return 0
+  }, [file, currentPage, epubChapterFile])
+
+  const startSpeech = useCallback(async () => {
+    if (speakingRef.current) { stopSpeech(); return }
+    const blocks = annotationBlocks.filter((b) => (b.text || '').trim().length > 1)
+    if (!blocks.length) {
+      window.alert(
+        'Nothing to read yet — this document has not finished indexing. Read-aloud follows the index, so give it a moment and try again.'
+      )
+      return
+    }
+
+    speakingRef.current = true
+    setSpeaking(true)
+    setSpeechPaused(false)
+
+    let requestId = Date.now()
+    for (let i = firstVisibleBlockIndex(blocks); i < blocks.length; i++) {
+      if (!speakingRef.current) break
+      const block = blocks[i]
+      setSpeechAt({ index: i, total: blocks.length })
+      setSpeechText(block.text)
+
+      // Follow along, using whichever mechanism the viewer understands.
+      requestId += 1
+      if (file?.type === 'pdf' && block.bbox) {
+        const [x, y, w, h] = block.bbox
+        setSpeechHighlight({ bboxes: [{ x, y, width: w, height: h }], page: block.page, requestId })
+      } else if (block.chunkFile) {
+        setSpeechEpubTarget({ chunkFile: block.chunkFile, divId: block.divId, requestId })
+      }
+      // Resolved lazily while speaking; the page or chapter may not be on
+      // screen yet when the passage starts.
+      spokenDivIdRef.current = block.divId || null
+      spokenPageRef.current = block.page || null
+      spokenScopeRef.current = null
+
+      try {
+        let restarted = false
+        let skipped = 0
+        // Unreal rejects anything over 1000 characters per request.
+        const parts = splitForSpeech(block.text, 2800)
+        for (let p = 0; p < parts.length; p++) {
+          const part = parts[p]
+          if (!speakingRef.current) break
+          // Warm whatever comes next so the gap between passages is silence we
+          // chose, not a round-trip to the API.
+          const upcoming = parts[p + 1] || splitForSpeech(blocks[i + 1]?.text || '', 2800)[0]
+          if (upcoming) synthesize(upcoming).catch(() => {})
+          const finished = await speakViaUnreal(part)
+          if (finished) continue
+          if (skipRef.current !== 0) {
+            skipped = skipRef.current
+            skipRef.current = 0
+            break
+          }
+          if (restartingRef.current) {
+            // Voice changed: replay this block with the new one.
+            restartingRef.current = false
+            restarted = true
+            break
+          }
+          speakingRef.current = false
+          break
+        }
+        if (restarted) { i -= 1; continue }
+        if (skipped) {
+          // The loop increments, so land on the block before the target.
+          i = Math.max(-1, i + (skipped > 0 ? 0 : -2))
+          continue
+        }
+      } catch (err: any) {
+        const message = err?.message || 'speech synthesis failed'
+        // A key or quota problem is worth stopping for; one unreadable passage
+        // is not — skipping it beats ending the book.
+        if (/API key|quota/i.test(message)) {
+          window.alert(`Read-aloud stopped: ${message}`)
+          break
+        }
+        console.warn('[speech] skipping a passage:', message)
+        continue
+      }
+    }
+
+    if (speakingRef.current) stopSpeech()
+  }, [annotationBlocks, file, firstVisibleBlockIndex, stopSpeech, speakViaUnreal, synthesize])
+
+  /** Jump to the next or previous passage without leaving the reader. */
+  const skipPassage = useCallback((delta: 1 | -1) => {
+    if (!speakingRef.current) return
+    skipRef.current = delta
+    try { audioRef.current?.pause() } catch {}
+    setSpeechPaused(false)
+  }, [])
+
+  const toggleSpeechPause = useCallback(() => {
+    const audio = audioRef.current
+    if (!audio) return
+    if (audio.paused) { audio.play().catch(() => {}); setSpeechPaused(false) }
+    else { audio.pause(); setSpeechPaused(true) }
+  }, [])
+
+  const [openAnnotation, setOpenAnnotation] = useState<{ id: string; x: number; y: number } | null>(null)
+  const annotationPopoverRef = useRef<HTMLDivElement | null>(null)
+
+  // Dismiss the annotation popover the way every other popover behaves:
+  // click anywhere outside it, or press Escape.
+  useEffect(() => {
+    if (!openAnnotation) return
+    const onDown = (e: MouseEvent) => {
+      const el = annotationPopoverRef.current
+      if (el && !el.contains(e.target as Node)) setOpenAnnotation(null)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenAnnotation(null)
+    }
+    // Deferred, so the click that opened it doesn't immediately close it.
+    const id = setTimeout(() => {
+      document.addEventListener('mousedown', onDown, true)
+      document.addEventListener('keydown', onKey, true)
+    }, 0)
+    return () => {
+      clearTimeout(id)
+      document.removeEventListener('mousedown', onDown, true)
+      document.removeEventListener('keydown', onKey, true)
+    }
+  }, [openAnnotation])
+
+  const createHighlight = useCallback(async (
+    selected: string,
+    withNote: boolean,
+    at?: { x: number; y: number }
+  ) => {
+    if (!file) return
+    const quote = selected.trim()
+    if (!quote) return
+    const needle = quote.replace(/\s+/g, '').toLowerCase()
+    const block = annotationBlocks.find((b) =>
+      (b.text || '').replace(/\s+/g, '').toLowerCase().includes(needle.slice(0, 80))
+    )
+    if (!block) {
+      window.alert('Could not locate that passage in the document index — try re-indexing.')
+      return
+    }
+    const res = await window.electronAPI.annotationAdd({
+      docPath: file.path,
+      blockId: block.blockId,
+      quote,
+    })
+    if (!res.ok) {
+      window.alert(`Could not save highlight: ${res.error || 'unknown error'}`)
+      return
+    }
+    // Electron stubs out window.prompt(), so the note is written in the same
+    // popover you get by clicking an existing highlight, anchored where the
+    // selection was.
+    if (withNote && res.id && at) {
+      setOpenAnnotation({ id: res.id, x: at.x, y: at.y })
+    }
+  }, [file, annotationBlocks])
+
+  // Click a painted highlight → popover to edit note/colour/tags or delete.
+  useEffect(() => {
+    const container = containerRef.current
+    if (!container || !file) return
+    const onClick = (e: MouseEvent) => {
+      const target = e.target as HTMLElement
+      const hit = target.closest('[data-annotation-id]') as HTMLElement | null
+      if (!hit) return
+      e.stopPropagation()
+      const id = hit.getAttribute('data-annotation-id')
+      if (!id) return
+      const rect = hit.getBoundingClientRect()
+      setOpenAnnotation({ id, x: rect.left + rect.width / 2, y: rect.bottom + 6 })
+    }
+    container.addEventListener('click', onClick)
+    return () => container.removeEventListener('click', onClick)
+  }, [file, annotations])
+
+  const createRegion = useCallback(async (page: number, bbox: { x: number; y: number; width: number; height: number }) => {
+    if (!file) return
+    // Anchor to a block on the same page when there is one, so the annotation
+    // is still clickable from the notes pane; the bbox is the real anchor.
+    const onPage = annotationBlocks.find((b) => b.page === page)
+    const res = await window.electronAPI.annotationAdd({
+      docPath: file.path,
+      blockId: onPage?.blockId || '',
+      quote: `Region — page ${page}`,
+      tags: ['figure'],
+      region: { page, bbox: [bbox.x, bbox.y, bbox.width, bbox.height] },
+    })
+    if (!res.ok) window.alert(`Could not save region: ${res.error || 'unknown error'}`)
+  }, [file, annotationBlocks])
+
+  // Cmd+F handler via Electron main process (blocks native find bar)
+  useEffect(() => {
+    const removeFind = window.electronAPI.onShortcutFind(() => {
+      // Let Monaco handle its own find
+      if (file?.type === 'markdown' && mdViewMode === 'editor') return
+      if (file?.type === 'kmap' && kmapViewMode === 'json') return
+      setFindBarOpen(prev => !prev)
+    })
+    return removeFind
+  }, [file, mdViewMode, kmapViewMode])
+
+  // Close find bar when switching files
+  useEffect(() => { setFindBarOpen(false) }, [file])
+
+  // Load text-based file content.
+  //
+  // Keyed on the path, not the file object: a re-render that hands down a new
+  // object would otherwise reload, and `loading` unmounts the whole pane —
+  // taking the editor, and anything typed into it, with it.
+  const loadedPathRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (!file) return
+    if (file.type === 'markdown' || file.type === 'html') {
+      // Only blank the pane when there is nothing to show yet. Re-reading a
+      // file already on screen should not tear the editor down.
+      if (loadedPathRef.current !== file.path) setLoading(true)
+      window.electronAPI.readTextFile(file.path).then((text) => {
+        setContent(text)
+        loadedPathRef.current = file.path
+        setLoading(false)
+      })
+    }
+    if (file.type === 'kmap') {
+      window.electronAPI.readTextFile(file.path).then((text) => {
+        try {
+          setKmapContent(JSON.stringify(JSON.parse(text), null, 2))
+        } catch {
+          setKmapContent(text)
+        }
+      })
+    }
+  }, [file])
+
+  // Annotation sidecar: load for the open document, and reload when it changes
+  // on disk (an agent may be writing highlights while you read).
+  useEffect(() => {
+    if (!file || (file.type !== 'pdf' && file.type !== 'epub')) {
+      setAnnotations([])
+      setAnnotationHighlights([])
+      return
+    }
+    const docPath = file.path
+    let cancelled = false
+
+    const load = async () => {
+      const anns = await loadAnnotations(docPath)
+      if (cancelled) return
+      setAnnotations(anns)
+
+      // PDFs highlight by block bbox — resolve each annotation's blocks.
+      if (file.type !== 'pdf' || !rootDir || !anns.length) {
+        setAnnotationHighlights([])
+        return
+      }
+      try {
+        const hash = await window.electronAPI.getFileHash(docPath)
+        if (!hash || cancelled) return
+        const raw = await window.electronAPI.readTextFile(
+          `${rootDir}/.proread/indexes/${hash}/blocks.json`
+        )
+        const blocks: IndexBlock[] = JSON.parse(raw)
+        const out: typeof annotationHighlights = []
+        for (const a of anns) {
+          // Region annotations carry their own page + bbox, so they need no
+          // index lookup — and survive re-indexing unchanged.
+          if (a.region) {
+            const [x, y, width, height] = a.region.bbox
+            out.push({ id: a.id, page: a.region.page, bbox: { x, y, width, height }, color: colorFor(a.color) })
+            continue
+          }
+          for (const b of blocksForAnnotation(a, blocks)) {
+            if (!b.bbox || b.page === undefined) continue
+            const [x, y, width, height] = b.bbox
+            out.push({
+              id: `${a.id}-${b.blockId}`,
+              page: b.page,
+              bbox: { x, y, width, height },
+              color: colorFor(a.color),
+            })
+          }
+        }
+        if (!cancelled) setAnnotationHighlights(out)
+      } catch {
+        if (!cancelled) setAnnotationHighlights([])
+      }
+    }
+
+    load()
+    const sidecarName = sidecarPathFor(docPath).split('/').pop()
+    const cleanup = window.electronAPI.onFsChanged(({ filename }) => {
+      if (filename && sidecarName && filename.split('/').pop() === sidecarName) load()
+    })
+    return () => { cancelled = true; cleanup() }
+  }, [file, rootDir])
+
+  // Reload kmap JSON content when the file changes on disk (agents edit via
+  // the proread-kmap CLI)
+  useEffect(() => {
+    if (!file || file.type !== 'kmap') return
+    const reload = () => {
+      window.electronAPI.readTextFile(file.path).then((text) => {
+        try {
+          setKmapContent(JSON.stringify(JSON.parse(text), null, 2))
+        } catch {
+          setKmapContent(text)
+        }
+      })
+    }
+    const base = file.path.split('/').pop()
+    return window.electronAPI.onFsChanged(({ filename }) => {
+      if (filename && base && filename.split('/').pop() === base) reload()
+    })
+  }, [file])
+
+  // Selection → context menu (for markdown/html viewers)
+  useEffect(() => {
+    const handleMouseUp = () => {
+      const selection = window.getSelection()
+      if (!selection || selection.isCollapsed || !file) return
+      const text = selection.toString().trim()
+      if (text.length < 5) return
+
+      const range = selection.getRangeAt(0)
+      const rect = range.getBoundingClientRect()
+
+      const existing = document.getElementById('selection-ask-menu')
+      if (existing) existing.remove()
+
+      const menu = document.createElement('div')
+      menu.id = 'selection-ask-menu'
+      // Keep the toolbar on-screen: a selection near the top of the viewport
+      // would otherwise put it above the window, out of reach.
+      const menuLeft = Math.min(Math.max(rect.left + rect.width / 2, 130), window.innerWidth - 130)
+      const menuTop = rect.top - 44 < 8 ? Math.min(rect.bottom + 8, window.innerHeight - 44) : rect.top - 44
+      menu.style.cssText = `
+        position: fixed;
+        left: ${menuLeft}px;
+        top: ${menuTop}px;
+        transform: translateX(-50%);
+        z-index: 9999;
+        display: flex;
+        gap: 4px;
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 4px;
+        box-shadow: 0 4px 12px rgba(0,0,0,0.2);
+      `
+
+      const makeBtn = (label: string, shortcut: string, onClick: () => void) => {
+        const btn = document.createElement('button')
+        btn.innerHTML = `<span>${label}</span><kbd style="margin-left:6px;padding:1px 4px;border-radius:3px;background:var(--muted);font-size:9px;opacity:0.7">${shortcut}</kbd>`
+        btn.style.cssText = `
+          display: flex;
+          align-items: center;
+          padding: 4px 10px;
+          font-size: 12px;
+          border-radius: 6px;
+          border: none;
+          background: transparent;
+          color: var(--foreground);
+          cursor: pointer;
+          white-space: nowrap;
+        `
+        btn.onmouseenter = () => { btn.style.background = 'var(--muted)' }
+        btn.onmouseleave = () => { btn.style.background = 'transparent' }
+        btn.onclick = () => {
+          onClick()
+          menu.remove()
+          selection.removeAllRanges()
+        }
+        return btn
+      }
+
+      const pagePart = (file.type === 'pdf' && currentPage && currentPage > 0) ? `, page ${currentPage}` : ''
+      const context = `"${file.name}"${pagePart}`
+
+      menu.appendChild(makeBtn('Ask', '⌘⇧1', () => {
+        const prefix = `I'm reading ${context}. Here's a selected passage:\n\n"${text}"\n\n`
+        if (onSetChatInput) {
+          onSetChatInput(prefix)
+        } else {
+          onAskAgent(prefix + 'Please explain this passage and provide any relevant context.')
+        }
+      }))
+
+      menu.appendChild(makeBtn('Quick Explain', '⌘⇧2', () => {
+        const prompt = `I'm reading ${context}. Briefly explain this passage:\n\n"${text}"`
+        onAskAgent(prompt)
+      }))
+
+      if (file.type === 'pdf' || file.type === 'epub') {
+        const anchor = { x: rect.left + rect.width / 2, y: rect.bottom + 8 }
+        menu.appendChild(makeBtn('Highlight', '', () => { createHighlight(text, false) }))
+        menu.appendChild(makeBtn('Note', '', () => { createHighlight(text, true, anchor) }))
+      }
+
+      // Without this, mousedown on a toolbar button moves focus out of the
+      // content and Chromium collapses the range before onclick runs.
+      menu.addEventListener('mousedown', (e) => e.preventDefault())
+
+      document.body.appendChild(menu)
+
+      const cleanup = (e: MouseEvent) => {
+        if (!menu.contains(e.target as Node)) {
+          menu.remove()
+          document.removeEventListener('mousedown', cleanup)
+        }
+      }
+      setTimeout(() => document.addEventListener('mousedown', cleanup), 0)
+    }
+
+    const container = containerRef.current
+    if (container) {
+      container.addEventListener('mouseup', handleMouseUp)
+      return () => container.removeEventListener('mouseup', handleMouseUp)
+    }
+  }, [file, onAskAgent, onSetChatInput, currentPage, createHighlight])
+
+  if (!file) {
+    return (
+      <div className="h-full flex items-center justify-center">
+        <p className="text-muted-foreground text-sm">
+          Select a file from the sidebar to start reading
+        </p>
+      </div>
+    )
+  }
+
+  if (loading) {
+    return (
+      <div className="h-full flex items-center justify-center">
+        <p className="text-muted-foreground text-sm">Loading...</p>
+      </div>
+    )
+  }
+
+  return (
+    <div ref={containerRef} className="h-full relative" tabIndex={0} style={{ outline: 'none' }}>
+      {findBarOpen && <FindBar onClose={() => setFindBarOpen(false)} scopeRef={containerRef} />}
+      {file.type === 'pdf' && (
+        <PDFViewer
+          key={file.path}
+          filePath={file.path}
+          fileName={file.name}
+          onPageChange={(page, _total) => onPageChange?.(page)}
+          onDocumentReady={onDocumentReady}
+          highlightBboxes={speechHighlight ? speechHighlight.bboxes : highlightBboxes}
+          highlightPageNumber={speechHighlight ? speechHighlight.page : highlightPageNumber}
+          highlightRequestId={speechHighlight ? speechHighlight.requestId : highlightRequestId}
+          annotationHighlights={annotationHighlights}
+          onAnnotationClick={(id, x, y) => setOpenAnnotation({ id, x, y: y + 8 })}
+          onToggleNotes={onToggleNotes ? () => onToggleNotes(file.path) : undefined}
+          onToggleSpeech={speaking ? stopSpeech : startSpeech}
+          onRegionSelected={createRegion}
+          onClose={onClose}
+          onGoBack={onGoBack}
+          canGoBack={canGoBack}
+        />
+      )}
+      {file.type === 'markdown' && (
+        <MarkdownViewer
+          content={content}
+          filePath={file.path}
+          vimEnabled={vimEnabled}
+          viewMode={mdViewMode}
+          onCitationClick={onCitationClick}
+          onFileReferenceClick={handleFileReferenceClick}
+        />
+      )}
+      {file.type === 'html' && (
+        <div
+          className="h-full overflow-auto"
+          tabIndex={0}
+          style={{ outline: 'none' }}
+          ref={(el) => {
+            if (!el) return
+            const saved = loadPosition(file.path)
+            if (saved?.scrollTop && content) {
+              requestAnimationFrame(() => { el.scrollTop = saved.scrollTop! })
+            }
+          }}
+          onScroll={(e) => savePosition(file.path, { scrollTop: (e.target as HTMLDivElement).scrollTop })}
+        >
+          <HTMLViewer content={content} />
+        </div>
+      )}
+      {file.type === 'kmap' && kmapViewMode === 'json' ? (
+        <CodeEditor value={kmapContent} language="json" readOnly />
+      ) : file.type === 'kmap' ? (
+        <KmapViewer filePath={file.path} onAskAgent={onAskAgent} onFileSelect={onFileSelect} onCitationClick={onCitationClick} />
+      ) : null}
+      {file.type === 'epub' && rootDir && (
+        <EpubViewer
+          key={file.path}
+          filePath={file.path}
+          fileName={file.name}
+          rootDir={rootDir}
+          onClose={onClose}
+          sendAgentMessage={onAskAgent}
+          citationTarget={speechEpubTarget || epubCitationTarget}
+          annotations={annotations}
+          onToggleNotes={onToggleNotes ? () => onToggleNotes(file.path) : undefined}
+          onToggleSpeech={speaking ? stopSpeech : startSpeech}
+          onChapterChange={handleChapterChange}
+          onGoBack={onGoBack}
+          canGoBack={canGoBack}
+        />
+      )}
+      {file.type === 'web-article' && rootDir && file.weblinkData && (
+        <EpubViewer
+          key={file.path}
+          filePath={file.path}
+          fileName={file.name}
+          rootDir={rootDir}
+          onClose={onClose}
+          sendAgentMessage={onAskAgent}
+          overrideHash={file.weblinkData.indexHash}
+          citationTarget={speechEpubTarget || epubCitationTarget}
+        />
+      )}
+      {speaking && (
+        <SpeechBar
+          rate={speechRate}
+          onRateChange={(r) => {
+            setSpeechRate(r)
+            rateRef.current = r
+            window.electronAPI.setSetting('speech.rate', String(r)).catch(() => {})
+            // Applies to the passage already playing: nothing is re-synthesised
+            // and nothing is re-billed.
+            if (audioRef.current) audioRef.current.playbackRate = r
+          }}
+          paused={speechPaused}
+          onTogglePause={toggleSpeechPause}
+          onStop={stopSpeech}
+          onPrevious={() => skipPassage(-1)}
+          onNext={() => skipPassage(1)}
+          currentText={speechText}
+          spokenWord={spokenWord}
+          progress={speechAt}
+          voice={unrealVoice}
+          onVoiceChange={(v) => {
+            setUnrealVoice(v)
+            unrealVoiceRef.current = v
+            window.electronAPI.setSetting('speech.unrealVoice', v).catch(() => {})
+            // A different voice needs new audio, so replay this passage.
+            restartingRef.current = true
+            try { audioRef.current?.pause() } catch {}
+          }}
+          hasKey={hasUnrealKey}
+          charsUsed={charsUsed}
+        />
+      )}
+      {openAnnotation && (() => {
+        const a = annotations.find((x) => x.id === openAnnotation.id)
+        if (!a || !file) return null
+        const refresh = () => setOpenAnnotation(null)
+        return (
+          <div
+            ref={annotationPopoverRef}
+            className="fixed z-[9999] rounded-lg p-3 w-[300px]"
+            style={{
+              left: Math.min(Math.max(12, openAnnotation.x - 150), window.innerWidth - 312),
+              top: Math.min(openAnnotation.y, window.innerHeight - 260),
+              background: 'var(--card)',
+              color: 'var(--card-foreground)',
+              border: '1px solid var(--border)',
+              boxShadow: '0 8px 30px rgba(0,0,0,0.35)',
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="text-[11px] mb-2 line-clamp-3" style={{ color: 'var(--muted-foreground)' }}>
+              “{a.quote.slice(0, 160)}”
+            </div>
+            <div className="flex items-center gap-1.5 mb-2">
+              {ANNOTATION_COLOR_NAMES.map((c) => (
+                <button
+                  key={c}
+                  data-testid={`annotation-color-${c}`}
+                  onClick={async () => {
+                    await window.electronAPI.annotationUpdate(file.path, a.id, { color: c })
+                    refresh()
+                  }}
+                  title={c}
+                  style={{
+                    width: 18, height: 18, borderRadius: 9, cursor: 'pointer',
+                    background: colorFor(c),
+                    border: a.color === c ? '2px solid var(--foreground)' : '1px solid var(--border)',
+                  }}
+                />
+              ))}
+            </div>
+            <textarea
+              data-testid="annotation-note"
+              defaultValue={a.note}
+              placeholder="Note…"
+              className="w-full text-xs rounded p-1.5 mb-2 outline-none"
+              style={{ background: 'var(--background)', border: '1px solid var(--border)', color: 'var(--foreground)', minHeight: 54, resize: 'vertical' }}
+              onBlur={async (e) => {
+                if (e.target.value !== a.note) {
+                  await window.electronAPI.annotationUpdate(file.path, a.id, { note: e.target.value })
+                }
+              }}
+            />
+            <input
+              data-testid="annotation-tags"
+              defaultValue={a.tags.join(', ')}
+              placeholder="tags, comma separated"
+              className="w-full text-xs rounded p-1.5 mb-2 outline-none"
+              style={{ background: 'var(--background)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
+              onBlur={async (e) => {
+                const tags = e.target.value.split(',').map((t) => t.trim().replace(/^#/, '')).filter(Boolean)
+                if (tags.join(',') !== a.tags.join(',')) {
+                  await window.electronAPI.annotationUpdate(file.path, a.id, { tags })
+                }
+              }}
+            />
+            <div className="flex items-center justify-between">
+              <button
+                data-testid="annotation-delete"
+                onClick={async () => {
+                  await window.electronAPI.annotationDelete(file.path, a.id)
+                  refresh()
+                }}
+                className="text-[11px]"
+                style={{ background: 'transparent', border: 'none', color: 'var(--destructive)', cursor: 'pointer', padding: 0 }}
+              >
+                Delete
+              </button>
+              <button
+                onClick={refresh}
+                className="text-[11px]"
+                style={{ background: 'transparent', border: 'none', color: 'var(--muted-foreground)', cursor: 'pointer', padding: 0 }}
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        )
+      })()}
+      {file.type === 'browser' && (
+        <BrowserViewer initialUrl={file.weblinkData?.url || 'https://www.google.com'} onClose={onClose} />
+      )}
+      {file.type === 'youtube' && rootDir && file.weblinkData && (
+        <YouTubeLayout videoId={file.weblinkData.videoId!} file={file} rootDir={rootDir} onClose={onClose} onAskAgent={onAskAgent} citationTarget={epubCitationTarget} />
+      )}
+    </div>
+  )
+}

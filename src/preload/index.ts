@@ -1,0 +1,177 @@
+import { contextBridge, ipcRenderer, clipboard } from 'electron'
+
+export interface FileEntry {
+  name: string
+  path: string
+  isDirectory: boolean
+}
+
+contextBridge.exposeInMainWorld('electronAPI', {
+  getTestConfig: (): { e2e: boolean; rootDir: string | null; citationMessage: string | null } => ({
+    e2e: process.env.LOCAL_READER_E2E === '1',
+    // A dev convenience: open a folder automatically on launch. Set either
+    // PROREAD_DEV_FOLDER, or put the path in local-reader/.dev-folder
+    // (gitignored) — see devStartupFolder() in the main process.
+    rootDir:
+      process.env.LOCAL_READER_E2E_ROOT_DIR ||
+      process.argv.find((a) => a.startsWith('--proread-dev-folder='))?.slice('--proread-dev-folder='.length) ||
+      null,
+    citationMessage: process.env.LOCAL_READER_E2E_CITATION_MESSAGE || null
+  }),
+
+  // File system
+  openFolder: (): Promise<string | null> => ipcRenderer.invoke('fs:openFolder'),
+  readDir: (path: string): Promise<FileEntry[]> => ipcRenderer.invoke('fs:readDir', path),
+  readFile: (path: string): Promise<Buffer> => ipcRenderer.invoke('fs:readFile', path),
+  readTextFile: (path: string): Promise<string> => ipcRenderer.invoke('fs:readTextFile', path),
+  writeTextFile: (path: string, content: string): Promise<{ ok: boolean }> => ipcRenderer.invoke('fs:writeTextFile', path, content),
+  mkdir: (dirPath: string): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('fs:mkdir', dirPath),
+  rename: (oldPath: string, newPath: string): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('fs:rename', oldPath, newPath),
+  delete: (filePath: string): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('fs:delete', filePath),
+  revealInFinder: (filePath: string): Promise<{ ok: boolean }> => ipcRenderer.invoke('fs:revealInFinder', filePath),
+  copyToClipboard: (text: string): Promise<{ ok: boolean }> => ipcRenderer.invoke('fs:copyToClipboard', text),
+  watchDir: (dirPath: string): Promise<{ ok: boolean }> => ipcRenderer.invoke('fs:watch', dirPath),
+  unwatchDir: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('fs:unwatch'),
+  onFsChanged: (callback: (data: { filename: string }) => void) => {
+    const listener = (_event: any, data: any) => callback(data)
+    ipcRenderer.on('fs:changed', listener)
+    return () => ipcRenderer.removeListener('fs:changed', listener)
+  },
+
+  // Indexing
+  indexPdf: (rootDir: string, filePath: string): Promise<{ ok: boolean; error?: string }> =>
+    ipcRenderer.invoke('index:pdf', rootDir, filePath),
+  indexBgAll: (rootDir: string): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('index:bg-all', rootDir),
+  listAllFiles: (rootDir: string): Promise<string[]> =>
+    ipcRenderer.invoke('fs:listAllFiles', rootDir),
+  regenerateAgentFiles: (rootDir: string): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('agents:regenerate', rootDir),
+  getIndexStatus: (rootDir: string, filePaths: string[]): Promise<Record<string, string>> =>
+    ipcRenderer.invoke('index:status', rootDir, filePaths),
+  onIndexProgress: (callback: (data: { filePath: string; status: string }) => void) => {
+    const listener = (_event: any, data: any) => callback(data)
+    ipcRenderer.on('index:progress', listener)
+    return () => ipcRenderer.removeListener('index:progress', listener)
+  },
+  onIndexComplete: (callback: (data: { filePath: string }) => void) => {
+    const listener = (_event: any, data: any) => callback(data)
+    ipcRenderer.on('index:complete', listener)
+    return () => ipcRenderer.removeListener('index:complete', listener)
+  },
+  getFileHash: (filePath: string): Promise<string | null> =>
+    ipcRenderer.invoke('index:file-hash', filePath),
+  resolveCitation: (rootDir: string, hash: string, blockId: string): Promise<any> =>
+    ipcRenderer.invoke('index:resolve-cite', rootDir, hash, blockId),
+  epubMetadata: (rootDir: string, fileHash: string): Promise<any> =>
+    ipcRenderer.invoke('index:epub-metadata', rootDir, fileHash),
+  epubChunk: (rootDir: string, fileHash: string, chunkFilename: string): Promise<string | null> =>
+    ipcRenderer.invoke('index:epub-chunk', rootDir, fileHash, chunkFilename),
+  epubImage: (rootDir: string, fileHash: string, imagePath: string): Promise<string | null> =>
+    ipcRenderer.invoke('index:epub-image', rootDir, fileHash, imagePath),
+  epubSummaryRead: (rootDir: string, fileHash: string, summaryType: string, chunkFilename: string): Promise<string | null> =>
+    ipcRenderer.invoke('epub:summary-read', rootDir, fileHash, summaryType, chunkFilename),
+  epubSummaryPrompt: (rootDir: string, fileHash: string, chunkFilename: string): Promise<{ ok: boolean; prompt?: string; outputPath?: string; error?: string }> =>
+    ipcRenderer.invoke('epub:summary-prompt', rootDir, fileHash, chunkFilename),
+  epubSummaryDelete: (rootDir: string, fileHash: string, summaryType: string, chunkFilename: string): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('epub:summary-delete', rootDir, fileHash, summaryType, chunkFilename),
+  indexUrl: (rootDir: string, url: string): Promise<{ ok: boolean; hash?: string; title?: string; type?: string; error?: string; weblinkPath?: string }> =>
+    ipcRenderer.invoke('url:index', rootDir, url),
+  onIndexError: (callback: (data: { filePath: string; error: string }) => void) => {
+    const listener = (_event: any, data: any) => callback(data)
+    ipcRenderer.on('index:error', listener)
+    return () => ipcRenderer.removeListener('index:error', listener)
+  },
+
+  // Terminal
+  createPty: (options: { cwd?: string }) => ipcRenderer.send('pty:create', options),
+  writePty: (data: string) => ipcRenderer.send('pty:write', data),
+  resizePty: (cols: number, rows: number) => ipcRenderer.send('pty:resize', cols, rows),
+  onPtyData: (callback: (data: string) => void) => {
+    const listener = (_event: any, data: string) => callback(data)
+    ipcRenderer.on('pty:data', listener)
+    return () => ipcRenderer.removeListener('pty:data', listener)
+  },
+  onPtyExit: (callback: (code: number) => void) => {
+    const listener = (_event: any, code: number) => callback(code)
+    ipcRenderer.on('pty:exit', listener)
+    return () => ipcRenderer.removeListener('pty:exit', listener)
+  },
+
+  // Clipboard (Electron native - no permissions needed)
+  readClipboard: (): string => clipboard.readText(),
+
+  // PDF page
+  getPdfCurrentPage: (): Promise<number> => ipcRenderer.invoke('pdf:getCurrentPage'),
+
+  // Shortcuts from main process (works even when iframe has focus)
+  onShortcutAsk: (callback: () => void) => {
+    ipcRenderer.on('shortcut:ask', callback)
+    return () => ipcRenderer.removeListener('shortcut:ask', callback)
+  },
+  onShortcutFind: (callback: () => void) => {
+    ipcRenderer.on('shortcut:find', callback)
+    return () => ipcRenderer.removeListener('shortcut:find', callback)
+  },
+  onShortcutSummarize: (callback: () => void) => {
+    ipcRenderer.on('shortcut:summarize', callback)
+    return () => ipcRenderer.removeListener('shortcut:summarize', callback)
+  },
+  onShortcutCopied: (callback: () => void) => {
+    ipcRenderer.on('shortcut:copied', callback)
+    return () => ipcRenderer.removeListener('shortcut:copied', callback)
+  },
+
+  // Settings / API keys
+  getApiKeys: (): Promise<Record<string, string>> =>
+    ipcRenderer.invoke('settings:get-api-keys'),
+  setApiKey: (provider: string, key: string): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('settings:set-api-key', provider, key),
+  deleteApiKey: (provider: string): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('settings:delete-api-key', provider),
+
+  // Embedded browser (WebContentsView in main process)
+  browserOpen: (url: string): Promise<void> => ipcRenderer.invoke('browser:open', url),
+  browserSetBounds: (bounds: { x: number; y: number; width: number; height: number }): Promise<void> =>
+    ipcRenderer.invoke('browser:setBounds', bounds),
+  browserHide: (): Promise<void> => ipcRenderer.invoke('browser:hide'),
+  browserShow: (): Promise<void> => ipcRenderer.invoke('browser:show'),
+  browserClose: (): Promise<void> => ipcRenderer.invoke('browser:close'),
+  browserBack: (): Promise<void> => ipcRenderer.invoke('browser:back'),
+  browserForward: (): Promise<void> => ipcRenderer.invoke('browser:forward'),
+  browserReload: (): Promise<void> => ipcRenderer.invoke('browser:reload'),
+  onBrowserNavState: (callback: (data: { url: string; title: string; canGoBack: boolean; canGoForward: boolean; loading: boolean }) => void) => {
+    const listener = (_event: any, data: any) => callback(data)
+    ipcRenderer.on('browser:nav-state', listener)
+    return () => ipcRenderer.removeListener('browser:nav-state', listener)
+  },
+
+  // Agent instruction files — one-time notice when we first write into a folder
+  onAgentFilesNotice: (callback: (data: { files: string }) => void) => {
+    const listener = (_event: any, data: any) => callback(data)
+    ipcRenderer.on('agents:first-write', listener)
+    return () => ipcRenderer.removeListener('agents:first-write', listener)
+  },
+
+  // Kmap CLI (for agent prompts)
+  kmapCliPath: (): Promise<string | null> => ipcRenderer.invoke('kmap:cli-path'),
+  notesCliPath: (): Promise<string | null> => ipcRenderer.invoke('notes:cli-path'),
+  ttsSynthesize: (req: {
+    rootDir: string; docHash: string; text: string; voiceId?: string; speed?: number
+  }): Promise<{ ok: boolean; path?: string; cached?: boolean; charged?: number; error?: string }> =>
+    ipcRenderer.invoke('tts:synthesize', req),
+  ttsStatus: (rootDir: string, docHash: string): Promise<{ hasKey: boolean; cachedBytes: number }> =>
+    ipcRenderer.invoke('tts:status', rootDir, docHash),
+  annotationAdd: (input: any): Promise<{ ok: boolean; id?: string; file?: string; error?: string }> =>
+    ipcRenderer.invoke('annotations:add', input),
+  annotationUpdate: (docPath: string, id: string, patch: any): Promise<{ ok: boolean; error?: string }> =>
+    ipcRenderer.invoke('annotations:update', docPath, id, patch),
+  annotationDelete: (docPath: string, id: string): Promise<{ ok: boolean; error?: string }> =>
+    ipcRenderer.invoke('annotations:delete', docPath, id),
+
+  // Generic settings (persisted in SQLite)
+  getSetting: (key: string): Promise<string | null> =>
+    ipcRenderer.invoke('settings:get', key),
+  setSetting: (key: string, value: string): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('settings:set', key, value),
+})

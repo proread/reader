@@ -1,0 +1,335 @@
+/**
+ * URL Indexer — fetch and index web articles (Readability) and YouTube transcripts.
+ * Produces the same index format as EPUB/PDF: .proread/indexes/<hash>/chunks/chunk_0.html
+ */
+import * as fs from 'fs'
+import * as path from 'path'
+import * as crypto from 'crypto'
+import { execSync } from 'child_process'
+import { JSDOM } from 'jsdom'
+import { Readability } from '@mozilla/readability'
+
+// ── YouTube URL detection ──────────────────────────────────────────────
+
+const YT_PATTERNS = [
+  /(?:https?:\/\/)?(?:www\.)?youtube\.com\/watch\?.*v=([a-zA-Z0-9_-]{11})/,
+  /(?:https?:\/\/)?youtu\.be\/([a-zA-Z0-9_-]{11})/,
+  /(?:https?:\/\/)?(?:www\.)?youtube\.com\/embed\/([a-zA-Z0-9_-]{11})/,
+  /(?:https?:\/\/)?(?:www\.)?youtube\.com\/shorts\/([a-zA-Z0-9_-]{11})/,
+  /(?:https?:\/\/)?(?:www\.)?youtube\.com\/v\/([a-zA-Z0-9_-]{11})/,
+]
+
+export function extractYouTubeVideoId(url: string): string | null {
+  for (const pat of YT_PATTERNS) {
+    const m = url.match(pat)
+    if (m) return m[1]
+  }
+  return null
+}
+
+function urlHash(url: string): string {
+  return crypto.createHash('sha256').update(url).digest('hex').slice(0, 16)
+}
+
+// ── Shared: write index files ──────────────────────────────────────────
+
+interface IndexResult {
+  ok: boolean
+  hash?: string
+  title?: string
+  type?: 'html' | 'youtube'
+  error?: string
+  weblinkPath?: string
+}
+
+function escapeHtml(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+}
+
+/**
+ * Wrap content blocks in zoom-original-p-N divs (same as kerns html_handler.py).
+ * Takes clean HTML body content, returns wrapped HTML + block count.
+ */
+function wrapContentBlocks(bodyHtml: string): { wrappedHtml: string; blockCount: number; blocks: Array<{ divId: string; text: string }> } {
+  const dom = new JSDOM(bodyHtml)
+  const doc = dom.window.document
+  const body = doc.body
+
+  const tagsToWrap = ['p', 'li', 'blockquote', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'pre']
+  let count = 0
+  const blocks: Array<{ divId: string; text: string }> = []
+
+  for (const tagName of tagsToWrap) {
+    const elements = body.querySelectorAll(tagName)
+    for (const el of elements) {
+      // Skip if already wrapped
+      if (el.closest('.chunk')) continue
+
+      count++
+      const divId = `zoom-original-p-${count}`
+      const wrapper = doc.createElement('div')
+      wrapper.className = 'chunk'
+      wrapper.id = divId
+      el.parentNode!.insertBefore(wrapper, el)
+      wrapper.appendChild(el)
+
+      const text = el.textContent?.trim() || ''
+      if (text) {
+        blocks.push({ divId, text })
+      }
+    }
+  }
+
+  return { wrappedHtml: body.innerHTML, blockCount: count, blocks }
+}
+
+function writeIndexFiles(
+  rootDir: string,
+  hash: string,
+  title: string,
+  documentType: 'html' | 'youtube',
+  chunkHtml: string,
+  blocks: Array<{ divId: string; text: string }>,
+  extraMeta: Record<string, any> = {},
+): void {
+  const indexDir = path.join(rootDir, '.proread', 'indexes', hash)
+  const chunksDir = path.join(indexDir, 'chunks')
+  fs.mkdirSync(chunksDir, { recursive: true })
+
+  // chunk_0.html
+  fs.writeFileSync(path.join(chunksDir, 'chunk_0.html'), chunkHtml, 'utf-8')
+
+  // blocks.json
+  const blocksJson = blocks.map((b, i) => ({
+    blockId: `${documentType}-block-${i}`,
+    divId: b.divId,
+    chapter: 0,
+    chunkFile: 'chunk_0.html',
+    text: b.text,
+  }))
+  fs.writeFileSync(path.join(indexDir, 'blocks.json'), JSON.stringify(blocksJson, null, 2), 'utf-8')
+
+  // searchable_index.txt
+  const indexLines: string[] = []
+  for (const b of blocks) {
+    indexLines.push(`div_id:${b.divId} chapter:0 chunk_file:chunk_0.html`)
+    indexLines.push(b.text)
+    indexLines.push('')
+  }
+  fs.writeFileSync(path.join(indexDir, 'searchable_index.txt'), indexLines.join('\n'), 'utf-8')
+
+  // metadata.json
+  const metadata = {
+    title,
+    documentType,
+    totalChunks: 1,
+    chunks: [{ number: 0, title, filename: 'chunk_0.html' }],
+    fileHash: hash,
+    fileMtime: Date.now(),
+    indexedAt: new Date().toISOString(),
+    ...extraMeta,
+  }
+  fs.writeFileSync(path.join(indexDir, 'metadata.json'), JSON.stringify(metadata, null, 2), 'utf-8')
+}
+
+// ── HTML article indexing ──────────────────────────────────────────────
+
+async function indexHtmlArticle(rootDir: string, url: string): Promise<IndexResult> {
+  const hash = urlHash(url)
+
+  // Check if already indexed
+  const indexDir = path.join(rootDir, '.proread', 'indexes', hash)
+  if (fs.existsSync(path.join(indexDir, 'metadata.json'))) {
+    const meta = JSON.parse(fs.readFileSync(path.join(indexDir, 'metadata.json'), 'utf-8'))
+    return { ok: true, hash, title: meta.title, type: 'html' }
+  }
+
+  // Fetch HTML
+  const resp = await fetch(url, {
+    headers: { 'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36' },
+  })
+  if (!resp.ok) throw new Error(`Fetch failed: ${resp.status} ${resp.statusText}`)
+  const rawHtml = await resp.text()
+
+  // Extract with Readability
+  const dom = new JSDOM(rawHtml, { url })
+  const reader = new Readability(dom.window.document)
+  const article = reader.parse()
+
+  if (!article || !article.content) {
+    throw new Error('Readability could not extract article content from this URL')
+  }
+
+  const title = article.title || new URL(url).hostname
+
+  // Build full HTML with title
+  const fullHtml = `<h1>${escapeHtml(title)}</h1>${article.byline ? `<p><em>${escapeHtml(article.byline)}</em></p>` : ''}${article.content}`
+
+  // Wrap in zoom divs
+  const { wrappedHtml, blocks } = wrapContentBlocks(fullHtml)
+
+  const chunkHtml = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${escapeHtml(title)}</title></head><body>${wrappedHtml}</body></html>`
+
+  writeIndexFiles(rootDir, hash, title, 'html', chunkHtml, blocks, {
+    url,
+    author: article.byline || '',
+    excerpt: article.excerpt || '',
+  })
+
+  // Write .weblink file
+  const safeName = title.replace(/[/\\:*?"<>|]/g, '_').slice(0, 80)
+  const weblinkPath = path.join(rootDir, `${safeName}.weblink`)
+  fs.writeFileSync(weblinkPath, JSON.stringify({ url, type: 'html', title, indexHash: hash }, null, 2), 'utf-8')
+
+  return { ok: true, hash, title, type: 'html', weblinkPath }
+}
+
+// ── YouTube indexing ───────────────────────────────────────────────────
+
+function formatTimestamp(seconds: number): string {
+  const total = Math.floor(seconds)
+  const hrs = Math.floor(total / 3600)
+  const mins = Math.floor((total % 3600) / 60)
+  const secs = total % 60
+  if (hrs > 0) return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
+  return `${mins}:${String(secs).padStart(2, '0')}`
+}
+
+interface Json3Event {
+  tStartMs: number
+  dDurationMs: number
+  segs?: Array<{ utf8: string }>
+}
+
+function parseJson3Transcript(json3Path: string): Array<{ start: number; end: number; text: string }> {
+  const data = JSON.parse(fs.readFileSync(json3Path, 'utf-8'))
+  const events: Json3Event[] = data.events || []
+
+  // Extract text events (those with segs)
+  const textEvents = events.filter(e => e.segs && e.segs.length > 0)
+  if (!textEvents.length) return []
+
+  // Group into ~30s windows
+  const windowMs = 30000
+  const groups: Array<{ start: number; end: number; text: string }> = []
+  let currentStart = textEvents[0].tStartMs
+  let currentTexts: string[] = []
+  let currentEnd = currentStart
+
+  for (const ev of textEvents) {
+    const text = ev.segs!.map(s => s.utf8).join('').trim()
+    if (!text || text === '\n') continue
+
+    if (ev.tStartMs - currentStart >= windowMs && currentTexts.length) {
+      groups.push({ start: currentStart / 1000, end: currentEnd / 1000, text: currentTexts.join(' ') })
+      currentStart = ev.tStartMs
+      currentTexts = []
+    }
+
+    currentTexts.push(text)
+    currentEnd = ev.tStartMs + (ev.dDurationMs || 0)
+  }
+
+  if (currentTexts.length) {
+    groups.push({ start: currentStart / 1000, end: currentEnd / 1000, text: currentTexts.join(' ') })
+  }
+
+  return groups
+}
+
+async function indexYouTube(rootDir: string, url: string, videoId: string): Promise<IndexResult> {
+  const hash = urlHash(url)
+
+  // Check if already indexed
+  const indexDir = path.join(rootDir, '.proread', 'indexes', hash)
+  if (fs.existsSync(path.join(indexDir, 'metadata.json'))) {
+    const meta = JSON.parse(fs.readFileSync(path.join(indexDir, 'metadata.json'), 'utf-8'))
+    return { ok: true, hash, title: meta.title, type: 'youtube' }
+  }
+
+  // Fetch metadata via oEmbed
+  const oembedResp = await fetch(`https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=${videoId}&format=json`)
+  let title = 'YouTube Video'
+  let author = ''
+  if (oembedResp.ok) {
+    const data = await oembedResp.json()
+    title = data.title || title
+    author = data.author_name || ''
+  }
+
+  // Fetch transcript via yt-dlp (writes json3 subtitle file)
+  const tmpDir = path.join(indexDir, '_tmp')
+  fs.mkdirSync(tmpDir, { recursive: true })
+  const tmpBase = path.join(tmpDir, 'sub')
+  try {
+    execSync(
+      `yt-dlp --skip-download --write-auto-sub --write-sub --sub-lang en --sub-format json3 -o "${tmpBase}" "https://www.youtube.com/watch?v=${videoId}"`,
+      { timeout: 30000, stdio: 'pipe' }
+    )
+  } catch (err: any) {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+    throw new Error('Failed to fetch transcript. Make sure yt-dlp is installed (brew install yt-dlp).')
+  }
+
+  // Find the json3 file (could be sub.en.json3 or similar)
+  const subFiles = fs.readdirSync(tmpDir).filter(f => f.endsWith('.json3'))
+  if (!subFiles.length) {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+    throw new Error('No transcript available for this video. It may not have captions enabled.')
+  }
+
+  const grouped = parseJson3Transcript(path.join(tmpDir, subFiles[0]))
+  fs.rmSync(tmpDir, { recursive: true, force: true })
+
+  if (!grouped.length) {
+    throw new Error('Transcript was empty after parsing.')
+  }
+
+  // Generate HTML with timestamp spans
+  const htmlParts: string[] = [
+    `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${escapeHtml(title)}</title></head><body>`,
+    `<h1>${escapeHtml(title)}</h1>`,
+  ]
+  if (author) htmlParts.push(`<p><em>By ${escapeHtml(author)}</em></p>`)
+
+  for (const g of grouped) {
+    const ts = formatTimestamp(g.start)
+    htmlParts.push(
+      `<p><span class="yt-ts" data-t="${Math.floor(g.start)}" style="cursor:pointer;color:#2563eb;font-weight:500">[${ts}]</span> ${escapeHtml(g.text)}</p>`
+    )
+  }
+  htmlParts.push('</body></html>')
+
+  const rawHtml = htmlParts.join('\n')
+
+  // Wrap in zoom divs
+  const { wrappedHtml, blocks } = wrapContentBlocks(rawHtml)
+  const chunkHtml = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${escapeHtml(title)}</title></head><body>${wrappedHtml}</body></html>`
+
+  writeIndexFiles(rootDir, hash, title, 'youtube', chunkHtml, blocks, {
+    url,
+    videoId,
+    author,
+  })
+
+  // Also save raw transcript for the player
+  const transcriptPath = path.join(indexDir, 'transcript.json')
+  fs.writeFileSync(transcriptPath, JSON.stringify(grouped, null, 2), 'utf-8')
+
+  // Write .weblink file
+  const safeName = title.replace(/[/\\:*?"<>|]/g, '_').slice(0, 80)
+  const weblinkPath = path.join(rootDir, `${safeName}.weblink`)
+  fs.writeFileSync(weblinkPath, JSON.stringify({ url, type: 'youtube', title, videoId, indexHash: hash }, null, 2), 'utf-8')
+
+  return { ok: true, hash, title, type: 'youtube', weblinkPath }
+}
+
+// ── Public API ─────────────────────────────────────────────────────────
+
+export async function indexUrl(rootDir: string, url: string): Promise<IndexResult> {
+  const videoId = extractYouTubeVideoId(url)
+  if (videoId) {
+    return indexYouTube(rootDir, url, videoId)
+  }
+  return indexHtmlArticle(rootDir, url)
+}

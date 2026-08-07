@@ -1,0 +1,236 @@
+import { useState, useCallback, useRef, useEffect } from 'react'
+import { CodeEditor } from './CodeEditor'
+import type { EditorView } from '@codemirror/view'
+import ReactMarkdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
+import remarkMath from 'remark-math'
+import rehypeKatex from 'rehype-katex'
+import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter'
+import { oneDark } from 'react-syntax-highlighter/dist/esm/styles/prism'
+import React from 'react'
+import TextWithReferences from '../TextWithReferences'
+import { savePosition, loadPosition } from '../../lib/scroll-memory'
+
+interface MarkdownViewerProps {
+  content: string
+  filePath?: string
+  onChange?: (content: string) => void
+  vimEnabled?: boolean
+  viewMode?: 'editor' | 'preview'
+  onCitationClick?: (hash: string, blockId: string) => void
+  onFileReferenceClick?: (refId: string) => void
+}
+
+// Matches the token grammar TextWithReferences renders: [cite:HASH:BLOCK_ID],
+// (ref_xxx)/(ext_xxx), and (https://...) citations.
+const CITATION_TOKEN_RE = /\[cite:[a-f0-9]+:(?:pdf|epub|html|youtube)-block-\d+\]|\((?:ref_|ext_)[^)]+\)|\(https?:\/\/[^)]+\)/
+
+export function MarkdownViewer({ content, filePath, onChange, vimEnabled, viewMode = 'editor', onCitationClick, onFileReferenceClick }: MarkdownViewerProps) {
+  const [dirty, setDirty] = useState(false)
+  const editorRef = useRef<EditorView | null>(null)
+  const currentContent = useRef(content)
+
+  // Reset dirty state when file changes
+  useEffect(() => {
+    currentContent.current = content
+    setDirty(false)
+  }, [content])
+
+  const saveFile = useCallback(async () => {
+    if (!filePath) return
+    await window.electronAPI.writeTextFile(filePath, currentContent.current)
+    lastSavedRef.current = currentContent.current
+    setDirty(false)
+  }, [filePath])
+  const lastSavedRef = useRef(content)
+
+  // Continuous autosave (Obsidian model): debounce after typing stops, flush
+  // on file switch/unmount and window blur. ⌘S remains instant.
+  const autosaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const scheduleAutosave = useCallback(() => {
+    if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current)
+    autosaveTimerRef.current = setTimeout(() => {
+      if (currentContent.current !== lastSavedRef.current) saveFile()
+    }, 750)
+  }, [saveFile])
+
+  const handleChange = useCallback((value: string) => {
+    currentContent.current = value
+    setDirty(value !== content)
+    onChange?.(value)
+    scheduleAutosave()
+  }, [content, onChange, scheduleAutosave])
+
+  useEffect(() => {
+    lastSavedRef.current = content
+    const flush = () => {
+      if (currentContent.current !== lastSavedRef.current) saveFile()
+    }
+    window.addEventListener('blur', flush)
+    return () => {
+      // File switch or unmount: flush pending edits for THIS file
+      if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current)
+      flush()
+      window.removeEventListener('blur', flush)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filePath])
+
+  // External changes (agent edits): reload the buffer when it's clean so the
+  // editor tracks the file; in-flight local edits win (autosave closes the
+  // gap within a second anyway).
+  useEffect(() => {
+    if (!filePath) return
+    const base = filePath.split('/').pop()
+    return window.electronAPI.onFsChanged(({ filename }) => {
+      if (!filename || !base || filename.split('/').pop() !== base) return
+      if (currentContent.current !== lastSavedRef.current) return // local edits win
+      window.electronAPI.readTextFile(filePath).then((text) => {
+        // Compare against what the editor is actually showing, not a ref that
+        // can lag behind it. Replacing the buffer with text it already holds
+        // moves the cursor for nothing; replacing it with older text loses
+        // whatever was typed since.
+        const live = editorRef.current?.state.doc.toString() ?? currentContent.current
+        if (text === live) return
+        const view = editorRef.current
+        if (view) {
+          const cursor = view.state.selection.main.anchor
+          view.dispatch({
+            changes: { from: 0, to: view.state.doc.length, insert: text },
+            selection: { anchor: Math.min(cursor, text.length) },
+          })
+        }
+        currentContent.current = text
+        lastSavedRef.current = text
+      })
+    })
+  }, [filePath])
+
+  // Replace citation tokens in string children with clickable buttons.
+  // Recurses only over plain strings/arrays — element children are left alone
+  // (their own renderer will process their strings).
+  const withCitations = useCallback((children: React.ReactNode): React.ReactNode => {
+    if (typeof children === 'string') {
+      if (!CITATION_TOKEN_RE.test(children)) return children
+      return (
+        <TextWithReferences
+          text={children}
+          onCitationClick={onCitationClick}
+          onFileReferenceClick={onFileReferenceClick}
+        />
+      )
+    }
+    if (Array.isArray(children)) {
+      return children.map((child, i) =>
+        typeof child === 'string' ? <React.Fragment key={i}>{withCitations(child)}</React.Fragment> : child
+      )
+    }
+    return children
+  }, [onCitationClick, onFileReferenceClick])
+
+  if (viewMode === 'preview') {
+    // Strip YAML frontmatter — otherwise an annotation sidecar renders its
+    // own "source:/hash:" header as giant body text, which looks like garbage.
+    const raw = currentContent.current
+    const fm = raw.match(/^---\n([\s\S]*?)\n---\n?/)
+    const body = fm ? raw.slice(fm[0].length) : raw
+    const isSidecar = !!fm && /(^|\n)hash:\s*\S+/.test(fm[1]) && /(^|\n)source:/.test(fm[1])
+
+    if (isSidecar && !body.trim()) {
+      return (
+        <div className="h-full overflow-auto bg-background flex items-start justify-center">
+          <div className="max-w-[42ch] px-8 py-16 text-center">
+            <div className="text-sm font-medium text-foreground mb-2">No highlights yet</div>
+            <div className="text-xs leading-6" style={{ color: 'var(--muted-foreground)' }}>
+              Select text in the document and choose <strong>Highlight</strong> or <strong>Note</strong>.
+              They'll appear here, and you can ask your agent to add them too.
+            </div>
+          </div>
+        </div>
+      )
+    }
+
+    return (
+      <div
+        className="h-full overflow-auto bg-background"
+        tabIndex={0}
+        style={{ outline: 'none' }}
+        ref={(el) => {
+          if (!el || !filePath) return
+          const saved = loadPosition(filePath)
+          if (saved?.scrollTop && content) {
+            requestAnimationFrame(() => { el.scrollTop = saved.scrollTop! })
+          }
+        }}
+        onScroll={(e) => {
+          if (filePath) savePosition(filePath, { scrollTop: (e.target as HTMLDivElement).scrollTop })
+        }}
+      >
+        <div className="reading-prose max-w-[70ch] mx-auto px-8 py-10">
+          <ReactMarkdown
+            remarkPlugins={[remarkGfm, remarkMath]}
+            rehypePlugins={[rehypeKatex]}
+            components={{
+              h1: ({ children }) => <h1 className="text-3xl font-bold mt-8 mb-5 text-foreground">{children}</h1>,
+              h2: ({ children }) => <h2 className="text-2xl font-semibold mt-8 mb-3 text-foreground">{children}</h2>,
+              h3: ({ children }) => <h3 className="text-xl font-semibold mt-5 mb-2 text-foreground">{withCitations(children)}</h3>,
+              h4: ({ children }) => <h4 className="text-lg font-semibold mt-4 mb-2 text-foreground">{withCitations(children)}</h4>,
+              p: ({ children }) => <p className="mb-3 leading-7 text-foreground">{withCitations(children)}</p>,
+              ul: ({ children }) => <ul className="mb-3 ml-6 list-disc text-foreground [&_li]:mb-1">{children}</ul>,
+              ol: ({ children }) => <ol className="mb-3 ml-6 list-decimal text-foreground [&_li]:mb-1">{children}</ol>,
+              li: ({ children }) => <li className="leading-7">{withCitations(children)}</li>,
+              blockquote: ({ children }) => <blockquote className="border-l-4 border-primary/40 pl-4 my-3 text-muted-foreground italic">{withCitations(children)}</blockquote>,
+              a: ({ children, href }) => <a href={href} className="text-primary underline hover:opacity-80">{children}</a>,
+              strong: ({ children }) => <strong className="font-bold text-foreground">{withCitations(children)}</strong>,
+              em: ({ children }) => <em className="italic">{withCitations(children)}</em>,
+              hr: () => <hr className="my-6 border-border" />,
+              table: ({ children }) => <div className="overflow-x-auto my-3"><table className="w-full border-collapse text-sm">{children}</table></div>,
+              thead: ({ children }) => <thead className="bg-muted">{children}</thead>,
+              th: ({ children }) => <th className="border border-border px-3 py-1.5 text-left font-semibold text-foreground">{withCitations(children)}</th>,
+              td: ({ children }) => <td className="border border-border px-3 py-1.5 text-foreground">{withCitations(children)}</td>,
+              code({ className, children, ...props }) {
+                const match = /language-(\w+)/.exec(className || '')
+                const isInline = !match && !className
+                if (isInline) {
+                  return <code className="bg-muted px-1.5 py-0.5 rounded text-[13px] text-foreground" {...props}>{children}</code>
+                }
+                return (
+                  <div className="my-3 rounded-md overflow-hidden">
+                    <SyntaxHighlighter
+                      style={oneDark}
+                      language={match ? match[1] : 'text'}
+                      PreTag="div"
+                      customStyle={{ margin: 0, borderRadius: '0.375rem' }}
+                    >
+                      {String(children).replace(/\n$/, '')}
+                    </SyntaxHighlighter>
+                  </div>
+                )
+              },
+            }}
+          >
+            {body}
+          </ReactMarkdown>
+        </div>
+      </div>
+    )
+  }
+
+  // Editor mode
+  return (
+    <div className="h-full flex flex-col">
+      <div className="flex-1 min-h-0">
+        <CodeEditor
+          value={content}
+          language="markdown"
+          centered
+          vimEnabled={vimEnabled}
+          onChange={handleChange}
+          onSave={saveFile}
+          onCitationClick={onCitationClick}
+          onReady={(view) => { editorRef.current = view }}
+        />
+      </div>
+    </div>
+  )
+}

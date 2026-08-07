@@ -1,0 +1,170 @@
+# Proread
+
+A local-first reader for your own library. Open a folder of PDFs and EPUBs, read
+them, highlight and annotate as you go, and ask your own terminal agent questions
+about what you're reading.
+
+Two things make it different from the reading apps you've tried:
+
+**Your agent, not ours.** Proread doesn't ship a chatbot. It opens a terminal
+beside the page and launches whatever coding agent you already use — Claude Code,
+Codex, Gemini CLI — pointed at your library. No second subscription, no new
+assistant to evaluate, and no vendor deciding which model you get.
+
+**Answers you can check.** Every passage the agent retrieves carries a citation
+that resolves to an exact location in the source. Click it and the book scrolls
+to the paragraph and highlights it. When the agent is wrong, you find out in one
+click instead of trusting a summary.
+
+Everything stays on your disk. Your books are files, your highlights are markdown
+next to them, and the indexes live in a folder you can delete.
+
+> **Status: alpha.** macOS on Apple Silicon only. Builds are ad-hoc signed rather
+> than notarized, so first launch takes an extra step. Expect rough edges.
+
+## Install
+
+Download the latest `.dmg` from [Releases](../../releases), open it, and drag
+Proread to Applications.
+
+First launch only, because the build isn't notarized yet:
+
+```bash
+xattr -cr /Applications/Proread.app
+```
+
+Then open Proread from Applications as normal.
+
+### To use an agent
+
+Proread launches an agent CLI in its terminal panel; install whichever you
+prefer, and log in:
+
+```bash
+npm install -g @anthropic-ai/claude-code   # Claude Code
+# or: npm install -g @openai/codex         # Codex
+# or: npm install -g @google/gemini-cli    # Gemini
+```
+
+Reading, highlighting, and search all work without an agent. The agent is
+optional.
+
+## Using it
+
+1. **Open a folder** of books — the folder name in the top-left switches folders.
+2. Every PDF and EPUB in it is indexed in the background. First run over a large
+   library takes a while; after that, only new files are touched.
+3. **Click a book** to read it. Select text for Highlight, Note, Ask, and Quick
+   Explain.
+4. **Open the agent panel** (⌘L) and ask something. It searches your whole
+   library, not just the open book, and cites what it finds.
+5. **Click any citation** to jump to that exact passage in the source.
+
+### Shortcuts
+
+| Key | Action |
+|-----|--------|
+| ⌘P | Find a file |
+| ⌘⇧P | Command palette — theme, folder, settings |
+| ⌘B | Toggle the file sidebar |
+| ⌘L | Toggle the agent panel |
+| ⌘⇧F | Full-screen the terminal |
+| Ctrl+Tab | Switch between open documents |
+
+### Read aloud
+
+Proread can read a book to you, highlighting each word in the text as it's
+spoken. It uses [Unreal Speech](https://unrealspeech.com), which has a free tier.
+Add your key under Settings → API Keys, or drop it in
+`<your-library>/.proread/unrealspeech.key`.
+
+## Where your data lives
+
+Nothing leaves your machine except what you send to your agent or to Unreal
+Speech.
+
+| What | Where |
+|------|-------|
+| Highlights and notes | `book.epub.md`, right next to the book |
+| Text indexes | `<library>/.proread/indexes/` |
+| Search index | `<library>/.proread/search.db` |
+| Chat history | `<library>/.proread/chat.db` |
+| Settings and API keys | `~/Library/Application Support/Proread/settings.db` |
+
+Annotations are plain markdown on purpose: they're readable without this app,
+they diff in git, and if you stop using Proread you keep them.
+
+## The `proread` command
+
+Agents get a CLI for the library, bundled inside the app. It gives them ranked
+retrieval instead of grep, which is the difference between one call and six.
+
+```
+proread search <query> [--top 8] [--doc <name>] [--json]
+proread notes add|list|search|delete
+proread kmap get-context|add-node
+```
+
+Search supports phrases, `NEAR(a b, 5)`, and stemming, and every hit comes back
+with a `[cite:HASH:BLOCK]` the agent can paste into its answer to make it
+checkable.
+
+When you open a folder, Proread writes a short instructions block into
+`CLAUDE.md` / `AGENTS.md` / `GEMINI.md` so the agent knows the command exists.
+Anything you write outside that marked block is preserved.
+
+## Building from source
+
+Requires Node 18+ and macOS on Apple Silicon.
+
+```bash
+git clone https://github.com/proread/reader.git
+cd reader
+npm install
+npm run dev      # run in dev mode with hot reload
+npm run pack     # build Proread.app
+npm run dist     # build the .dmg
+```
+
+### Layout
+
+```
+src/
+├── main/         Electron main process — indexing, storage, IPC
+│   ├── pdf-indexer.ts    PDF text + layout extraction (pdf.js)
+│   ├── epub-indexer.ts   EPUB extraction
+│   ├── search-index.ts   FTS5 ranked search
+│   └── annotations.ts    Markdown sidecar read/write
+├── preload/      contextBridge IPC surface
+└── renderer/     React UI — viewers, terminal, agent panel
+resources/
+└── proread.cjs   The CLI handed to agents
+e2e/              Playwright end-to-end suites
+```
+
+### Tests
+
+```bash
+node e2e/<suite>.js
+```
+
+The suites run headless and take no focus. Some need real books to run against —
+point them at a folder:
+
+```bash
+export EPUB_CORPUS=~/Documents/Books
+export PDF_CORPUS=~/Documents/Books
+```
+
+## Contributing
+
+Issues and bug reports are welcome. Not taking pull requests yet — the internals
+are still moving too fast for that to go well.
+
+## License
+
+MIT. See [LICENSE](./LICENSE).
+
+PDF rendering and text extraction use [pdf.js](https://mozilla.github.io/pdf.js/)
+(Apache-2.0). The layout-analysis pass is a TypeScript port of the algorithm in
+[pdfminer.six](https://github.com/pdfminer/pdfminer.six) (MIT).

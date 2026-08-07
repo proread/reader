@@ -1,0 +1,21 @@
+node_modules/
+out/
+dist/
+
+# Electron-builder output
+release/
+
+# PyInstaller build artifacts
+scripts/dist/
+build/
+*.spec
+
+# Claude Code local state
+.claude/
+
+# Reference codebases (not part of project)
+_reference/
+test-results/
+
+# local dev convenience: folder opened by npm run dev
+.dev-folder

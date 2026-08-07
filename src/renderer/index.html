@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en" class="soft-light">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Proread</title>
+    <script>
+      // Apply the saved theme before first paint, so returning users don't get
+      // a flash of the default. Keep the class list in sync with App.tsx.
+      try {
+        var t = localStorage.getItem('proread-theme')
+        var known = ['dark', 'light', 'solarized-light', 'soft-dark', 'soft-light', 'ghostty']
+        if (known.indexOf(t) !== -1) {
+          document.documentElement.className = t === 'light' ? '' : t
+        }
+      } catch (e) {}
+    </script>
+  </head>
+  <body class="bg-background text-foreground">
+    <div id="root"></div>
+    <script type="module" src="./src/main.tsx"></script>
+  </body>
+</html>

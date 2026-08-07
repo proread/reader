@@ -1,0 +1,95 @@
+interface FileEntry {
+  name: string
+  path: string
+  isDirectory: boolean
+}
+
+interface ElectronAPI {
+  getTestConfig: () => { e2e: boolean; rootDir: string | null; citationMessage: string | null }
+  openFolder: () => Promise<string | null>
+  readDir: (path: string) => Promise<FileEntry[]>
+  readFile: (path: string) => Promise<ArrayBuffer>
+  readTextFile: (path: string) => Promise<string>
+  writeTextFile: (path: string, content: string) => Promise<{ ok: boolean }>
+  mkdir: (dirPath: string) => Promise<{ ok: boolean; error?: string }>
+  rename: (oldPath: string, newPath: string) => Promise<{ ok: boolean; error?: string }>
+  delete: (filePath: string) => Promise<{ ok: boolean; error?: string }>
+  revealInFinder: (filePath: string) => Promise<{ ok: boolean }>
+  copyToClipboard: (text: string) => Promise<{ ok: boolean }>
+  watchDir: (dirPath: string) => Promise<{ ok: boolean }>
+  unwatchDir: () => Promise<{ ok: boolean }>
+  onFsChanged: (callback: (data: { filename: string }) => void) => () => void
+  createPty: (options: { cwd?: string }) => void
+  writePty: (data: string) => void
+  resizePty: (cols: number, rows: number) => void
+  readClipboard: () => string
+  getPdfCurrentPage: () => Promise<number>
+  onPtyData: (callback: (data: string) => void) => () => void
+  onPtyExit: (callback: (code: number) => void) => () => void
+  onShortcutAsk: (callback: () => void) => () => void
+  onShortcutFind: (callback: () => void) => () => void
+  onShortcutSummarize: (callback: () => void) => () => void
+  onShortcutCopied: (callback: () => void) => () => void
+  // Indexing
+  indexPdf: (rootDir: string, filePath: string) => Promise<{ ok: boolean; error?: string }>
+  indexBgAll: (rootDir: string) => Promise<{ ok: boolean; totalPdfs: number }>
+  listAllFiles: (rootDir: string) => Promise<string[]>
+  regenerateAgentFiles: (rootDir: string) => Promise<{ ok: boolean }>
+  getIndexStatus: (rootDir: string, filePaths: string[]) => Promise<Record<string, string>>
+  onIndexProgress: (callback: (data: { filePath: string; status: string }) => void) => () => void
+  onIndexComplete: (callback: (data: { filePath: string }) => void) => () => void
+  getFileHash: (filePath: string) => Promise<string | null>
+  resolveCitation: (rootDir: string, hash: string, blockId: string) => Promise<any>
+  epubMetadata: (rootDir: string, fileHash: string) => Promise<any>
+  epubChunk: (rootDir: string, fileHash: string, chunkFilename: string) => Promise<string | null>
+  epubImage: (rootDir: string, fileHash: string, imagePath: string) => Promise<string | null>
+  epubSummaryRead: (rootDir: string, fileHash: string, summaryType: string, chunkFilename: string) => Promise<string | null>
+  epubSummaryPrompt: (rootDir: string, fileHash: string, chunkFilename: string) => Promise<{ ok: boolean; prompt?: string; outputPath?: string; error?: string }>
+  epubSummaryDelete: (rootDir: string, fileHash: string, summaryType: string, chunkFilename: string) => Promise<{ ok: boolean }>
+  indexUrl: (rootDir: string, url: string) => Promise<{ ok: boolean; hash?: string; title?: string; type?: string; error?: string; weblinkPath?: string }>
+  onIndexError: (callback: (data: { filePath: string; error: string }) => void) => () => void
+  // Settings / API keys
+  getApiKeys: () => Promise<Record<string, string>>
+  setApiKey: (provider: string, key: string) => Promise<{ ok: boolean }>
+  deleteApiKey: (provider: string) => Promise<{ ok: boolean }>
+  // Embedded browser
+  browserOpen: (url: string) => Promise<void>
+  browserSetBounds: (bounds: { x: number; y: number; width: number; height: number }) => Promise<void>
+  browserHide: () => Promise<void>
+  browserShow: () => Promise<void>
+  browserClose: () => Promise<void>
+  browserBack: () => Promise<void>
+  browserForward: () => Promise<void>
+  browserReload: () => Promise<void>
+  onBrowserNavState: (callback: (data: { url: string; title: string; canGoBack: boolean; canGoForward: boolean; loading: boolean }) => void) => () => void
+  // Agent instruction files
+  onAgentFilesNotice: (callback: (data: { files: string }) => void) => () => void
+  // Kmap CLI
+  kmapCliPath: () => Promise<string | null>
+  notesCliPath: () => Promise<string | null>
+  ttsSynthesize: (req: {
+    rootDir: string; docHash: string; text: string; voiceId?: string; speed?: number
+  }) => Promise<{
+    ok: boolean; path?: string; cached?: boolean; charged?: number; error?: string
+    timings?: Array<{ start: number; end: number; word: string; text_offset: number }>
+  }>
+  ttsStatus: (rootDir: string, docHash: string) => Promise<{ hasKey: boolean; cachedBytes: number }>
+  annotationAdd: (input: {
+    docPath: string; blockId: string; quote: string; note?: string
+    tags?: string[]; color?: string; section?: string; ai?: boolean
+    region?: { page: number; bbox: [number, number, number, number] }
+  }) => Promise<{ ok: boolean; id?: string; file?: string; error?: string }>
+  annotationUpdate: (docPath: string, id: string, patch: { note?: string; tags?: string[]; color?: string }) => Promise<{ ok: boolean; error?: string }>
+  annotationDelete: (docPath: string, id: string) => Promise<{ ok: boolean; error?: string }>
+  // Generic settings (persisted in SQLite)
+  getSetting: (key: string) => Promise<string | null>
+  setSetting: (key: string, value: string) => Promise<{ ok: boolean }>
+}
+
+declare global {
+  interface Window {
+    electronAPI: ElectronAPI
+  }
+}
+
+export {}

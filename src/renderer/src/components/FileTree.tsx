@@ -1,0 +1,862 @@
+import { useState, useEffect, useCallback, useRef, type CSSProperties } from 'react'
+
+export type IndexStatus = 'none' | 'indexing' | 'indexed'
+
+interface FileTreeProps {
+  rootDir: string
+  onFileSelect: (path: string, name: string) => void
+  indexStatus?: Map<string, IndexStatus>
+  refreshKey?: number
+  onCreateKmap?: (docPath: string) => void
+}
+
+interface TreeNode {
+  name: string
+  path: string
+  isDirectory: boolean
+}
+
+const FILE_EXTENSIONS = new Set(['pdf', 'epub', 'html', 'htm', 'md', 'markdown', 'kmap', 'weblink'])
+
+// All file icons are monochrome line glyphs drawn in currentColor — the tree
+// stays quiet and file identity comes from the glyph shape, not hue.
+const iconStyle: CSSProperties = { display: 'inline-block', verticalAlign: 'middle', position: 'relative', top: '-1px' }
+
+function YouTubeIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="13" height="13" style={iconStyle} fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="2" y="5" width="20" height="14" rx="3" />
+      <polygon points="10,9 10,15 15,12" fill="currentColor" stroke="none" />
+    </svg>
+  )
+}
+
+function PdfIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="13" height="13" style={iconStyle} fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+      <polyline points="14 2 14 8 20 8" />
+    </svg>
+  )
+}
+
+function EpubIcon() {
+  return (
+    <svg viewBox="0 0 20 16" width="13" height="11" style={iconStyle} fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+      <path d="M10 3C8 1.5 5 1 2 1v11c3 0 6 0.5 8 2" />
+      <path d="M10 3c2-1.5 5-2 8-2v11c-3 0-6 0.5-8 2" />
+      <line x1="10" y1="3" x2="10" y2="14" />
+    </svg>
+  )
+}
+
+function MarkdownIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="13" height="13" style={iconStyle} fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+      <line x1="4" y1="6" x2="20" y2="6" />
+      <line x1="4" y1="12" x2="20" y2="12" />
+      <line x1="4" y1="18" x2="14" y2="18" />
+    </svg>
+  )
+}
+
+function GraphIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="13" height="13" style={iconStyle} fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+      <circle cx="6" cy="6" r="2.5" />
+      <circle cx="18" cy="8" r="2.5" />
+      <circle cx="10" cy="18" r="2.5" />
+      <line x1="8" y1="7.5" x2="15.6" y2="8" />
+      <line x1="7" y1="8.3" x2="9.2" y2="15.7" />
+    </svg>
+  )
+}
+
+function GlobeIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="13" height="13" style={iconStyle} fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+      <circle cx="12" cy="12" r="9" />
+      <ellipse cx="12" cy="12" rx="4" ry="9" />
+      <line x1="3" y1="12" x2="21" y2="12" />
+    </svg>
+  )
+}
+
+function DocIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="13" height="13" style={iconStyle} fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+      <polyline points="14 2 14 8 20 8" />
+      <line x1="8" y1="13" x2="16" y2="13" />
+      <line x1="8" y1="17" x2="13" y2="17" />
+    </svg>
+  )
+}
+
+function FolderIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="13" height="13" style={iconStyle} fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M3 7V5a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+    </svg>
+  )
+}
+
+function LinkIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="13" height="13" style={iconStyle} fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7" />
+      <path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7" />
+    </svg>
+  )
+}
+
+type FileIconResult = { component: 'pdf' | 'youtube' | 'epub' | 'markdown' | 'graph' | 'globe' | 'doc' | 'folder' | 'link' }
+
+function getFileIcon(name: string, isProread: boolean, weblinkType?: string): FileIconResult {
+  if (isProread) return { component: 'folder' }
+  const ext = name.split('.').pop()?.toLowerCase()
+  switch (ext) {
+    case 'pdf': return { component: 'pdf' }
+    case 'epub': return { component: 'epub' }
+    case 'html': case 'htm': return { component: 'globe' }
+    case 'md': case 'markdown': return { component: 'markdown' }
+    case 'kmap': return { component: 'graph' }
+    case 'weblink': return weblinkType === 'youtube' ? { component: 'youtube' } : { component: 'link' }
+    default: return { component: 'doc' }
+  }
+}
+
+function FileIcon({ icon }: { icon: FileIconResult }) {
+  const glyph = (() => {
+    switch (icon.component) {
+      case 'pdf': return <PdfIcon />
+      case 'youtube': return <YouTubeIcon />
+      case 'epub': return <EpubIcon />
+      case 'markdown': return <MarkdownIcon />
+      case 'graph': return <GraphIcon />
+      case 'globe': return <GlobeIcon />
+      case 'folder': return <FolderIcon />
+      case 'link': return <LinkIcon />
+      default: return <DocIcon />
+    }
+  })()
+  return <span className="text-muted-foreground">{glyph}</span>
+}
+
+function isViewableFile(name: string): boolean {
+  const ext = name.split('.').pop()?.toLowerCase()
+  return ext ? FILE_EXTENSIONS.has(ext) : false
+}
+
+function IndexDot({ status }: { status?: IndexStatus }) {
+  if (!status || status === 'none') return null
+  if (status === 'indexing') {
+    return (
+      <span className="ml-auto shrink-0 w-2 h-2 rounded-full bg-yellow-500 animate-pulse" title="Indexing..." />
+    )
+  }
+  return (
+    <span className="ml-auto shrink-0 w-1.5 h-1.5 rounded-full bg-green-500" title="Indexed" />
+  )
+}
+
+// --- Context Menu ---
+interface ContextMenuState {
+  x: number
+  y: number
+  node: TreeNode
+}
+
+function ContextMenu({
+  state,
+  rootDir,
+  onClose,
+  onRename,
+  onDeleted,
+  onNewFolder,
+  onNewFile,
+  onNewKmap,
+  onCreateKmap,
+}: {
+  state: ContextMenuState
+  rootDir: string
+  onClose: () => void
+  onRename: (node: TreeNode) => void
+  onDeleted: (node: TreeNode) => void
+  onNewFolder: (parentDir: string) => void
+  onNewFile: (parentDir: string) => void
+  onNewKmap: (parentDir: string) => void
+  onCreateKmap?: (docPath: string) => void
+}) {
+  const menuRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    const handleClick = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) onClose()
+    }
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose()
+    }
+    document.addEventListener('mousedown', handleClick)
+    document.addEventListener('keydown', handleEscape)
+    return () => {
+      document.removeEventListener('mousedown', handleClick)
+      document.removeEventListener('keydown', handleEscape)
+    }
+  }, [onClose])
+
+  // Determine the parent directory for "New" actions
+  const parentDir = state.node.isDirectory
+    ? state.node.path
+    : state.node.path.substring(0, state.node.path.lastIndexOf('/'))
+
+  const items = [
+    {
+      label: 'New Folder',
+      action: () => { onNewFolder(parentDir); onClose() },
+    },
+    {
+      label: 'New File',
+      action: () => { onNewFile(parentDir); onClose() },
+    },
+    {
+      label: 'New Knowledge Map',
+      action: () => { onNewKmap(parentDir); onClose() },
+    },
+    ...(!state.node.isDirectory && /\.(pdf|epub)$/i.test(state.node.name) && onCreateKmap
+      ? [{
+          label: 'Create Knowledge Map from Document',
+          action: () => { onCreateKmap(state.node.path); onClose() },
+        }]
+      : []),
+    { type: 'separator' as const },
+    {
+      label: 'Copy',
+      action: async () => {
+        if (!state.node.isDirectory) {
+          try {
+            const content = await window.electronAPI.readTextFile(state.node.path)
+            await window.electronAPI.copyToClipboard(content)
+          } catch {}
+        }
+        onClose()
+      },
+      hidden: state.node.isDirectory,
+    },
+    { type: 'separator' as const, hidden: state.node.isDirectory },
+    {
+      label: 'Rename...',
+      action: () => { onRename(state.node); onClose() },
+    },
+    {
+      label: 'Move to Trash',
+      action: async () => {
+        const confirmed = window.confirm(`Move "${state.node.name}" to Trash?`)
+        if (!confirmed) { onClose(); return }
+        const result = await window.electronAPI.delete(state.node.path)
+        if (result.ok) onDeleted(state.node)
+        onClose()
+      },
+    },
+    { type: 'separator' as const },
+    {
+      label: 'Reveal in Finder',
+      action: async () => {
+        await window.electronAPI.revealInFinder(state.node.path)
+        onClose()
+      },
+    },
+    { type: 'separator' as const },
+    {
+      label: 'Copy Path',
+      action: async () => {
+        await window.electronAPI.copyToClipboard(state.node.path)
+        onClose()
+      },
+    },
+    {
+      label: 'Copy Relative Path',
+      action: async () => {
+        const rel = state.node.path.startsWith(rootDir)
+          ? state.node.path.slice(rootDir.length + 1)
+          : state.node.path
+        await window.electronAPI.copyToClipboard(rel)
+        onClose()
+      },
+    },
+  ].filter(item => !('hidden' in item && item.hidden))
+
+  return (
+    <div
+      ref={menuRef}
+      className="fixed z-[99999] min-w-[180px] rounded-md overflow-hidden"
+      style={{
+        left: state.x,
+        top: state.y,
+        background: 'var(--card)',
+        color: 'var(--card-foreground)',
+        border: '1px solid var(--border)',
+        boxShadow: '0 8px 30px rgba(0,0,0,0.35)',
+        padding: '4px 0',
+      }}
+    >
+      {items.map((item, i) =>
+        'type' in item && item.type === 'separator' ? (
+          <div key={`sep-${i}`} style={{ height: 1, background: 'var(--border)', margin: '4px 0' }} />
+        ) : (
+          <button
+            key={('label' in item ? item.label : '') + i}
+            onClick={'action' in item ? item.action : undefined}
+            style={{
+              width: '100%',
+              textAlign: 'left',
+              padding: '5px 12px',
+              fontSize: 12,
+              background: 'transparent',
+              color: 'var(--card-foreground)',
+              border: 'none',
+              cursor: 'pointer',
+            }}
+            onMouseEnter={(e) => { e.currentTarget.style.background = 'var(--accent)' }}
+            onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent' }}
+          >
+            {'label' in item ? item.label : ''}
+          </button>
+        )
+      )}
+    </div>
+  )
+}
+
+// --- Inline Rename Input ---
+function InlineRename({
+  node,
+  onDone,
+}: {
+  node: TreeNode
+  onDone: (newName: string | null) => void
+}) {
+  const [value, setValue] = useState(node.name)
+  const inputRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    inputRef.current?.focus()
+    // Select filename without extension
+    const dotIndex = node.name.lastIndexOf('.')
+    if (dotIndex > 0) {
+      inputRef.current?.setSelectionRange(0, dotIndex)
+    } else {
+      inputRef.current?.select()
+    }
+  }, [node.name])
+
+  const commit = () => {
+    const trimmed = value.trim()
+    if (trimmed && trimmed !== node.name) {
+      onDone(trimmed)
+    } else {
+      onDone(null)
+    }
+  }
+
+  return (
+    <input
+      ref={inputRef}
+      value={value}
+      onChange={(e) => setValue(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') commit()
+        if (e.key === 'Escape') onDone(null)
+        e.stopPropagation()
+      }}
+      className="bg-input text-foreground text-sm px-1 py-0 rounded border border-primary outline-none w-full"
+      style={{ minWidth: 0 }}
+    />
+  )
+}
+
+// --- Inline New Item Input (for new folder / new file) ---
+function InlineNewItem({
+  parentDir,
+  placeholder,
+  onDone,
+}: {
+  parentDir: string
+  placeholder: string
+  onDone: (name: string | null) => void
+}) {
+  const [value, setValue] = useState('')
+  const inputRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    inputRef.current?.focus()
+  }, [])
+
+  const commit = () => {
+    const trimmed = value.trim()
+    if (trimmed) {
+      onDone(trimmed)
+    } else {
+      onDone(null)
+    }
+  }
+
+  return (
+    <input
+      ref={inputRef}
+      value={value}
+      placeholder={placeholder}
+      onChange={(e) => setValue(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') commit()
+        if (e.key === 'Escape') onDone(null)
+        e.stopPropagation()
+      }}
+      className="bg-input text-foreground text-sm px-1 py-0 rounded border border-primary outline-none w-full"
+      style={{ minWidth: 0 }}
+    />
+  )
+}
+
+function DirectoryNode({
+  node,
+  onFileSelect,
+  depth,
+  indexStatus,
+  refreshKey,
+  rootDir,
+  contextMenu,
+  setContextMenu,
+  renamingPath,
+  setRenamingPath,
+  selectedPaths,
+  handleItemClick,
+  dragOverPath,
+  setDragOverPath,
+  onMoved,
+  newItemState,
+  setNewItemState,
+  onCreateKmap,
+}: {
+  node: TreeNode
+  onFileSelect: (path: string, name: string) => void
+  depth: number
+  indexStatus?: Map<string, IndexStatus>
+  refreshKey?: number
+  rootDir: string
+  contextMenu: ContextMenuState | null
+  setContextMenu: (state: ContextMenuState | null) => void
+  renamingPath: string | null
+  setRenamingPath: (path: string | null) => void
+  selectedPaths: Set<string>
+  handleItemClick: (e: React.MouseEvent, node: TreeNode, isDirectory: boolean) => void
+  dragOverPath: string | null
+  setDragOverPath: (path: string | null) => void
+  onMoved: () => void
+  newItemState: { parentDir: string; type: 'folder' | 'file' | 'kmap' } | null
+  setNewItemState: (state: { parentDir: string; type: 'folder' | 'file' | 'kmap' } | null) => void
+  onCreateKmap?: (docPath: string) => void
+}) {
+  const [expanded, setExpanded] = useState(depth === 0)
+  const [children, setChildren] = useState<TreeNode[]>([])
+  const [loaded, setLoaded] = useState(false)
+  const [weblinkTypes, setWeblinkTypes] = useState<Record<string, string>>({})
+
+  const isProreadDir = node.name === '.proread' || node.path.includes('/.proread/')
+
+  const loadChildren = useCallback(async () => {
+    const entries = await window.electronAPI.readDir(node.path)
+    const filtered = isProreadDir
+      ? entries
+      : entries.filter((e) => e.isDirectory || isViewableFile(e.name))
+    setChildren(filtered)
+    setLoaded(true)
+    // Read weblink files to determine their type (youtube vs html)
+    const weblinks = filtered.filter(e => !e.isDirectory && e.name.endsWith('.weblink'))
+    if (weblinks.length > 0) {
+      const types: Record<string, string> = {}
+      await Promise.all(weblinks.map(async (wl) => {
+        try {
+          const content = await window.electronAPI.readTextFile(wl.path)
+          const data = JSON.parse(content)
+          if (data.type) types[wl.path] = data.type
+        } catch {}
+      }))
+      setWeblinkTypes(types)
+    }
+  }, [node.path, isProreadDir])
+
+  const toggle = useCallback(() => {
+    if (!expanded && !loaded) loadChildren()
+    setExpanded((prev) => !prev)
+  }, [expanded, loaded, loadChildren])
+
+  // Auto-load root
+  useEffect(() => {
+    if (depth === 0) loadChildren()
+  }, [depth, loadChildren])
+
+  // Refresh root when refreshKey changes
+  useEffect(() => {
+    if (depth === 0 && refreshKey && refreshKey > 0) {
+      loadChildren()
+    }
+  }, [refreshKey, depth, loadChildren])
+
+  // Also reload expanded directories on refreshKey change
+  useEffect(() => {
+    if (depth > 0 && loaded && expanded && refreshKey && refreshKey > 0) {
+      loadChildren()
+    }
+  }, [refreshKey])
+
+  // Auto-expand when a new item is being created in this directory
+  useEffect(() => {
+    if (newItemState && newItemState.parentDir === node.path && !expanded) {
+      if (!loaded) loadChildren()
+      setExpanded(true)
+    }
+  }, [newItemState])
+
+  const handleContextMenu = (e: React.MouseEvent, targetNode: TreeNode) => {
+    e.preventDefault()
+    e.stopPropagation()
+    setContextMenu({ x: e.clientX, y: e.clientY, node: targetNode })
+  }
+
+  const handleRename = async (targetNode: TreeNode, newName: string | null) => {
+    setRenamingPath(null)
+    if (!newName) return
+    const dir = targetNode.path.substring(0, targetNode.path.lastIndexOf('/'))
+    const newPath = dir + '/' + newName
+    const result = await window.electronAPI.rename(targetNode.path, newPath)
+    if (result.ok) {
+      loadChildren()
+    }
+  }
+
+  const handleDeleted = () => {
+    loadChildren()
+  }
+
+  const handleNewItem = async (name: string | null) => {
+    if (!name || !newItemState) {
+      setNewItemState(null)
+      return
+    }
+    if (newItemState.type === 'folder') {
+      await window.electronAPI.mkdir(newItemState.parentDir + '/' + name)
+    } else if (newItemState.type === 'kmap') {
+      const base = name.replace(/\.kmap$/i, '')
+      const skeleton = {
+        id: base.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'map',
+        metadata: { name: base },
+        nodes: [
+          {
+            id: 'root',
+            title: base,
+            type: 'topic',
+            data: {
+              summary: 'Empty map — ask a question below to have the agent build it out.',
+              tags: ['root'],
+              color: '#3b82f6',
+              placeholder: true,
+            },
+          },
+        ],
+        edges: [],
+        status: 'complete',
+      }
+      await window.electronAPI.writeTextFile(
+        newItemState.parentDir + '/' + base + '.kmap',
+        JSON.stringify(skeleton, null, 2)
+      )
+    } else {
+      await window.electronAPI.writeTextFile(newItemState.parentDir + '/' + name, '')
+    }
+    setNewItemState(null)
+    loadChildren()
+    onMoved() // trigger refresh across tree
+  }
+
+  // Drag-and-drop handlers for directories (drop targets)
+  const handleDragOver = (e: React.DragEvent) => {
+    if (!e.dataTransfer.types.includes('application/x-tree-paths')) return
+    e.preventDefault()
+    e.stopPropagation()
+    e.dataTransfer.dropEffect = 'move'
+    setDragOverPath(node.path)
+  }
+
+  const handleDragLeave = (e: React.DragEvent) => {
+    if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+      if (dragOverPath === node.path) setDragOverPath(null)
+    }
+  }
+
+  const handleDrop = async (e: React.DragEvent) => {
+    e.preventDefault()
+    e.stopPropagation()
+    setDragOverPath(null)
+    const raw = e.dataTransfer.getData('application/x-tree-paths')
+    if (!raw) return
+    const paths: string[] = JSON.parse(raw)
+    const targetDir = node.path
+
+    for (const p of paths) {
+      if (targetDir === p || targetDir.startsWith(p + '/')) return
+    }
+
+    for (const oldPath of paths) {
+      const name = oldPath.split('/').pop()!
+      const newPath = targetDir + '/' + name
+      if (oldPath !== newPath) {
+        const result = await window.electronAPI.rename(oldPath, newPath)
+        if (!result.ok) {
+          window.alert(`Failed to move "${name}": ${result.error}`)
+          break
+        }
+      }
+    }
+    onMoved()
+    loadChildren()
+  }
+
+  // Drag source handler
+  const makeDraggable = (nodePath: string) => ({
+    draggable: !renamingPath,
+    onDragStart: (e: React.DragEvent) => {
+      let pathsToMove: string[]
+      if (selectedPaths.has(nodePath)) {
+        pathsToMove = Array.from(selectedPaths)
+      } else {
+        pathsToMove = [nodePath]
+      }
+      e.dataTransfer.setData('application/x-tree-paths', JSON.stringify(pathsToMove))
+      e.dataTransfer.effectAllowed = 'move'
+    },
+  })
+
+  const showNewItem = newItemState && newItemState.parentDir === node.path
+
+  return (
+    <div>
+      <button
+        data-tree-path={node.path}
+        onClick={(e) => {
+          handleItemClick(e, node, true)
+          if (!e.metaKey && !e.ctrlKey && !e.shiftKey) toggle()
+        }}
+        onContextMenu={(e) => handleContextMenu(e, node)}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
+        {...makeDraggable(node.path)}
+        className={`flex items-center gap-1 w-full text-left px-2 py-0.5 text-sm rounded-sm ${
+          dragOverPath === node.path
+            ? 'ring-2 ring-primary bg-accent'
+            : selectedPaths.has(node.path)
+            ? 'bg-accent/70'
+            : 'hover:bg-accent'
+        }`}
+        style={{ paddingLeft: depth * 12 + 8 }}
+      >
+        <span className="text-xs w-4 text-center shrink-0">
+          {expanded ? '▾' : '▸'}
+        </span>
+        {renamingPath === node.path ? (
+          <InlineRename node={node} onDone={(newName) => handleRename(node, newName)} />
+        ) : (
+          <span className={`truncate ${isProreadDir ? 'text-muted-foreground' : ''}`}>{node.name}</span>
+        )}
+      </button>
+      {expanded && (
+        <div>
+          {showNewItem && (
+            <div
+              className="flex items-center gap-1.5 px-2 py-0.5"
+              style={{ paddingLeft: (depth + 1) * 12 + 8 }}
+            >
+              <span className="text-xs shrink-0">{newItemState!.type === 'folder' ? '📁' : newItemState!.type === 'kmap' ? '🞄' : '📄'}</span>
+              <InlineNewItem
+                parentDir={newItemState!.parentDir}
+                placeholder={newItemState!.type === 'folder' ? 'Folder name' : newItemState!.type === 'kmap' ? 'Map name' : 'File name'}
+                onDone={handleNewItem}
+              />
+            </div>
+          )}
+          {children.map((child) =>
+            child.isDirectory ? (
+              <DirectoryNode
+                key={child.path}
+                node={child}
+                onFileSelect={onFileSelect}
+                depth={depth + 1}
+                indexStatus={indexStatus}
+                refreshKey={refreshKey}
+                rootDir={rootDir}
+                contextMenu={contextMenu}
+                setContextMenu={setContextMenu}
+                renamingPath={renamingPath}
+                setRenamingPath={setRenamingPath}
+                selectedPaths={selectedPaths}
+                handleItemClick={handleItemClick}
+                dragOverPath={dragOverPath}
+                setDragOverPath={setDragOverPath}
+                onMoved={onMoved}
+                newItemState={newItemState}
+        onCreateKmap={onCreateKmap}
+                onCreateKmap={onCreateKmap}
+                setNewItemState={setNewItemState}
+              />
+            ) : (
+              <button
+                key={child.path}
+                data-tree-path={child.path}
+                onClick={(e) => handleItemClick(e, child, false)}
+                onContextMenu={(e) => handleContextMenu(e, child)}
+                {...makeDraggable(child.path)}
+                className={`flex items-center gap-1.5 w-full text-left px-2 py-0.5 text-sm rounded-sm ${
+                  selectedPaths.has(child.path) ? 'bg-accent/70' : 'hover:bg-accent'
+                }`}
+                style={{ paddingLeft: (depth + 1) * 12 + 8 }}
+              >
+                <span className="text-xs shrink-0">
+                  <FileIcon icon={getFileIcon(child.name, isProreadDir, weblinkTypes[child.path])} />
+                </span>
+                {renamingPath === child.path ? (
+                  <InlineRename node={child} onDone={(newName) => handleRename(child, newName)} />
+                ) : (
+                  <span className={`truncate ${isProreadDir ? 'text-muted-foreground' : ''}`}>{child.name}</span>
+                )}
+                {!isProreadDir && <IndexDot status={indexStatus?.get(child.path)} />}
+              </button>
+            )
+          )}
+          {loaded && children.length === 0 && !showNewItem && (
+            <div
+              className="text-xs text-muted-foreground px-2 py-1 italic"
+              style={{ paddingLeft: (depth + 1) * 12 + 8 }}
+            >
+              No readable files
+            </div>
+          )}
+        </div>
+      )}
+      {/* Render context menu at top level (depth 0) */}
+      {depth === 0 && contextMenu && (
+        <ContextMenu
+          state={contextMenu}
+          rootDir={rootDir}
+          onClose={() => setContextMenu(null)}
+          onRename={(n) => setRenamingPath(n.path)}
+          onDeleted={handleDeleted}
+          onNewFolder={(dir) => setNewItemState({ parentDir: dir, type: 'folder' })}
+          onNewFile={(dir) => setNewItemState({ parentDir: dir, type: 'file' })}
+          onNewKmap={(dir) => setNewItemState({ parentDir: dir, type: 'kmap' })}
+          onCreateKmap={onCreateKmap}
+        />
+      )}
+    </div>
+  )
+}
+
+export function FileTree({ rootDir, onFileSelect, indexStatus, refreshKey, onCreateKmap }: FileTreeProps) {
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null)
+  const [renamingPath, setRenamingPath] = useState<string | null>(null)
+  const [selectedPaths, setSelectedPaths] = useState<Set<string>>(new Set())
+  const [lastClickedPath, setLastClickedPath] = useState<string | null>(null)
+  const [dragOverPath, setDragOverPath] = useState<string | null>(null)
+  const [internalRefreshKey, setInternalRefreshKey] = useState(0)
+  const [newItemState, setNewItemState] = useState<{ parentDir: string; type: 'folder' | 'file' | 'kmap' } | null>(null)
+  const treeRef = useRef<HTMLDivElement>(null)
+
+  const combinedRefreshKey = (refreshKey || 0) + internalRefreshKey
+
+  const handleItemClick = useCallback((e: React.MouseEvent, node: TreeNode, isDirectory: boolean) => {
+    const metaKey = e.metaKey || e.ctrlKey
+
+    if (metaKey) {
+      // Toggle individual selection
+      e.preventDefault()
+      setSelectedPaths(prev => {
+        const next = new Set(prev)
+        if (next.has(node.path)) next.delete(node.path)
+        else next.add(node.path)
+        return next
+      })
+      setLastClickedPath(node.path)
+    } else if (e.shiftKey && lastClickedPath) {
+      // Range selection
+      e.preventDefault()
+      const container = treeRef.current
+      if (!container) return
+      const allNodes = Array.from(container.querySelectorAll('[data-tree-path]'))
+      const paths = allNodes.map(el => el.getAttribute('data-tree-path')!)
+      const startIdx = paths.indexOf(lastClickedPath)
+      const endIdx = paths.indexOf(node.path)
+      if (startIdx !== -1 && endIdx !== -1) {
+        const [lo, hi] = startIdx < endIdx ? [startIdx, endIdx] : [endIdx, startIdx]
+        const rangePaths = paths.slice(lo, hi + 1)
+        setSelectedPaths(prev => {
+          const next = new Set(prev)
+          rangePaths.forEach(p => next.add(p))
+          return next
+        })
+      }
+    } else {
+      // Normal click
+      setSelectedPaths(new Set([node.path]))
+      setLastClickedPath(node.path)
+      if (!isDirectory) {
+        onFileSelect(node.path, node.name)
+      }
+    }
+  }, [lastClickedPath, onFileSelect])
+
+  const onMoved = useCallback(() => {
+    setSelectedPaths(new Set())
+    setInternalRefreshKey(k => k + 1)
+  }, [])
+
+  const rootNode: TreeNode = {
+    name: rootDir.split('/').pop() || rootDir,
+    path: rootDir,
+    isDirectory: true
+  }
+
+  return (
+    <div
+      className="py-1"
+      ref={treeRef}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) {
+          setSelectedPaths(new Set())
+        }
+      }}
+    >
+      <DirectoryNode
+        node={rootNode}
+        onFileSelect={onFileSelect}
+        depth={0}
+        indexStatus={indexStatus}
+        refreshKey={combinedRefreshKey}
+        rootDir={rootDir}
+        contextMenu={contextMenu}
+        setContextMenu={setContextMenu}
+        renamingPath={renamingPath}
+        setRenamingPath={setRenamingPath}
+        selectedPaths={selectedPaths}
+        handleItemClick={handleItemClick}
+        dragOverPath={dragOverPath}
+        setDragOverPath={setDragOverPath}
+        onMoved={onMoved}
+        newItemState={newItemState}
+        onCreateKmap={onCreateKmap}
+        setNewItemState={setNewItemState}
+      />
+    </div>
+  )
+}

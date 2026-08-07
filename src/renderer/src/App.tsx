@@ -1,0 +1,2119 @@
+import { useState, useCallback, useRef, useEffect } from 'react'
+import { FileTree, IndexStatus } from './components/FileTree'
+import { ViewerPanel } from './components/ViewerPanel'
+import { TerminalPanel } from './components/TerminalPanel'
+import { TERMINAL_THEMES, RECOMMENDED_TERMINAL_THEME, getTerminalTheme } from './lib/terminal-themes'
+
+type Theme = 'dark' | 'light' | 'solarized-light' | 'soft-dark' | 'soft-light' | 'ghostty'
+
+const THEME_STORAGE_KEY = 'proread-theme'
+const VIM_MODE_KEY = 'proread-vim-mode'
+const TERMINAL_THEME_KEY = 'proread-terminal-theme'
+const TERMINAL_THEME_FOLLOW_KEY = 'proread-terminal-theme-follow'
+
+const THEME_CLASSES = ['dark', 'solarized-light', 'soft-dark', 'soft-light', 'ghostty'] as const
+
+function applyTheme(theme: Theme) {
+  const el = document.documentElement
+  el.classList.remove(...THEME_CLASSES)
+  if (theme !== 'light') el.classList.add(theme)
+}
+
+function GearIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <circle cx="12" cy="12" r="3" />
+      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+    </svg>
+  )
+}
+
+function getFileType(name: string): string | null {
+  const ext = name.split('.').pop()?.toLowerCase()
+  switch (ext) {
+    case 'pdf': return 'pdf'
+    case 'epub': return 'epub'
+    case 'html': case 'htm': return 'html'
+    case 'md': case 'markdown': return 'markdown'
+    case 'kmap': return 'kmap'
+    case 'weblink': return 'weblink'
+    default: return null
+  }
+}
+
+interface OpenFile {
+  path: string
+  name: string
+  type: string
+  weblinkData?: { url: string; type: string; title: string; indexHash: string; videoId?: string }
+}
+
+type PendingCitationTarget =
+  | { kind: 'pdf'; filePath?: string; page: number; bbox: [number, number, number, number] }
+  | { kind: 'epub'; filePath?: string; chunkFile: string; divId?: string }
+
+interface EpubCitationTarget {
+  chunkFile: string
+  divId?: string
+  requestId: number
+}
+
+const RECENT_FOLDERS_KEY = 'proread-recent-folders'
+const LAST_FOLDER_KEY = 'proread-last-folder'
+
+// Cache for recent folders (loaded from DB asynchronously)
+let recentFoldersCache: string[] = []
+
+async function loadRecentFolders(): Promise<string[]> {
+  try {
+    const val = await window.electronAPI.getSetting(RECENT_FOLDERS_KEY)
+    recentFoldersCache = val ? JSON.parse(val) : []
+  } catch { recentFoldersCache = [] }
+  return recentFoldersCache
+}
+
+function getRecentFolders(): string[] {
+  return recentFoldersCache
+}
+
+async function addRecentFolder(path: string) {
+  await loadRecentFolders()
+  const recent = recentFoldersCache.filter(f => f !== path)
+  recent.unshift(path)
+  recentFoldersCache = recent.slice(0, 10)
+  window.electronAPI.setSetting(RECENT_FOLDERS_KEY, JSON.stringify(recentFoldersCache))
+  window.electronAPI.setSetting(LAST_FOLDER_KEY, path)
+}
+
+// --- Command Palette ---
+type PaletteMode = 'root' | 'theme' | 'terminal-theme' | 'folder' | 'file'
+
+interface PaletteItem {
+  id: string
+  label: string
+  detail?: string
+  action: () => void
+}
+
+function CommandPalette({
+  open,
+  onClose,
+  mode,
+  setMode,
+  theme,
+  setTheme,
+  rootDir,
+  switchToFolder,
+  openNewFolder,
+  allFiles,
+  onFileSelect,
+  leftCollapsed,
+  rightCollapsed,
+  toggleLeft,
+  toggleRight,
+  zenMode,
+  toggleZen,
+  toggleTerminalFullscreen,
+  terminalThemeId,
+  terminalThemeFollow,
+  selectTerminalTheme,
+  toggleTerminalThemeFollow,
+  openBrowser,
+}: {
+  open: boolean
+  onClose: () => void
+  mode: PaletteMode
+  setMode: (m: PaletteMode) => void
+  theme: Theme
+  setTheme: (t: Theme) => void
+  rootDir: string | null
+  switchToFolder: (path: string) => void
+  openNewFolder: () => void
+  allFiles: string[]
+  onFileSelect: (path: string, name: string) => void
+  leftCollapsed: boolean
+  rightCollapsed: boolean
+  toggleLeft: () => void
+  toggleRight: () => void
+  zenMode: boolean
+  toggleZen: () => void
+  toggleTerminalFullscreen: () => void
+  terminalThemeId: string
+  terminalThemeFollow: boolean
+  selectTerminalTheme: (id: string) => void
+  toggleTerminalThemeFollow: () => void
+  openBrowser: (url?: string) => void
+}) {
+  const [query, setQuery] = useState('')
+  const [selectedIndex, setSelectedIndex] = useState(0)
+  const inputRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    if (open) {
+      setQuery('')
+      setSelectedIndex(0)
+      setTimeout(() => inputRef.current?.focus(), 0)
+    }
+  }, [open, mode])
+
+  if (!open) return null
+
+  const items: PaletteItem[] = []
+
+  if (mode === 'root') {
+    items.push(
+      { id: 'open-file', label: 'Open File', detail: '⌘P', action: () => { setMode('file'); setQuery('') } },
+      { id: 'open-browser', label: 'Open Browser', detail: 'Browse the web (logins persist)', action: () => { openBrowser(); onClose() } },
+      { id: 'theme', label: 'Change Theme', detail: `Current: ${theme}`, action: () => { setMode('theme'); setQuery('') } },
+      { id: 'terminal-theme', label: 'Change Terminal Theme', detail: `Current: ${terminalThemeId}${terminalThemeFollow ? ' (auto)' : ''}`, action: () => { setMode('terminal-theme'); setQuery('') } },
+      { id: 'folder', label: 'Switch Folder', detail: rootDir ? rootDir.split('/').pop() : 'None', action: () => { setMode('folder'); setQuery('') } },
+      { id: 'open-folder', label: 'Open New Folder...', action: () => { onClose(); openNewFolder() } },
+      ...(rootDir ? [{
+        id: 'regen-agents',
+        label: 'Regenerate AI Agent Files',
+        detail: 'CLAUDE.md / AGENTS.md / GEMINI.md',
+        action: () => {
+          window.electronAPI.regenerateAgentFiles(rootDir)
+          onClose()
+        },
+      }] : []),
+      { id: 'toggle-sidebar', label: leftCollapsed ? 'Show File Tree' : 'Hide File Tree', detail: '⌘B', action: () => { toggleLeft(); onClose() } },
+      { id: 'toggle-agent', label: rightCollapsed ? 'Show Agent Panel' : 'Hide Agent Panel', detail: '⌘L', action: () => { toggleRight(); onClose() } },
+      { id: 'toggle-zen', label: zenMode ? 'Disable Zen Mode' : 'Enable Zen Mode', detail: '⌘K Z', action: () => { toggleZen(); onClose() } },
+      { id: 'terminal-fullscreen', label: 'Terminal Fullscreen', detail: '⌘⇧F', action: () => { toggleTerminalFullscreen(); onClose() } },
+    )
+  } else if (mode === 'file') {
+    const viewable = allFiles.filter(f => getFileType(f.split('/').pop() || '') !== null)
+    for (const f of viewable.slice(0, 200)) {
+      const rel = rootDir ? f.slice(rootDir.length + 1) : f
+      const name = f.split('/').pop() || f
+      items.push({
+        id: f,
+        label: name,
+        detail: rel !== name ? rel.split('/').slice(0, -1).join('/') : undefined,
+        action: () => { onFileSelect(f, name); onClose() },
+      })
+    }
+  } else if (mode === 'theme') {
+    const themes: { value: Theme; label: string }[] = [
+      { value: 'light', label: 'Light' },
+      { value: 'dark', label: 'Dark' },
+      { value: 'soft-light', label: 'Soft Light' },
+      { value: 'soft-dark', label: 'Soft Dark' },
+      { value: 'solarized-light', label: 'Solarized Light' },
+      { value: 'ghostty', label: 'Ghostty' },
+    ]
+    for (const t of themes) {
+      items.push({
+        id: t.value,
+        label: t.label,
+        detail: t.value === theme ? 'Active' : undefined,
+        action: () => { setTheme(t.value); onClose() },
+      })
+    }
+  } else if (mode === 'terminal-theme') {
+    items.push({
+      id: 'follow-app-theme',
+      label: terminalThemeFollow ? 'Match App Theme: On' : 'Match App Theme: Off',
+      detail: 'Use the recommended terminal theme for the current app theme',
+      action: () => { toggleTerminalThemeFollow(); onClose() },
+    })
+    for (const t of TERMINAL_THEMES) {
+      items.push({
+        id: t.id,
+        label: t.label,
+        detail: t.id === terminalThemeId ? (terminalThemeFollow ? 'Active (auto)' : 'Active') : undefined,
+        action: () => { selectTerminalTheme(t.id); onClose() },
+      })
+    }
+  } else if (mode === 'folder') {
+    const folders = getRecentFolders()
+    for (const f of folders) {
+      items.push({
+        id: f,
+        label: f.split('/').pop() || f,
+        detail: f === rootDir ? 'Current' : f.split('/').slice(-2, -1)[0],
+        action: () => { switchToFolder(f); onClose() },
+      })
+    }
+    items.push({ id: 'open-new', label: 'Open New Folder...', action: () => { onClose(); openNewFolder() } })
+  }
+
+  const q = query.toLowerCase()
+  const filtered = q ? items.filter(i => i.label.toLowerCase().includes(q) || (i.detail || '').toLowerCase().includes(q)) : items
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'Escape') {
+      if (mode !== 'root' && mode !== 'file') { setMode('root'); setQuery(''); setSelectedIndex(0) }
+      else onClose()
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      setSelectedIndex(i => (i + 1) % filtered.length)
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      setSelectedIndex(i => (i - 1 + filtered.length) % filtered.length)
+    } else if (e.key === 'Enter' && filtered.length > 0) {
+      filtered[selectedIndex]?.action()
+    }
+  }
+
+  // Reset selection when query changes
+  const handleQueryChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    setQuery(e.target.value)
+    setSelectedIndex(0)
+  }
+
+  const title = mode === 'root' ? '' : mode === 'file' ? '' : mode === 'theme' ? 'Theme' : mode === 'terminal-theme' ? 'Terminal Theme' : 'Switch Folder'
+
+  // Use inline styles with CSS vars so it works in all themes
+  return (
+    <div
+      style={{
+        position: 'fixed', inset: 0, zIndex: 99999,
+        display: 'flex', justifyContent: 'center', paddingTop: '18vh',
+        background: 'rgba(0,0,0,0.5)',
+      }}
+      onClick={(e) => { if (e.target === e.currentTarget) onClose() }}
+    >
+      <div
+        style={{
+          width: 420, maxHeight: 360, height: 'fit-content',
+          borderRadius: 8,
+          background: 'var(--card)',
+          color: 'var(--card-foreground)',
+          border: '1px solid var(--border)',
+          boxShadow: '0 16px 70px rgba(0,0,0,0.4)',
+          display: 'flex', flexDirection: 'column',
+          overflow: 'hidden',
+        }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div style={{
+          display: 'flex', alignItems: 'center', gap: 8,
+          padding: '0 12px',
+          borderBottom: '1px solid var(--border)',
+        }}>
+          {mode !== 'root' && (
+            <button
+              onClick={() => { setMode('root'); setQuery(''); setSelectedIndex(0) }}
+              style={{ color: 'var(--muted-foreground)', fontSize: 13, background: 'none', border: 'none', cursor: 'pointer', padding: '0 2px' }}
+            >
+              ←
+            </button>
+          )}
+          {title && (
+            <span style={{ fontSize: 10, fontWeight: 500, color: 'var(--muted-foreground)', textTransform: 'uppercase', letterSpacing: '0.05em', flexShrink: 0 }}>
+              {title}
+            </span>
+          )}
+          <input
+            ref={inputRef}
+            value={query}
+            onChange={handleQueryChange}
+            onKeyDown={handleKeyDown}
+            placeholder={mode === 'root' ? 'Type a command...' : mode === 'file' ? 'Search files by name...' : 'Filter...'}
+            style={{
+              flex: 1, background: 'transparent', fontSize: 13,
+              color: 'var(--foreground)',
+              outline: 'none', border: 'none',
+              padding: '10px 0',
+            }}
+            autoFocus
+          />
+        </div>
+        <div style={{ overflowY: 'auto', padding: '4px 0' }}>
+          {filtered.length === 0 && (
+            <div style={{ padding: '16px 12px', fontSize: 12, color: 'var(--muted-foreground)', textAlign: 'center' }}>No results</div>
+          )}
+          {filtered.map((item, i) => (
+            <button
+              key={item.id}
+              onClick={item.action}
+              onMouseEnter={() => setSelectedIndex(i)}
+              style={{
+                width: '100%', textAlign: 'left',
+                padding: '8px 12px',
+                fontSize: 13,
+                color: 'var(--foreground)',
+                background: i === selectedIndex ? 'var(--accent)' : 'transparent',
+                border: 'none', cursor: 'pointer',
+                display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+              }}
+            >
+              <span>{item.label}</span>
+              {item.detail && <span style={{ fontSize: 10, color: 'var(--muted-foreground)' }}>{item.detail}</span>}
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// --- Settings Modal (API keys, theme) ---
+function SettingsModal({ open, onClose, theme, setTheme, vimEnabled, setVimEnabled, terminalThemeId, terminalThemeFollow, onSelectTerminalTheme, onToggleTerminalThemeFollow }: {
+  open: boolean
+  onClose: () => void
+  theme: Theme
+  setTheme: (t: Theme) => void
+  vimEnabled: boolean
+  setVimEnabled: (v: boolean) => void
+  terminalThemeId: string
+  terminalThemeFollow: boolean
+  onSelectTerminalTheme: (id: string) => void
+  onToggleTerminalThemeFollow: () => void
+}) {
+  const [keys, setKeys] = useState<Record<string, string>>({})
+  const [editing, setEditing] = useState<string | null>(null)
+  const [editValue, setEditValue] = useState('')
+  const [saved, setSaved] = useState<string | null>(null)
+  const inputRef = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    if (open) {
+      window.electronAPI.getApiKeys().then(setKeys)
+      setSaved(null)
+    }
+  }, [open])
+
+  const providers = [
+    { id: 'anthropic', label: 'Anthropic', env: 'ANTHROPIC_API_KEY' },
+    { id: 'deepseek', label: 'DeepSeek', env: 'DEEPSEEK_API_KEY' },
+    { id: 'openai', label: 'OpenAI', env: 'OPENAI_API_KEY' },
+    { id: 'gemini', label: 'Google Gemini', env: 'GEMINI_API_KEY' },
+    { id: 'unrealspeech', label: 'Unreal Speech (read aloud)', env: 'UNREALSPEECH_API_KEY' },
+  ]
+
+  
+  useEffect(() => {
+    if (editing) setTimeout(() => inputRef.current?.focus(), 50)
+  }, [editing])
+
+  if (!open) return null
+
+  const handleSave = async (provider: string) => {
+    if (!editValue.trim()) return
+    await window.electronAPI.setApiKey(provider, editValue.trim())
+    setKeys(prev => ({ ...prev, [provider]: editValue.trim() }))
+    setEditing(null)
+    setEditValue('')
+    setSaved(provider)
+    setTimeout(() => setSaved(null), 2000)
+  }
+
+  const mask = (key: string) => key ? key.slice(0, 4) + '•'.repeat(Math.min(20, key.length - 4)) : ''
+
+  return (
+    <div
+      style={{ position: 'fixed', inset: 0, zIndex: 99999, display: 'flex', justifyContent: 'center', paddingTop: '12vh', background: 'rgba(0,0,0,0.5)' }}
+      onClick={(e) => { if (e.target === e.currentTarget) onClose() }}
+    >
+      <div
+        style={{
+          width: 460, maxHeight: 500, height: 'fit-content',
+          borderRadius: 8, background: 'var(--card)', color: 'var(--card-foreground)',
+          border: '1px solid var(--border)', boxShadow: '0 16px 70px rgba(0,0,0,0.4)',
+          display: 'flex', flexDirection: 'column', overflow: 'hidden',
+        }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '12px 16px', borderBottom: '1px solid var(--border)' }}>
+          <span style={{ fontSize: 14, fontWeight: 600 }}>Settings</span>
+          <button onClick={onClose} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--muted-foreground)', fontSize: 16 }}>×</button>
+        </div>
+
+        <div style={{ padding: '16px', overflowY: 'auto' }}>
+          {/* Theme */}
+          <div style={{ marginBottom: 20 }}>
+            <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--muted-foreground)', marginBottom: 8, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Theme</div>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              {([
+                ['dark', 'Dark'],
+                ['light', 'Light'],
+                ['soft-dark', 'Soft Dark'],
+                ['soft-light', 'Soft Light'],
+                ['solarized-light', 'Solarized'],
+                ['ghostty', 'Ghostty'],
+              ] as const).map(([value, label]) => (
+                <button
+                  key={value}
+                  onClick={() => setTheme(value)}
+                  style={{
+                    padding: '4px 12px', fontSize: 12, borderRadius: 4, cursor: 'pointer',
+                    border: '1px solid var(--border)',
+                    background: theme === value ? 'var(--primary)' : 'var(--secondary)',
+                    color: theme === value ? 'var(--primary-foreground)' : 'var(--secondary-foreground)',
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Terminal */}
+          <div style={{ marginBottom: 20 }}>
+            <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--muted-foreground)', marginBottom: 8, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Terminal</div>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
+              <span style={{ fontSize: 12 }}>Match app theme</span>
+              <button
+                onClick={onToggleTerminalThemeFollow}
+                title="Use the recommended terminal theme for the current app theme"
+                style={{
+                  width: 36, height: 20, borderRadius: 10, border: 'none', cursor: 'pointer',
+                  background: terminalThemeFollow ? 'var(--primary)' : 'var(--muted)',
+                  position: 'relative', transition: 'background 0.2s',
+                }}
+              >
+                <span style={{
+                  position: 'absolute', top: 2, left: terminalThemeFollow ? 18 : 2,
+                  width: 16, height: 16, borderRadius: 8, background: 'white', transition: 'left 0.2s',
+                }} />
+              </button>
+            </div>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', opacity: terminalThemeFollow ? 0.6 : 1 }}>
+              {TERMINAL_THEMES.map(t => (
+                <button
+                  key={t.id}
+                  onClick={() => onSelectTerminalTheme(t.id)}
+                  title={terminalThemeFollow ? 'Selecting a theme turns off "Match app theme"' : undefined}
+                  style={{
+                    padding: '4px 12px', fontSize: 12, borderRadius: 4, cursor: 'pointer',
+                    border: terminalThemeId === t.id ? '1px solid var(--primary)' : '1px solid var(--border)',
+                    background: t.theme.background, color: t.theme.foreground,
+                  }}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Editor */}
+          <div style={{ marginBottom: 20 }}>
+            <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--muted-foreground)', marginBottom: 8, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Editor</div>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <span style={{ fontSize: 12 }}>Vim Keybindings</span>
+              <button
+                onClick={() => setVimEnabled(!vimEnabled)}
+                style={{
+                  width: 36, height: 20, borderRadius: 10, border: 'none', cursor: 'pointer',
+                  background: vimEnabled ? 'var(--primary)' : 'var(--muted)',
+                  position: 'relative', transition: 'background 0.2s',
+                }}
+              >
+                <span style={{
+                  position: 'absolute', top: 2, left: vimEnabled ? 18 : 2,
+                  width: 16, height: 16, borderRadius: '50%',
+                  background: vimEnabled ? 'var(--primary-foreground)' : 'var(--muted-foreground)',
+                  transition: 'left 0.2s',
+                }} />
+              </button>
+            </div>
+          </div>
+
+          {/* API Keys */}
+          <div>
+            <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--muted-foreground)', marginBottom: 8, textTransform: 'uppercase', letterSpacing: '0.05em' }}>API Keys</div>
+            <div style={{ fontSize: 11, color: 'var(--muted-foreground)', marginBottom: 12 }}>
+              Used by the Agent tab. Keys are stored locally on your machine.
+            </div>
+            {providers.map(p => (
+              <div key={p.id} style={{ marginBottom: 12 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
+                  <span style={{ fontSize: 12, fontWeight: 500 }}>{p.label}</span>
+                  <span style={{ fontSize: 10, color: 'var(--muted-foreground)', fontFamily: 'monospace' }}>{p.env}</span>
+                </div>
+                {editing === p.id ? (
+                  <div style={{ display: 'flex', gap: 4 }}>
+                    <input
+                      ref={inputRef}
+                      type="password"
+                      value={editValue}
+                      onChange={e => setEditValue(e.target.value)}
+                      onKeyDown={e => { if (e.key === 'Enter') handleSave(p.id); if (e.key === 'Escape') { setEditing(null); setEditValue('') } }}
+                      placeholder={`Paste ${p.label} API key`}
+                      style={{
+                        flex: 1, padding: '4px 8px', fontSize: 12, borderRadius: 4,
+                        border: '1px solid var(--border)', background: 'var(--input)', color: 'var(--foreground)',
+                        outline: 'none', fontFamily: 'monospace',
+                      }}
+                    />
+                    <button
+                      onClick={() => handleSave(p.id)}
+                      style={{ padding: '4px 10px', fontSize: 11, borderRadius: 4, border: 'none', cursor: 'pointer', background: 'var(--primary)', color: 'var(--primary-foreground)' }}
+                    >
+                      Save
+                    </button>
+                    <button
+                      onClick={() => { setEditing(null); setEditValue('') }}
+                      style={{ padding: '4px 8px', fontSize: 11, borderRadius: 4, border: '1px solid var(--border)', cursor: 'pointer', background: 'var(--secondary)', color: 'var(--secondary-foreground)' }}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <span style={{
+                      flex: 1, fontSize: 12, fontFamily: 'monospace', color: keys[p.id] ? 'var(--foreground)' : 'var(--muted-foreground)',
+                      padding: '4px 8px', borderRadius: 4, background: 'var(--muted)',
+                      overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                    }}>
+                      {keys[p.id] ? mask(keys[p.id]) : 'Not set'}
+                      {saved === p.id && <span style={{ marginLeft: 8, color: 'var(--primary)', fontSize: 10 }}>Saved!</span>}
+                    </span>
+                    <button
+                      onClick={() => { setEditing(p.id); setEditValue(keys[p.id] || '') }}
+                      style={{ padding: '4px 10px', fontSize: 11, borderRadius: 4, border: '1px solid var(--border)', cursor: 'pointer', background: 'var(--secondary)', color: 'var(--secondary-foreground)' }}
+                    >
+                      {keys[p.id] ? 'Edit' : 'Set'}
+                    </button>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function IndexingIndicator({ indexStatus, rootDir, totalPdfs }: { indexStatus: Map<string, IndexStatus>; rootDir: string | null; totalPdfs: number }) {
+  const [expanded, setExpanded] = useState(false)
+
+  const indexableExts = new Set(['pdf', 'epub'])
+  const entries = Array.from(indexStatus.entries())
+    .filter(([p]) => {
+      const ext = p.split('.').pop()?.toLowerCase() || ''
+      return indexableExts.has(ext)
+    })
+    .map(([path, status]) => ({
+      path,
+      name: path.split('/').pop() || path,
+      rel: rootDir ? path.slice(rootDir.length + 1) : path,
+      status,
+    }))
+    .sort((a, b) => {
+      const order: Record<string, number> = { indexing: 0, indexed: 1, none: 2 }
+      return (order[a.status] ?? 3) - (order[b.status] ?? 3)
+    })
+
+  const indexing = entries.filter(e => e.status === 'indexing').length
+  const indexed = entries.filter(e => e.status === 'indexed').length
+  const failed = entries.filter(e => e.status === 'none').length
+  const total = Math.max(totalPdfs, entries.length)
+
+  if (total === 0) return null
+
+  const idle = indexing === 0
+
+  return (
+    <div className="shrink-0">
+      {/* Expanded panel */}
+      {expanded && (
+        <div className="border-t bg-card max-h-[200px] overflow-y-auto">
+          {entries.map(e => (
+            <div key={e.path} className="flex items-center gap-2 px-3 py-1 text-[11px]">
+              {e.status === 'indexing' && <span className="w-1.5 h-1.5 rounded-full bg-yellow-500 animate-pulse shrink-0" />}
+              {e.status === 'indexed' && <span className="w-1.5 h-1.5 rounded-full bg-green-500 shrink-0" />}
+              {e.status === 'none' && <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />}
+              <span className="truncate text-muted-foreground" title={e.rel}>{e.rel}</span>
+            </div>
+          ))}
+        </div>
+      )}
+      {/* Summary bar */}
+      <button
+        onClick={() => setExpanded(e => !e)}
+        className="w-full flex items-center gap-2 px-3 py-1.5 text-[10px] text-muted-foreground hover:bg-muted/50 transition-colors border-t"
+      >
+        {!idle && <span className="w-1.5 h-1.5 rounded-full bg-yellow-500 animate-pulse shrink-0" />}
+        {idle && failed === 0 && <span className="w-1.5 h-1.5 rounded-full bg-green-500 shrink-0" />}
+        {idle && failed > 0 && <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />}
+        <span className="flex-1 text-left truncate">
+          {!idle
+            ? `Indexing... ${indexed}/${total}`
+            : failed > 0
+            ? `${indexed} indexed, ${failed} failed`
+            : `${indexed} file${indexed !== 1 ? 's' : ''} indexed`
+          }
+        </span>
+        <span className={`text-[8px] transition-transform ${expanded ? 'rotate-180' : ''}`}>▲</span>
+      </button>
+    </div>
+  )
+}
+
+function StatusBar({ indexStatus, rootDir, totalPdfs }: { indexStatus: Map<string, IndexStatus>; rootDir: string | null; totalPdfs: number }) {
+  const [expanded, setExpanded] = useState(false)
+
+  const indexableExts = new Set(['pdf', 'epub'])
+  const entries = Array.from(indexStatus.entries())
+    .filter(([p]) => {
+      const ext = p.split('.').pop()?.toLowerCase() || ''
+      return indexableExts.has(ext)
+    })
+    .map(([path, status]) => ({
+      path,
+      name: path.split('/').pop() || path,
+      rel: rootDir ? path.slice(rootDir.length + 1) : path,
+      status,
+    }))
+    .sort((a, b) => {
+      const order: Record<string, number> = { indexing: 0, indexed: 1, none: 2 }
+      return (order[a.status] ?? 3) - (order[b.status] ?? 3)
+    })
+
+  const indexing = entries.filter(e => e.status === 'indexing').length
+  const indexed = entries.filter(e => e.status === 'indexed').length
+  const failed = entries.filter(e => e.status === 'none').length
+  const total = Math.max(totalPdfs, entries.length)
+  // "Idle" once nothing is actively being indexed — even if some files failed
+  // or were never reported. Avoids the bar lying that work is ongoing.
+  const idle = indexing === 0
+
+  return (
+    <>
+      {/* Expanded detail panel above status bar */}
+      {expanded && total > 0 && (
+        <div className="border-t bg-card max-h-[200px] overflow-y-auto">
+          {entries.map(e => (
+            <div key={e.path} className="flex items-center gap-2 px-3 py-1 text-[11px]">
+              {e.status === 'indexing' && <span className="w-1.5 h-1.5 rounded-full bg-yellow-500 animate-pulse shrink-0" />}
+              {e.status === 'indexed' && <span className="w-1.5 h-1.5 rounded-full bg-green-500 shrink-0" />}
+              {e.status === 'none' && <span className="w-1.5 h-1.5 rounded-full bg-muted-foreground/30 shrink-0" />}
+              <span className="truncate text-muted-foreground" title={e.rel}>{e.rel}</span>
+            </div>
+          ))}
+        </div>
+      )}
+      {/* Status bar */}
+      <div className="h-6 flex items-center px-3 text-[11px] text-muted-foreground shrink-0 gap-4" style={{ background: 'var(--sidebar)' }}>
+        {total > 0 && (
+          <button
+            onClick={() => setExpanded(e => !e)}
+            className="flex items-center gap-1.5 hover:text-foreground transition-colors"
+          >
+            {!idle && <span className="w-1.5 h-1.5 rounded-full bg-yellow-500 animate-pulse shrink-0" />}
+            {idle && failed === 0 && <span className="w-1.5 h-1.5 rounded-full bg-green-500 shrink-0" />}
+            {idle && failed > 0 && <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />}
+            <span>
+              {!idle
+                ? `Indexing... ${indexed}/${total}`
+                : failed > 0
+                ? `${indexed} indexed, ${failed} failed`
+                : `${indexed} file${indexed !== 1 ? 's' : ''} indexed`
+              }
+            </span>
+          </button>
+        )}
+        {rootDir && (
+          <span className="truncate text-muted-foreground/60" title={rootDir}>
+            {rootDir.replace(/^\/Users\/[^/]+/, '~')}
+          </span>
+        )}
+        <div className="flex-1" />
+      </div>
+    </>
+  )
+}
+
+// --- Buffer Switcher (Ctrl+Tab) ---
+
+function BufferSwitcher({
+  buffers,
+  selectedIndex,
+  onSelect,
+  onClose,
+}: {
+  buffers: OpenFile[]
+  selectedIndex: number
+  onSelect: (file: OpenFile) => void
+  onClose: () => void
+}) {
+  const containerRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    // Scroll selected item into view
+    const el = containerRef.current?.children[selectedIndex] as HTMLElement
+    if (el) el.scrollIntoView({ block: 'nearest' })
+  }, [selectedIndex])
+
+  return (
+    <div
+      className="fixed inset-0 z-[9999] flex items-start justify-center pt-[20vh]"
+      onClick={onClose}
+    >
+      <div
+        ref={containerRef}
+        className="rounded-lg overflow-auto max-h-[50vh] min-w-[340px] max-w-[500px]"
+        style={{
+          background: 'var(--card)',
+          border: '1px solid var(--border)',
+          boxShadow: '0 8px 30px rgba(0,0,0,0.35)',
+        }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        {buffers.map((file, i) => {
+          const ext = file.name.split('.').pop()?.toLowerCase() || ''
+          const icon = ext === 'pdf' ? '📄' : ext === 'kmap' ? '🗺️' : ext === 'md' ? '📝' : '📁'
+          return (
+            <div
+              key={file.path}
+              className="flex items-center gap-3 px-4 py-2.5 cursor-pointer transition-colors"
+              style={{
+                background: i === selectedIndex ? 'var(--accent)' : 'transparent',
+                color: 'var(--foreground)',
+              }}
+              onClick={() => onSelect(file)}
+            >
+              <span className="text-sm shrink-0">{icon}</span>
+              <div className="flex-1 min-w-0">
+                <div className="text-sm font-medium truncate">{file.name}</div>
+                <div className="text-[10px] truncate" style={{ color: 'var(--muted-foreground)' }}>
+                  {file.path}
+                </div>
+              </div>
+              {i === 0 && (
+                <span className="text-[9px] px-1.5 py-0.5 rounded" style={{ background: 'var(--muted)', color: 'var(--muted-foreground)' }}>
+                  current
+                </span>
+              )}
+            </div>
+          )
+        })}
+        {buffers.length === 0 && (
+          <div className="px-4 py-6 text-center text-sm" style={{ color: 'var(--muted-foreground)' }}>
+            No recent files
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+export default function App() {
+  const testConfig = window.electronAPI.getTestConfig()
+  const [rootDir, setRootDir] = useState<string | null>(testConfig.rootDir || null)
+  const [rootDirLoaded, setRootDirLoaded] = useState(!!testConfig.rootDir)
+
+  // Load last folder from SQLite DB on mount
+  useEffect(() => {
+    if (testConfig.rootDir) return // already set from test config
+    window.electronAPI.getSetting(LAST_FOLDER_KEY).then(saved => {
+      if (saved) setRootDir(saved)
+      setRootDirLoaded(true)
+    }).catch(() => {
+      setRootDirLoaded(true)
+    })
+    loadRecentFolders() // prime the cache
+  }, [])
+  const [openFile, setOpenFile] = useState<OpenFile | null>(null)
+  const [currentPage, setCurrentPage] = useState<number>(0)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [urlInputOpen, setUrlInputOpen] = useState(false)
+  const [notice, setNotice] = useState<{ title: string; body: string } | null>(null)
+  const [urlInputValue, setUrlInputValue] = useState('')
+  const [urlIndexing, setUrlIndexing] = useState(false)
+  const [indexStatus, setIndexStatus] = useState<Map<string, IndexStatus>>(new Map())
+  const [totalPdfs, setTotalPdfs] = useState(0)
+  const [treeRefreshKey, setTreeRefreshKey] = useState(0)
+  const [mdViewMode, setMdViewMode] = useState<'editor' | 'preview'>('editor')
+  const [kmapViewMode, setKmapViewMode] = useState<'map' | 'json'>('map')
+  const [allFiles, setAllFiles] = useState<string[]>([])
+  const [leftCollapsed, setLeftCollapsed] = useState(false)
+  const [rightCollapsed, setRightCollapsed] = useState(false)
+
+  // Terminal fullscreen: the terminal overlays the entire window (⌘⇧F).
+  // The terminal stays mounted in the right panel — only CSS changes — so the
+  // PTY (and any tmux session inside it) survives toggling.
+  const [terminalFullscreen, setTerminalFullscreen] = useState(false)
+  const toggleTerminalFullscreen = useCallback(() => {
+    setTerminalFullscreen(prev => {
+      const next = !prev
+      if (next) {
+        setTimeout(() => terminalFocusRef.current?.(), 100)
+      }
+      return next
+    })
+  }, [])
+
+  // Zen mode: when on, left/right panels fade out after cursor sits idle in the center panel.
+  // Toggle via ⌘K Z (matches Cursor IDE).
+  // Terminal theme: independent of the app theme, unless "follow" is on —
+  // then each app theme picks its recommended terminal theme.
+  const [terminalThemeId, setTerminalThemeId] = useState<string>(() => {
+    try { return localStorage.getItem(TERMINAL_THEME_KEY) || 'claude' } catch { return 'claude' }
+  })
+  const [terminalThemeFollow, setTerminalThemeFollow] = useState<boolean>(() => {
+    try { return localStorage.getItem(TERMINAL_THEME_FOLLOW_KEY) !== 'false' } catch { return true }
+  })
+  useEffect(() => {
+    try {
+      localStorage.setItem(TERMINAL_THEME_KEY, terminalThemeId)
+      localStorage.setItem(TERMINAL_THEME_FOLLOW_KEY, String(terminalThemeFollow))
+    } catch {}
+  }, [terminalThemeId, terminalThemeFollow])
+  const selectTerminalTheme = useCallback((id: string) => {
+    setTerminalThemeId(id)
+    setTerminalThemeFollow(false)
+  }, [])
+
+  const [zenMode, setZenMode] = useState<boolean>(() => {
+    try { return localStorage.getItem('proread-zen-mode') === 'true' } catch { return false }
+  })
+  useEffect(() => {
+    try { localStorage.setItem('proread-zen-mode', String(zenMode)) } catch {}
+  }, [zenMode])
+  const [cursorInCenter, setCursorInCenter] = useState(false)
+  const [panelsFaded, setPanelsFaded] = useState(false)
+  useEffect(() => {
+    if (!zenMode || !cursorInCenter) {
+      setPanelsFaded(false)
+      return
+    }
+    const ZEN_IDLE_MS = 2500
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const restart = () => {
+      if (timer) clearTimeout(timer)
+      setPanelsFaded(false)
+      timer = setTimeout(() => setPanelsFaded(true), ZEN_IDLE_MS)
+    }
+    const onMove = () => restart()
+    window.addEventListener('mousemove', onMove)
+    restart()
+    return () => {
+      window.removeEventListener('mousemove', onMove)
+      if (timer) clearTimeout(timer)
+    }
+  }, [zenMode, cursorInCenter])
+  const [centerCollapsed, setCenterCollapsed] = useState(false)
+  const [splitView, setSplitView] = useState(false)
+  const [openFile2, setOpenFile2] = useState<OpenFile | null>(null)
+  const [currentPage2, setCurrentPage2] = useState<number>(0)
+  const [activePanel, setActivePanel] = useState<1 | 2>(1)
+  const [highlightBboxes, setHighlightBboxes] = useState<Array<{ x: number; y: number; width: number; height: number }>>([])
+  const [highlightPageNumber, setHighlightPageNumber] = useState<number | undefined>(undefined)
+  const [highlightRequestId, setHighlightRequestId] = useState(0)
+  const [pendingCitationTarget, setPendingCitationTarget] = useState<PendingCitationTarget | null>(null)
+  const [epubCitationTarget, setEpubCitationTarget] = useState<EpubCitationTarget | undefined>(undefined)
+
+  // MRU buffer list (most recently used first)
+  const [mruBuffers, setMruBuffers] = useState<OpenFile[]>([])
+  const [bufferSwitcherOpen, setBufferSwitcherOpen] = useState(false)
+  const [bufferSwitcherIndex, setBufferSwitcherIndex] = useState(0)
+
+  // Theme state
+  const [theme, setTheme] = useState<Theme>(() => {
+    const saved = localStorage.getItem(THEME_STORAGE_KEY)
+    if (
+      saved === 'light' || saved === 'dark' || saved === 'solarized-light' ||
+      saved === 'soft-dark' || saved === 'soft-light' || saved === 'ghostty'
+    ) return saved
+    return 'soft-light'
+  })
+
+  // Resolved terminal theme (follow → recommended per app theme)
+  const effectiveTerminalThemeId = terminalThemeFollow
+    ? (RECOMMENDED_TERMINAL_THEME[theme] ?? 'claude')
+    : terminalThemeId
+  const effectiveTerminalTheme = getTerminalTheme(effectiveTerminalThemeId)
+
+  // Vim mode state (global setting)
+  const [vimEnabled, setVimEnabled] = useState(() => {
+    const saved = localStorage.getItem(VIM_MODE_KEY)
+    return saved === null ? true : saved === 'true'
+  })
+
+  useEffect(() => {
+    localStorage.setItem(VIM_MODE_KEY, String(vimEnabled))
+  }, [vimEnabled])
+
+  // Command palette state
+  const [paletteOpen, setPaletteOpen] = useState(false)
+  const [paletteMode, setPaletteMode] = useState<PaletteMode>('root')
+
+  const openPalette = useCallback((mode: PaletteMode = 'root') => {
+    setPaletteMode(mode)
+    setPaletteOpen(true)
+  }, [])
+
+  const closePalette = useCallback(() => {
+    setPaletteOpen(false)
+    setPaletteMode('root')
+  }, [])
+
+  // Apply theme on mount and change
+  useEffect(() => {
+    applyTheme(theme)
+    localStorage.setItem(THEME_STORAGE_KEY, theme)
+  }, [theme])
+
+  // Save folder to recents on mount + trigger background indexing
+  useEffect(() => {
+    if (rootDir) {
+      addRecentFolder(rootDir)
+      window.electronAPI.indexBgAll(rootDir).then(r => {
+        if (r.totalFiles) setTotalPdfs(r.totalFiles)
+        else if (r.totalPdfs) setTotalPdfs(r.totalPdfs)
+      })
+    }
+  }, [rootDir])
+
+  // Load all files for Cmd+P search
+  useEffect(() => {
+    if (rootDir) {
+      window.electronAPI.listAllFiles(rootDir).then(setAllFiles)
+    } else {
+      setAllFiles([])
+    }
+  }, [rootDir, treeRefreshKey])
+
+  // File watching — auto-refresh tree when files change on disk
+  useEffect(() => {
+    if (!rootDir) return
+    window.electronAPI.watchDir(rootDir)
+    const removeListener = window.electronAPI.onFsChanged(() => {
+      setTreeRefreshKey(k => k + 1)
+    })
+    return () => {
+      window.electronAPI.unwatchDir()
+      removeListener()
+    }
+  }, [rootDir])
+
+
+  // Navigate back in buffer history
+  const goBack = useCallback(() => {
+    if (mruBuffers.length < 2) return
+    const prev = mruBuffers[1]
+    // Move index 1 to front
+    setMruBuffers(bufs => {
+      const next = [prev, ...bufs.filter(f => f.path !== prev.path)]
+      return next
+    })
+    setOpenFile(prev)
+    setCenterCollapsed(false)
+    setHighlightBboxes([])
+    setHighlightPageNumber(undefined)
+  }, [mruBuffers])
+
+  // Buffer switcher: select and close
+  const selectBuffer = useCallback((file: OpenFile) => {
+    setBufferSwitcherOpen(false)
+    setOpenFile(file)
+    setCenterCollapsed(false)
+    setHighlightBboxes([])
+    setHighlightPageNumber(undefined)
+    setMruBuffers(prev => {
+      const filtered = prev.filter(f => f.path !== file.path)
+      return [file, ...filtered]
+    })
+  }, [])
+
+  // Keyboard shortcuts
+  useEffect(() => {
+    let cmdKAwaiting = false
+    let cmdKTimer: ReturnType<typeof setTimeout> | null = null
+    const clearCmdK = () => {
+      cmdKAwaiting = false
+      if (cmdKTimer) { clearTimeout(cmdKTimer); cmdKTimer = null }
+    }
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const mod = e.metaKey || e.ctrlKey
+
+      // ⌘K Z chord — toggle zen mode (matches Cursor IDE)
+      if (cmdKAwaiting) {
+        if (e.key.toLowerCase() === 'z') {
+          e.preventDefault()
+          setZenMode(prev => !prev)
+          clearCmdK()
+          return
+        }
+        clearCmdK()
+        // fall through to normal handling
+      }
+      if (mod && !e.shiftKey && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        cmdKAwaiting = true
+        if (cmdKTimer) clearTimeout(cmdKTimer)
+        cmdKTimer = setTimeout(() => { cmdKAwaiting = false; cmdKTimer = null }, 1500)
+        return
+      }
+
+      // Ctrl+Tab / Ctrl+Shift+Tab — buffer switcher
+      if (e.ctrlKey && e.key === 'Tab') {
+        e.preventDefault()
+        if (!bufferSwitcherOpen) {
+          // Open switcher, start at index 1 (next file)
+          setBufferSwitcherOpen(true)
+          setBufferSwitcherIndex(mruBuffers.length > 1 ? 1 : 0)
+        } else {
+          // Move selection
+          setBufferSwitcherIndex(prev => {
+            if (e.shiftKey) return prev <= 0 ? mruBuffers.length - 1 : prev - 1
+            return prev >= mruBuffers.length - 1 ? 0 : prev + 1
+          })
+        }
+        return
+      }
+
+      if (mod && e.shiftKey && e.key === 'p') {
+        e.preventDefault()
+        if (paletteOpen) closePalette()
+        else openPalette('root')
+      } else if (mod && !e.shiftKey && e.key === 'p') {
+        e.preventDefault()
+        if (paletteOpen) closePalette()
+        else openPalette('file')
+      } else if (mod && !e.shiftKey && e.key === 'b') {
+        e.preventDefault()
+        setLeftCollapsed(prev => !prev)
+      } else if (mod && !e.shiftKey && e.key === 'l') {
+        e.preventDefault()
+        setRightCollapsed(prev => !prev)
+      } else if (mod && e.shiftKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault()
+        toggleTerminalFullscreen()
+      }
+    }
+
+    // Ctrl key release confirms buffer switcher selection
+    const handleKeyUp = (e: KeyboardEvent) => {
+      if (e.key === 'Control' && bufferSwitcherOpen) {
+        const file = mruBuffers[bufferSwitcherIndex]
+        if (file) selectBuffer(file)
+        else setBufferSwitcherOpen(false)
+      }
+    }
+
+    window.addEventListener('keydown', handleKeyDown)
+    window.addEventListener('keyup', handleKeyUp)
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown)
+      window.removeEventListener('keyup', handleKeyUp)
+    }
+  }, [paletteOpen, openPalette, closePalette, bufferSwitcherOpen, bufferSwitcherIndex, mruBuffers, selectBuffer, toggleTerminalFullscreen])
+
+  // Panel widths
+  const [leftWidth, setLeftWidth] = useState(240)
+  const [rightWidth, setRightWidth] = useState(480)
+
+  // Refs
+  const terminalWriteRef = useRef<(text: string) => void>()
+  const terminalFocusRef = useRef<() => void>()
+
+  // Shortcuts from Electron main process (works even when iframe has focus)
+  useEffect(() => {
+    const buildContextAndSend = async (action: 'ask' | 'explain') => {
+      const text = window.electronAPI.readClipboard()
+      const trimmed = text?.trim()
+      if (!trimmed || trimmed.length < 3) return
+
+      const fileName = openFile?.name || 'the document'
+      let page = currentPage
+      if (openFile?.type === 'pdf' && page === 0) {
+        try {
+          page = await window.electronAPI.getPdfCurrentPage()
+        } catch {}
+      }
+      const pagePart = page > 0 ? `, page ${page}` : ''
+      const context = `"${fileName}"${pagePart}`
+
+      const askPrefix = `I'm reading ${context}. Here's a selected passage:\n\n"${trimmed}"\n\n`
+      const explainPrompt = `I'm reading ${context}. Briefly explain this passage:\n\n"${trimmed}"`
+
+      // Make sure the right panel is open so the active tab's input/terminal is mounted.
+      setRightCollapsed(false)
+
+      {
+        // Write into the running terminal (e.g. Claude Code CLI). For "ask", omit trailing
+        // newline so the user can keep typing; for "explain", press Enter to submit.
+        const flat = (action === 'ask' ? askPrefix : explainPrompt).replace(/\n/g, ' ').trim()
+        setTimeout(() => {
+          terminalFocusRef.current?.()
+          if (action === 'ask') {
+            terminalWriteRef.current?.(flat + ' ')
+            setTimeout(() => terminalFocusRef.current?.(), 50)
+          } else {
+            terminalWriteRef.current?.(flat)
+            setTimeout(() => {
+              terminalWriteRef.current?.('\r')
+              terminalFocusRef.current?.()
+            }, 120)
+          }
+        }, 80)
+        return
+      }
+    }
+
+    const removeAsk = window.electronAPI.onShortcutAsk(() => {
+      buildContextAndSend('ask')
+    })
+
+    const removeSummarize = window.electronAPI.onShortcutSummarize(() => {
+      buildContextAndSend('explain')
+    })
+
+    return () => {
+      removeAsk()
+      removeSummarize()
+    }
+  }, [openFile, currentPage])
+
+  // One-time notice when we first write agent instruction files into a folder
+  useEffect(() => {
+    return window.electronAPI.onAgentFilesNotice(({ files }) =>
+      setNotice({
+        title: `Added ${files}`,
+        body: 'So your terminal agent knows how to read this library. Anything you write outside the marked block is preserved; for durable customization use .claude/skills/.',
+      })
+    )
+  }, [])
+
+  // Index status listeners
+  useEffect(() => {
+    const removeProgress = window.electronAPI.onIndexProgress(({ filePath }) => {
+      setIndexStatus(prev => {
+        if (prev.get(filePath) === 'indexed') return prev
+        return new Map(prev).set(filePath, 'indexing')
+      })
+    })
+    const removeComplete = window.electronAPI.onIndexComplete(({ filePath }) => {
+      setIndexStatus(prev => new Map(prev).set(filePath, 'indexed'))
+      setTreeRefreshKey(k => k + 1)
+    })
+    const removeError = window.electronAPI.onIndexError(({ filePath }) => {
+      setIndexStatus(prev => new Map(prev).set(filePath, 'none'))
+    })
+    return () => { removeProgress(); removeComplete(); removeError() }
+  }, [])
+
+  // Auto-index PDF on open
+  useEffect(() => {
+    if (!openFile || openFile.type !== 'pdf' || !rootDir) return
+    const filePath = openFile.path
+    // Skip if already indexed or indexing
+    if (indexStatus.get(filePath) === 'indexed' || indexStatus.get(filePath) === 'indexing') return
+    setIndexStatus(prev => new Map(prev).set(filePath, 'indexing'))
+    window.electronAPI.indexPdf(rootDir, filePath)
+  }, [openFile, rootDir])
+
+  const handleOpenFolder = useCallback(async () => {
+    const path = await window.electronAPI.openFolder()
+    if (path) {
+      setRootDir(path)
+      setOpenFile(null)
+      addRecentFolder(path)
+    }
+  }, [])
+
+  const switchToFolder = useCallback((path: string) => {
+    setRootDir(path)
+    setOpenFile(null)
+    addRecentFolder(path)
+  }, [])
+
+  const handleFileSelect = useCallback(async (path: string, name: string) => {
+    const type = getFileType(name)
+    if (!type) return
+
+    // Clear citation highlights when manually selecting a file
+    setHighlightBboxes([])
+    setHighlightPageNumber(undefined)
+    setEpubCitationTarget(undefined)
+
+    // For .weblink files, read JSON and open as web-article or youtube
+    if (type === 'weblink') {
+      try {
+        const json = await window.electronAPI.readTextFile(path)
+        const data = JSON.parse(json)
+        const weblinkType = data.type === 'youtube' ? 'youtube' : 'web-article'
+        const file = { path, name: data.title || name, type: weblinkType, weblinkData: data }
+        if (splitView && activePanel === 2) {
+          setOpenFile2(file as any)
+        } else {
+          setOpenFile(file as any)
+        }
+        setCenterCollapsed(false)
+        setMruBuffers(prev => {
+          const filtered = prev.filter(f => f.path !== path)
+          return [file as OpenFile, ...filtered].slice(0, 20)
+        })
+      } catch {}
+      return
+    }
+
+    const file = { path, name, type }
+    if (splitView && activePanel === 2) {
+      setOpenFile2(file)
+    } else {
+      setOpenFile(file)
+    }
+    setCenterCollapsed(false)
+    setMruBuffers(prev => {
+      const filtered = prev.filter(f => f.path !== path)
+      return [file, ...filtered].slice(0, 20)
+    })
+  }, [splitView, activePanel])
+
+  // The embedded browser's WebContentsView draws above the renderer DOM, so
+  // hide it while any overlay (palette, buffer switcher, settings) is open.
+  useEffect(() => {
+    if (openFile?.type !== 'browser') return
+    const overlayOpen = paletteOpen || bufferSwitcherOpen || settingsOpen
+    if (overlayOpen) window.electronAPI.browserHide()
+    else window.electronAPI.browserShow()
+  }, [openFile, paletteOpen, bufferSwitcherOpen, settingsOpen])
+
+  const openBrowser = useCallback((url?: string) => {
+    const file: OpenFile = {
+      path: 'browser://main',
+      name: 'Browser',
+      type: 'browser',
+      weblinkData: { url: url || 'https://www.google.com', type: 'browser', title: 'Browser', indexHash: '' },
+    }
+    setOpenFile(file)
+    setCenterCollapsed(false)
+    setMruBuffers(prev => {
+      const filtered = prev.filter(f => f.path !== file.path)
+      return [file, ...filtered].slice(0, 20)
+    })
+  }, [])
+
+  const handleAddUrl = useCallback(async (url: string) => {
+    if (!rootDir || !url.trim()) return
+    setUrlIndexing(true)
+    try {
+      const result = await window.electronAPI.indexUrl(rootDir, url.trim())
+      if (result.ok && result.weblinkPath) {
+        setTreeRefreshKey(k => k + 1)
+        // Auto-open the new file
+        const name = result.weblinkPath.split('/').pop() || ''
+        handleFileSelect(result.weblinkPath, name)
+      } else if (!result.ok) {
+        alert(`Failed to index URL: ${result.error || 'Unknown error'}`)
+      }
+    } catch (err: any) {
+      alert(`Error: ${err.message}`)
+    } finally {
+      setUrlIndexing(false)
+      setUrlInputOpen(false)
+      setUrlInputValue('')
+    }
+  }, [rootDir, handleFileSelect])
+
+  const handleAskAgent = useCallback((prompt: string) => {
+    // Type prompt into the terminal (the agent surface)
+    setRightCollapsed(false)
+    setTimeout(() => {
+      terminalFocusRef.current?.()
+      const escaped = prompt.replace(/\n/g, ' ').trim()
+      terminalWriteRef.current?.(escaped)
+      // Send Enter separately so agent CLIs don't treat it as paste-continuation.
+      setTimeout(() => {
+        terminalWriteRef.current?.('\r')
+        terminalFocusRef.current?.()
+      }, 120)
+    }, 50)
+  }, [])
+
+  // Index a document and resolve when it finishes. Never resolves true unless
+  // the index actually exists — the agent must not be pointed at a missing one.
+  const ensureIndexed = useCallback(async (docPath: string): Promise<boolean> => {
+    if (!rootDir) return false
+
+    // Verify the index FILE, not the status cache. The cache is path-keyed and
+    // can report "indexed" for a document whose .proread entry was deleted —
+    // and this prompt names that exact path to the agent.
+    const indexFileFor = async (): Promise<string | null> => {
+      try {
+        const hash = await window.electronAPI.getFileHash(docPath)
+        return hash ? `${rootDir}/.proread/indexes/${hash}/searchable_index.txt` : null
+      } catch { return null }
+    }
+    const indexExists = async (): Promise<boolean> => {
+      const f = await indexFileFor()
+      if (!f) return false
+      try {
+        await window.electronAPI.readTextFile(f)
+        return true
+      } catch { return false }
+    }
+    if (await indexExists()) return true
+
+    setIndexStatus(prev => new Map(prev).set(docPath, 'indexing'))
+    return new Promise<boolean>((resolve) => {
+      let settled = false
+      const finish = (ok: boolean) => {
+        if (settled) return
+        settled = true
+        removeDone()
+        removeError()
+        clearTimeout(timer)
+        resolve(ok)
+      }
+      const removeDone = window.electronAPI.onIndexComplete(({ filePath }) => {
+        if (filePath === docPath) indexExists().then(finish)
+      })
+      const removeError = window.electronAPI.onIndexError(({ filePath }) => {
+        if (filePath === docPath) finish(false)
+      })
+      // Don't hang forever if the indexer never reports back.
+      const timer = setTimeout(() => finish(false), 5 * 60 * 1000)
+      window.electronAPI.indexPdf(rootDir, docPath).catch(() => finish(false))
+    })
+  }, [rootDir])
+
+  // Notes pane: the annotation sidecar opens beside the book in split view,
+  // so highlights and the passages they came from are visible together.
+  // Where to return when Notes is toggled back off (state, not a ref, so the
+  // header can offer the way back).
+  const [notesReturnTo, setNotesReturnTo] = useState<OpenFile | null>(null)
+
+  const handleToggleNotes = useCallback(async (docPath: string) => {
+    const sidecar = `${docPath}.md`
+    const name = sidecar.split('/').pop() || 'notes.md'
+
+    // Notes take over the reading pane rather than splitting it — a split
+    // leaves neither the chapter nor the notes enough room to read.
+    if (openFile?.path === sidecar) {
+      if (notesReturnTo) setOpenFile(notesReturnTo)
+      setNotesReturnTo(null)
+      return
+    }
+
+    // Create an empty sidecar the first time, so the pane is never blank-on-error
+    try {
+      await window.electronAPI.readTextFile(sidecar)
+    } catch {
+      try {
+        const hash = await window.electronAPI.getFileHash(docPath)
+        const base = docPath.split('/').pop() || ''
+        await window.electronAPI.writeTextFile(
+          sidecar,
+          `---\nsource: ${base}\nhash: ${hash || ''}\n---\n\n`
+        )
+      } catch {}
+    }
+
+    if (openFile && openFile.path !== sidecar) setNotesReturnTo(openFile)
+    setOpenFile({ path: sidecar, name, type: 'markdown' })
+    setMdViewMode('preview')
+    setActivePanel(1)
+    setCenterCollapsed(false)
+  }, [openFile, notesReturnTo])
+
+  // Right-click a PDF/EPUB → have the agent build a referenced kmap next to it
+  const handleCreateKmapFromDoc = useCallback(async (docPath: string) => {
+    const docName = docPath.split('/').pop() || docPath
+    const kmapPath = docPath.replace(/\.(pdf|epub)$/i, '.kmap')
+
+    // The prompt tells the agent exactly where the index is, so the index has
+    // to exist first — otherwise the agent hunts for a path that isn't there.
+    const indexed = await ensureIndexed(docPath)
+    if (!indexed) {
+      setNotice({
+        title: `Couldn't index ${docName}`,
+        body: 'A knowledge map needs the document indexed first. Check ~/Library/Logs/Proread/main.log, then try again.',
+      })
+      return
+    }
+
+    let hashLine = ''
+    try {
+      const hash = await window.electronAPI.getFileHash(docPath)
+      if (hash) hashLine = `Its index hash is ${hash} — its full-text index is at .proread/indexes/${hash}/searchable_index.txt. `
+    } catch {}
+    handleAskAgent(
+      `Create a knowledge map of the document "${docName}" (${docPath}).\n\n` +
+      `Write a NEW file at ${kmapPath} following the Knowledge Maps skill in this workspace's AGENTS.md/CLAUDE.md exactly. ` +
+      hashLine +
+      `Read the document through its index (grep the searchable_index.txt — never the raw pdf/epub) and build a well-referenced map: ` +
+      `one root node titled after the document, children for its main themes/sections, grandchildren where a theme has distinct sub-points. ` +
+      `Every node needs data.color, data.summary, data.tags; every summary that states something from the document must carry ` +
+      `[cite:HASH:BLOCK_ID] markers using REAL block ids found in the index — never invent block ids. ` +
+      `Keep summaries to one or two sentences; put depth in data.details. When done, tell me the node count.`
+    )
+  }, [handleAskAgent, ensureIndexed])
+
+  const handleSetChatInput = useCallback((text: string) => {
+    setRightCollapsed(false)
+    setTimeout(() => {
+      terminalFocusRef.current?.()
+      const escaped = text.replace(/\n/g, ' ').trim()
+      terminalWriteRef.current?.(escaped + ' ')
+      setTimeout(() => terminalFocusRef.current?.(), 50)
+    }, 50)
+  }, [])
+
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  const applyCitationTarget = useCallback((target: PendingCitationTarget) => {
+    if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current)
+
+    if (target.kind === 'pdf') {
+      setHighlightBboxes([{
+        x: target.bbox[0],
+        y: target.bbox[1],
+        width: target.bbox[2],
+        height: target.bbox[3]
+      }])
+      setHighlightPageNumber(target.page)
+      setHighlightRequestId(prev => prev + 1)
+
+      highlightTimerRef.current = setTimeout(() => {
+        setHighlightBboxes([])
+        setHighlightPageNumber(undefined)
+      }, 10000)
+    } else {
+      // EPUB / HTML / YouTube — let EpubViewer handle scroll + highlight
+      setEpubCitationTarget({
+        chunkFile: target.chunkFile,
+        divId: target.divId,
+        requestId: Date.now(),
+      })
+    }
+  }, [])
+
+  const pendingCitationRef = useRef<PendingCitationTarget | null>(null)
+
+  const handleDocumentReady = useCallback(() => {
+    const target = pendingCitationRef.current
+    if (target) {
+      applyCitationTarget(target)
+      pendingCitationRef.current = null
+      setPendingCitationTarget(null)
+    }
+  }, [applyCitationTarget])
+
+  // Open a file recording back-stack history (citation jumps must be
+  // returnable via goBack, same as normal file opens)
+  const openFileRecordingHistory = useCallback((file: OpenFile) => {
+    setOpenFile(file)
+    setCenterCollapsed(false)
+    setMruBuffers(prev => {
+      const filtered = prev.filter(f => f.path !== file.path)
+      return [file, ...filtered].slice(0, 20)
+    })
+  }, [])
+
+  const handleCitationClick = useCallback(async (hash: string, blockId: string) => {
+    if (!rootDir) return
+    const result = await window.electronAPI.resolveCitation(rootDir, hash, blockId)
+    if (!result) return
+
+    const target: PendingCitationTarget =
+      result.documentType === 'epub' || result.documentType === 'html' || result.documentType === 'youtube'
+        ? { kind: 'epub', filePath: result.filePath, chunkFile: result.chunkFile, divId: result.divId }
+        : { kind: 'pdf', filePath: result.filePath, page: result.page, bbox: result.bbox }
+
+    const needsOpen = result.filePath && (!openFile || openFile.path !== result.filePath)
+
+    if (target.kind === 'epub') {
+      // EpubViewer reads epubCitationTarget on mount/update — apply directly.
+      applyCitationTarget(target)
+      if (needsOpen && result.filePath) {
+        const fileName = result.filePath.split('/').pop() || ''
+        const type = getFileType(fileName)
+        if (type) openFileRecordingHistory({ path: result.filePath, name: fileName, type })
+      }
+      return
+    }
+
+    // PDF: route through pendingCitationRef + handleDocumentReady when opening a new file.
+    if (needsOpen && result.filePath) {
+      const fileName = result.filePath.split('/').pop() || ''
+      const type = getFileType(fileName)
+      if (type) {
+        pendingCitationRef.current = target
+        setPendingCitationTarget(target)
+        setHighlightBboxes([])
+        setHighlightPageNumber(undefined)
+        openFileRecordingHistory({ path: result.filePath, name: fileName, type })
+        return
+      }
+    }
+
+    setHighlightBboxes([])
+    setHighlightPageNumber(undefined)
+    setPendingCitationTarget(null)
+
+    requestAnimationFrame(() => {
+      applyCitationTarget(target)
+    })
+  }, [applyCitationTarget, rootDir, openFile, openFileRecordingHistory])
+
+  // --- Resize logic ---
+  const handleLeftResize = useCallback((e: React.MouseEvent) => {
+    e.preventDefault()
+    const startX = e.clientX
+    const startWidth = leftWidth
+
+    const onMove = (ev: MouseEvent) => {
+      const newWidth = Math.max(150, Math.min(500, startWidth + (ev.clientX - startX)))
+      setLeftWidth(newWidth)
+    }
+    const onUp = () => {
+      document.removeEventListener('mousemove', onMove)
+      document.removeEventListener('mouseup', onUp)
+      document.body.style.cursor = ''
+      document.body.style.userSelect = ''
+    }
+    document.addEventListener('mousemove', onMove)
+    document.addEventListener('mouseup', onUp)
+    document.body.style.cursor = 'col-resize'
+    document.body.style.userSelect = 'none'
+  }, [leftWidth])
+
+  const handleRightResize = useCallback((e: React.MouseEvent) => {
+    e.preventDefault()
+    const startX = e.clientX
+    const startWidth = rightWidth
+
+    const onMove = (ev: MouseEvent) => {
+      const newWidth = Math.max(300, Math.min(900, startWidth - (ev.clientX - startX)))
+      setRightWidth(newWidth)
+    }
+    const onUp = () => {
+      document.removeEventListener('mousemove', onMove)
+      document.removeEventListener('mouseup', onUp)
+      document.body.style.cursor = ''
+      document.body.style.userSelect = ''
+    }
+    document.addEventListener('mousemove', onMove)
+    document.addEventListener('mouseup', onUp)
+    document.body.style.cursor = 'col-resize'
+    document.body.style.userSelect = 'none'
+  }, [rightWidth])
+
+  return (
+    <div className="flex flex-col h-screen w-screen overflow-hidden">
+    <div className="flex flex-1 min-h-0 overflow-hidden">
+      {/* Settings Modal */}
+      <SettingsModal
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        theme={theme}
+        setTheme={setTheme}
+        vimEnabled={vimEnabled}
+        setVimEnabled={setVimEnabled}
+        terminalThemeId={effectiveTerminalThemeId}
+        terminalThemeFollow={terminalThemeFollow}
+        onSelectTerminalTheme={selectTerminalTheme}
+        onToggleTerminalThemeFollow={() => setTerminalThemeFollow(prev => !prev)}
+      />
+
+      {/* Transient notice toast */}
+      {notice && (
+        <div
+          className="fixed bottom-8 right-4 z-[9998] rounded-lg px-4 py-3 max-w-[380px]"
+          style={{
+            background: 'var(--card)',
+            color: 'var(--card-foreground)',
+            border: '1px solid var(--border)',
+            boxShadow: '0 8px 30px rgba(0,0,0,0.35)',
+          }}
+        >
+          <div className="text-xs font-medium mb-1">{notice.title}</div>
+          <div className="text-[11px] mb-2" style={{ color: 'var(--muted-foreground)' }}>
+            {notice.body}
+          </div>
+          <button
+            onClick={() => setNotice(null)}
+            className="text-[11px] transition-colors"
+            style={{ background: 'transparent', border: 'none', color: 'var(--muted-foreground)', cursor: 'pointer', padding: 0 }}
+          >
+            Got it
+          </button>
+        </div>
+      )}
+
+      {/* URL Input Dialog */}
+      {urlInputOpen && (
+        <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/50" onClick={() => { setUrlInputOpen(false); setUrlInputValue('') }}>
+          <div
+            className="rounded-lg p-4 w-[480px]"
+            style={{
+              background: 'var(--card)',
+              color: 'var(--card-foreground)',
+              border: '1px solid var(--border)',
+              boxShadow: '0 8px 30px rgba(0,0,0,0.35)',
+            }}
+            onClick={e => e.stopPropagation()}
+          >
+            <h3 className="text-sm font-medium mb-2">Add URL</h3>
+            <p className="text-xs text-muted-foreground mb-3">Paste an article or YouTube URL to add to your library.</p>
+            <input
+              autoFocus
+              type="url"
+              placeholder="https://..."
+              value={urlInputValue}
+              onChange={e => setUrlInputValue(e.target.value)}
+              onKeyDown={e => { if (e.key === 'Enter' && urlInputValue.trim()) handleAddUrl(urlInputValue); if (e.key === 'Escape') { setUrlInputOpen(false); setUrlInputValue('') } }}
+              className="w-full px-3 py-2 text-sm rounded-md border bg-input text-foreground outline-none focus:ring-1 focus:ring-primary"
+              disabled={urlIndexing}
+            />
+            <div className="flex justify-end gap-2 mt-3">
+              <button
+                onClick={() => { setUrlInputOpen(false); setUrlInputValue('') }}
+                className="px-3 py-1.5 text-sm rounded-md hover:bg-secondary transition-colors"
+                disabled={urlIndexing}
+              >
+                Cancel
+              </button>
+              <button
+                onClick={() => handleAddUrl(urlInputValue)}
+                className="px-3 py-1.5 text-sm rounded-md bg-primary text-primary-foreground hover:opacity-90 transition-colors disabled:opacity-50"
+                disabled={!urlInputValue.trim() || urlIndexing}
+              >
+                {urlIndexing ? 'Fetching...' : 'Add'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Buffer Switcher (Ctrl+Tab) */}
+      {bufferSwitcherOpen && (
+        <BufferSwitcher
+          buffers={mruBuffers}
+          selectedIndex={bufferSwitcherIndex}
+          onSelect={selectBuffer}
+          onClose={() => setBufferSwitcherOpen(false)}
+        />
+      )}
+
+      {/* Command Palette */}
+      <CommandPalette
+        open={paletteOpen}
+        onClose={closePalette}
+        mode={paletteMode}
+        setMode={setPaletteMode}
+        theme={theme}
+        setTheme={setTheme}
+        rootDir={rootDir}
+        switchToFolder={switchToFolder}
+        openNewFolder={handleOpenFolder}
+        allFiles={allFiles}
+        onFileSelect={handleFileSelect}
+        leftCollapsed={leftCollapsed}
+        rightCollapsed={rightCollapsed}
+        toggleLeft={() => setLeftCollapsed(prev => !prev)}
+        toggleRight={() => setRightCollapsed(prev => !prev)}
+        zenMode={zenMode}
+        toggleZen={() => setZenMode(prev => !prev)}
+        toggleTerminalFullscreen={toggleTerminalFullscreen}
+        terminalThemeId={effectiveTerminalThemeId}
+        terminalThemeFollow={terminalThemeFollow}
+        selectTerminalTheme={selectTerminalTheme}
+        toggleTerminalThemeFollow={() => setTerminalThemeFollow(prev => !prev)}
+        openBrowser={openBrowser}
+      />
+
+      {/* Left panel — File Tree (collapsible) */}
+      {leftCollapsed ? (
+        <div className={`flex flex-col items-center border-r shrink-0 zen-fadeable${panelsFaded ? ' zen-faded' : ''}`} style={{ width: 36, background: 'var(--sidebar)' }}>
+          <div className="drag-region h-10 w-full shrink-0" />
+          <button
+            onClick={() => setLeftCollapsed(false)}
+            className="no-drag p-1.5 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
+            title="Show sidebar (⌘B)"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="3" y="3" width="18" height="18" rx="2" />
+              <line x1="9" y1="3" x2="9" y2="21" />
+            </svg>
+          </button>
+          <div className="flex-1" />
+          <button
+            onClick={() => setSettingsOpen(true)}
+            className="no-drag p-1.5 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors mb-2"
+            title="Settings"
+          >
+            <GearIcon />
+          </button>
+        </div>
+      ) : (
+        <>
+          <div className={`flex flex-col border-r zen-fadeable${panelsFaded ? ' zen-faded' : ''}`} style={{ width: leftWidth, background: 'var(--sidebar)' }}>
+            <div className="drag-region h-10 flex items-center px-3 shrink-0 justify-between">
+              <button
+                onClick={() => openPalette('folder')}
+                className="no-drag text-xs font-medium text-muted-foreground hover:text-foreground truncate pl-16 transition-colors"
+              >
+                {rootDir ? rootDir.split('/').pop() : 'Proread'} ▾
+              </button>
+              <div className="no-drag flex items-center gap-0.5">
+                <button
+                  onClick={() => rootDir && setUrlInputOpen(true)}
+                  className="p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
+                  title="Add URL (article or YouTube)"
+                >
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <line x1="12" y1="5" x2="12" y2="19" />
+                    <line x1="5" y1="12" x2="19" y2="12" />
+                  </svg>
+                </button>
+                <button
+                  onClick={() => {
+                    setSplitView(prev => {
+                      const next = !prev
+                      if (next) {
+                        // Entering split: seed second panel with current file, focus it
+                        setOpenFile2(openFile)
+                        setActivePanel(2)
+                      } else {
+                        setOpenFile2(null)
+                        setActivePanel(1)
+                      }
+                      return next
+                    })
+                  }}
+                  className={`p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors ${splitView ? 'bg-secondary text-foreground' : ''}`}
+                  title={splitView ? 'Single panel view' : 'Split view (two panels)'}
+                >
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <rect x="3" y="3" width="18" height="18" rx="2" />
+                    <line x1="12" y1="3" x2="12" y2="21" />
+                  </svg>
+                </button>
+                <button
+                  onClick={() => setTreeRefreshKey(k => k + 1)}
+                  className="p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
+                  title="Refresh files"
+                >
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <polyline points="23 4 23 10 17 10" />
+                    <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
+                  </svg>
+                </button>
+                <button
+                  onClick={() => setSettingsOpen(true)}
+                  className="p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
+                  title="Settings"
+                >
+                  <GearIcon />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-auto">
+              {rootDir ? (
+                <FileTree rootDir={rootDir} onFileSelect={handleFileSelect} indexStatus={indexStatus} refreshKey={treeRefreshKey} onCreateKmap={handleCreateKmapFromDoc} />
+              ) : (
+                <div className="flex flex-col items-center justify-center h-full gap-3 p-4">
+                  <p className="text-sm text-muted-foreground text-center">
+                    Open a folder to get started
+                  </p>
+                  <button
+                    onClick={handleOpenFolder}
+                    className="no-drag px-3 py-1.5 text-sm rounded-md bg-primary text-primary-foreground hover:opacity-90"
+                  >
+                    Open Folder
+                  </button>
+                </div>
+              )}
+            </div>
+
+          </div>
+
+          {/* Left resize handle */}
+          <div
+            className={`w-1 cursor-col-resize hover:bg-primary/20 transition-colors shrink-0 zen-fadeable${panelsFaded ? ' zen-faded' : ''}`}
+            onMouseDown={handleLeftResize}
+          />
+        </>
+      )}
+
+      {/* Center panel — Viewer (hideable) */}
+      {!centerCollapsed && (
+        <div
+          className="flex-1 flex min-w-0 relative"
+          onMouseEnter={() => setCursorInCenter(true)}
+          onMouseLeave={() => setCursorInCenter(false)}
+        >
+        <div
+          className="flex-1 flex flex-col min-w-0 relative"
+          onMouseDown={() => splitView && setActivePanel(1)}
+          style={splitView && activePanel === 1 ? { boxShadow: 'inset 0 2px 0 0 var(--primary)' } : undefined}
+        >
+          {/* Drag region for files without their own toolbar (PDF and EPUB have their own) */}
+          {(!openFile || (openFile.type !== 'pdf' && openFile.type !== 'epub' && openFile.type !== 'web-article' && openFile.type !== 'youtube')) && (
+            <div className="drag-region h-10 flex items-center justify-between px-4 shrink-0">
+              <div className="no-drag flex items-center gap-1.5 min-w-0">
+                {mruBuffers.length >= 2 && (
+                  <button
+                    onClick={goBack}
+                    className="p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors shrink-0"
+                    title="Go back (previous file)"
+                  >
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <polyline points="15 18 9 12 15 6" />
+                    </svg>
+                  </button>
+                )}
+                {notesReturnTo && openFile?.path === `${notesReturnTo.path}.md` ? (
+                  <button
+                    data-testid="notes-back"
+                    onClick={() => handleToggleNotes(notesReturnTo.path)}
+                    className="flex items-center gap-1 text-sm font-medium truncate rounded px-1 -mx-1 hover:bg-secondary transition-colors"
+                    title={`Back to ${notesReturnTo.name}`}
+                  >
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <polyline points="15 18 9 12 15 6" />
+                    </svg>
+                    <span className="truncate">Notes — {notesReturnTo.name}</span>
+                  </button>
+                ) : (
+                  <span className="text-sm font-medium truncate">
+                    {openFile ? openFile.name : ''}
+                  </span>
+                )}
+              </div>
+              <div className="no-drag flex items-center gap-1">
+                {openFile?.type === 'markdown' && (
+                  <div className="flex items-center gap-1 text-xs">
+                    <button
+                      onClick={() => setMdViewMode('preview')}
+                      className={`px-2 py-0.5 rounded transition-colors ${
+                        mdViewMode === 'preview'
+                          ? 'bg-secondary text-foreground'
+                          : 'text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      Preview
+                    </button>
+                    <button
+                      onClick={() => setMdViewMode('editor')}
+                      className={`px-2 py-0.5 rounded transition-colors ${
+                        mdViewMode === 'editor'
+                          ? 'bg-secondary text-foreground'
+                          : 'text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      Markdown
+                    </button>
+                  </div>
+                )}
+                {openFile?.type === 'kmap' && (
+                  <div className="flex items-center gap-1 text-xs">
+                    <button
+                      onClick={() => setKmapViewMode('map')}
+                      className={`px-2 py-0.5 rounded transition-colors ${
+                        kmapViewMode === 'map'
+                          ? 'bg-secondary text-foreground'
+                          : 'text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      Map
+                    </button>
+                    <button
+                      onClick={() => setKmapViewMode('json')}
+                      className={`px-2 py-0.5 rounded transition-colors ${
+                        kmapViewMode === 'json'
+                          ? 'bg-secondary text-foreground'
+                          : 'text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      JSON
+                    </button>
+                  </div>
+                )}
+                <button
+                  onClick={() => setCenterCollapsed(true)}
+                  className="p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
+                  title="Close viewer"
+                >
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <line x1="18" y1="6" x2="6" y2="18" />
+                    <line x1="6" y1="6" x2="18" y2="18" />
+                  </svg>
+                </button>
+              </div>
+            </div>
+          )}
+          <div className="flex-1 min-h-0 overflow-hidden">
+            <ViewerPanel file={openFile} onAskAgent={handleAskAgent} onSetChatInput={handleSetChatInput} onFileSelect={handleFileSelect} currentPage={currentPage} onPageChange={setCurrentPage} onDocumentReady={handleDocumentReady} highlightBboxes={highlightBboxes} highlightPageNumber={highlightPageNumber} highlightRequestId={highlightRequestId} epubCitationTarget={epubCitationTarget} vimEnabled={vimEnabled} mdViewMode={mdViewMode} kmapViewMode={kmapViewMode} onCitationClick={handleCitationClick} onClose={() => setCenterCollapsed(true)} onGoBack={goBack} canGoBack={mruBuffers.length >= 2} rootDir={rootDir || undefined} onToggleNotes={handleToggleNotes} />
+          </div>
+        </div>
+        {splitView && (
+          <>
+            <div className="w-px bg-border shrink-0" />
+            <div
+              className="flex-1 flex flex-col min-w-0 relative"
+              onMouseDown={() => setActivePanel(2)}
+              style={activePanel === 2 ? { boxShadow: 'inset 0 2px 0 0 var(--primary)' } : undefined}
+            >
+              {(!openFile2 || (openFile2.type !== 'pdf' && openFile2.type !== 'epub' && openFile2.type !== 'web-article' && openFile2.type !== 'youtube')) && (
+                <div className="drag-region h-10 flex items-center justify-between px-4 shrink-0">
+                  <span className="no-drag text-sm font-medium truncate">
+                    {openFile2 ? openFile2.name : 'Select a file (panel 2)'}
+                  </span>
+                  <div className="no-drag flex items-center gap-1">
+                  {openFile2?.type === 'markdown' && (
+                    <div className="flex items-center gap-1 text-xs mr-1">
+                      <button
+                        onClick={() => setMdViewMode('preview')}
+                        className={`px-2 py-0.5 rounded transition-colors ${
+                          mdViewMode === 'preview' ? 'bg-secondary text-foreground' : 'text-muted-foreground hover:text-foreground'
+                        }`}
+                      >
+                        Preview
+                      </button>
+                      <button
+                        onClick={() => setMdViewMode('editor')}
+                        className={`px-2 py-0.5 rounded transition-colors ${
+                          mdViewMode === 'editor' ? 'bg-secondary text-foreground' : 'text-muted-foreground hover:text-foreground'
+                        }`}
+                      >
+                        Markdown
+                      </button>
+                    </div>
+                  )}
+                  <button
+                    onClick={() => { setSplitView(false); setOpenFile2(null); setActivePanel(1) }}
+                    className="no-drag p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
+                    title="Close panel 2"
+                  >
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <line x1="18" y1="6" x2="6" y2="18" />
+                      <line x1="6" y1="6" x2="18" y2="18" />
+                    </svg>
+                  </button>
+                  </div>
+                </div>
+              )}
+              <div className="flex-1 min-h-0 overflow-hidden">
+                <ViewerPanel
+                  file={openFile2}
+                  onAskAgent={handleAskAgent}
+                  onSetChatInput={handleSetChatInput}
+                  onFileSelect={handleFileSelect}
+                  currentPage={currentPage2}
+                  onPageChange={setCurrentPage2}
+                  vimEnabled={vimEnabled}
+                  mdViewMode={mdViewMode}
+                  kmapViewMode={kmapViewMode}
+                  onCitationClick={handleCitationClick}
+                  onClose={() => { setSplitView(false); setOpenFile2(null); setActivePanel(1) }}
+                  rootDir={rootDir || undefined}
+                />
+              </div>
+            </div>
+          </>
+        )}
+        </div>
+      )}
+
+      {/* Right panel — Chat + Terminal tabs (collapsible).
+          The panel is always mounted (hidden via CSS when collapsed) so the
+          terminal PTY and chat state survive collapsing with ⌘L. */}
+      {rightCollapsed && (
+        <div className={`flex flex-col items-center border-l shrink-0 zen-fadeable${panelsFaded ? ' zen-faded' : ''}`} style={{ width: 36, background: 'var(--sidebar)' }}>
+          <div className="drag-region h-10 w-full shrink-0" />
+          <button
+            onClick={() => setRightCollapsed(false)}
+            className="no-drag p-1.5 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
+            title="Show agent panel (⌘L)"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="3" y="3" width="18" height="18" rx="2" />
+              <line x1="15" y1="3" x2="15" y2="21" />
+            </svg>
+          </button>
+        </div>
+      )}
+      {/* Right resize handle (hidden when center is collapsed since right fills the space) */}
+      {!rightCollapsed && !centerCollapsed && (
+        <div
+          className={`w-1 cursor-col-resize hover:bg-primary/20 transition-colors shrink-0 zen-fadeable${panelsFaded ? ' zen-faded' : ''}`}
+          onMouseDown={handleRightResize}
+        />
+      )}
+
+          <div
+            className={`flex flex-col border-l h-full zen-fadeable${panelsFaded ? ' zen-faded' : ''}`}
+            style={{
+              background: 'var(--sidebar)',
+              display: rightCollapsed && !terminalFullscreen ? 'none' : 'flex',
+              ...(centerCollapsed ? { flex: 1, minHeight: 0 } : { width: rightWidth, minHeight: 0 }),
+            }}
+          >
+            <div className="drag-region h-10 flex items-center justify-between px-4 shrink-0">
+              <div className="no-drag text-[11px] font-medium text-muted-foreground">Terminal</div>
+              {/* Launching an agent lives in one place: the chooser inside the
+                  terminal, which lists every preset. A second, smaller copy up
+                  here drifted out of step with it — no Gemini, and a "Shell"
+                  that only sent Ctrl-C. */}
+              <div className="no-drag flex items-center gap-1">
+                <button
+                  onClick={toggleTerminalFullscreen}
+                  className="p-1 rounded text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors"
+                  title="Terminal fullscreen (⌘⇧F)"
+                >
+                  <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M8 3H5a2 2 0 0 0-2 2v3" />
+                    <path d="M21 8V5a2 2 0 0 0-2-2h-3" />
+                    <path d="M3 16v3a2 2 0 0 0 2 2h3" />
+                    <path d="M16 21h3a2 2 0 0 0 2-2v-3" />
+                  </svg>
+                </button>
+              </div>
+
+            </div>
+            <div style={{ flex: 1, minHeight: 0, overflow: 'hidden', display: 'flex', justifyContent: 'center' }}>
+              <div style={{ width: '100%', maxWidth: centerCollapsed ? 768 : undefined, height: '100%', display: 'flex', flexDirection: 'column' }}>
+              <div style={terminalFullscreen ? {
+                display: 'block',
+                position: 'fixed',
+                inset: 0,
+                zIndex: 100,
+                background: effectiveTerminalTheme.theme.background,
+              } : {
+                display: 'block',
+                height: '100%'
+              }}>
+                <TerminalPanel
+                  cwd={rootDir || undefined}
+                  onWriteRef={(fn) => { terminalWriteRef.current = fn }}
+                  onFocusRef={(fn) => { terminalFocusRef.current = fn }}
+                  autoLaunchClaude={false}
+                  theme={effectiveTerminalTheme.theme}
+                  onCitationClick={(hash, blockId) => {
+                    // Leave fullscreen so the viewer jump is actually visible
+                    setTerminalFullscreen(false)
+                    handleCitationClick(hash, blockId)
+                  }}
+                />
+                {terminalFullscreen && (
+                  <button
+                    onClick={toggleTerminalFullscreen}
+                    title="Exit terminal fullscreen (⌘⇧F)"
+                    style={{
+                      position: 'absolute',
+                      top: 8,
+                      right: 16,
+                      zIndex: 1,
+                      padding: '4px 8px',
+                      fontSize: 10,
+                      borderRadius: 4,
+                      background: 'rgba(255,255,255,0.08)',
+                      color: '#888',
+                      border: '1px solid rgba(255,255,255,0.12)',
+                    }}
+                  >
+                    ⌘⇧F to exit
+                  </button>
+                )}
+              </div>
+              </div>
+            </div>
+          </div>
+    </div>
+    {/* Global Status Bar */}
+    <StatusBar indexStatus={indexStatus} rootDir={rootDir} totalPdfs={totalPdfs} />
+    </div>
+  )
+}

@@ -1,0 +1,712 @@
+import { useState, useRef, useEffect, useCallback } from 'react'
+import { Document, Page, pdfjs } from 'react-pdf'
+import { Minus, Plus, ChevronLeft, ChevronRight, FileText } from 'lucide-react'
+import 'react-pdf/dist/Page/TextLayer.css'
+import 'react-pdf/dist/Page/AnnotationLayer.css'
+import { savePosition, loadPosition } from '../../lib/scroll-memory'
+
+pdfjs.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`
+
+// Custom fit icons matching Kerns
+function FitWidthIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className={className}>
+      <rect x="3" y="5" width="18" height="14" rx="2" />
+      <polyline points="9,9 6,12 9,15" />
+      <polyline points="15,9 18,12 15,15" />
+    </svg>
+  )
+}
+
+function FitPageIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className={className}>
+      <rect x="3" y="5" width="18" height="14" rx="2" />
+      <polyline points="9,10 12,7.5 15,10" />
+      <polyline points="9,14 12,16.5 15,14" />
+    </svg>
+  )
+}
+
+interface BboxHighlight {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+interface PDFViewerProps {
+  filePath: string
+  fileName?: string
+  onPageChange?: (page: number, totalPages: number) => void
+  onDocumentReady?: () => void
+  highlightBboxes?: BboxHighlight[]
+  /** Persistent annotation highlights from the sidecar (page + bbox + color). */
+  annotationHighlights?: Array<{ id: string; page: number; bbox: BboxHighlight; color: string }>
+  /** Fired when a click lands inside a highlight (hit-tested, so the text
+   *  layer keeps working for selection). */
+  onAnnotationClick?: (id: string, clientX: number, clientY: number) => void
+  /** Open the notes sidecar beside the document. */
+  onToggleNotes?: () => void
+  onToggleSpeech?: () => void
+  /** A region was drawn on a page (bbox normalized to the rendered page). */
+  onRegionSelected?: (page: number, bbox: { x: number; y: number; width: number; height: number }) => void
+  highlightPageNumber?: number
+  highlightRequestId?: number
+  onClose?: () => void
+  onGoBack?: () => void
+  canGoBack?: boolean
+}
+
+const PAGE_BUFFER = 3
+const ESTIMATED_PAGE_HEIGHT = 1100
+const MIN_ZOOM = 0.5
+const MAX_ZOOM = 3.0
+const ZOOM_STEP = 0.15
+const DEFAULT_ZOOM = 1.0
+
+type FitMode = 'none' | 'width' | 'page'
+
+/**
+ * The on-page band drawn for a text block.
+ *
+ * Block boxes come from font ascent/descent metrics, which sit a shade inside
+ * the visual extent of a line — unpadded, a highlight clips the tops of tall
+ * letters. Both the citation flash and saved highlights use this so they agree.
+ */
+function highlightBand(bbox: BboxHighlight): React.CSSProperties {
+  const padTop = bbox.height * 0.1
+  const padBottom = bbox.height * 0.05
+  return {
+    left: `${(bbox.x - bbox.width * 0.004) * 100}%`,
+    top: `${(bbox.y - padTop) * 100}%`,
+    width: `${bbox.width * 1.008 * 100}%`,
+    height: `${(bbox.height + padTop + padBottom) * 100}%`,
+  }
+}
+
+export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, highlightBboxes, highlightPageNumber, highlightRequestId, annotationHighlights, onAnnotationClick, onToggleNotes, onToggleSpeech, onRegionSelected, onClose, onGoBack, canGoBack }: PDFViewerProps) {
+  // Region capture: figures, tables and equations can't be highlighted as
+  // text, so they're marked by drawing a rectangle over the rendered page.
+  const [regionMode, setRegionMode] = useState(false)
+  const [drag, setDrag] = useState<{ page: number; x0: number; y0: number; x1: number; y1: number } | null>(null)
+  const [numPages, setNumPages] = useState(0)
+  const [currentPage, setCurrentPage] = useState(1)
+  const [pageInput, setPageInput] = useState('1')
+  const [containerWidth, setContainerWidth] = useState(800)
+  const [containerHeight, setContainerHeight] = useState(600)
+  const [visibleRange, setVisibleRange] = useState({ start: 1, end: 10 })
+  const [error, setError] = useState<string | null>(null)
+  const [zoom, setZoom] = useState(DEFAULT_ZOOM)
+  const [fitMode, setFitMode] = useState<FitMode>('width')
+  const [pageDimensions, setPageDimensions] = useState<{ width: number; height: number } | null>(null)
+  const containerRef = useRef<HTMLDivElement>(null)
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const pageRefs = useRef<Map<number, HTMLDivElement>>(new Map())
+  const pageContentRefs = useRef<Map<number, HTMLDivElement>>(new Map())
+  const citationScrollLock = useRef(false)
+  const pdfDocRef = useRef<any>(null)
+
+  const fileUrl = `file://${filePath}`
+
+  // Track container dimensions
+  useEffect(() => {
+    const container = scrollRef.current
+    if (!container) return
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        setContainerWidth(entry.contentRect.width)
+        setContainerHeight(entry.contentRect.height)
+      }
+    })
+    observer.observe(container)
+    return () => observer.disconnect()
+  }, [])
+
+  // Compute effective page width based on zoom/fit mode
+  const getPageWidth = useCallback(() => {
+    const availableWidth = containerWidth - 32
+    if (fitMode === 'width') {
+      return availableWidth
+    }
+    if (fitMode === 'page' && pageDimensions) {
+      const scaleByWidth = availableWidth / pageDimensions.width
+      const scaleByHeight = (containerHeight - 16) / pageDimensions.height
+      const scale = Math.min(scaleByWidth, scaleByHeight)
+      return pageDimensions.width * scale
+    }
+    return Math.min(availableWidth, 900) * zoom
+  }, [containerWidth, containerHeight, zoom, fitMode, pageDimensions])
+
+  const pageWidth = getPageWidth()
+
+  // Bound canvas pixels under PDF.js maxCanvasPixels (2^24 ≈ 16.7M). Each <Page>
+  // canvas is (renderedW·dpr) × (renderedH·dpr); past the limit the page renders
+  // blank and can hang the renderer.
+  const MAX_CANVAS_PIXELS = 12_000_000
+  const renderDpr = (() => {
+    const base = Math.min(window.devicePixelRatio || 1, 2)
+    if (!pageDimensions) return base
+    const renderedW = pageWidth
+    const renderedH = pageWidth * (pageDimensions.height / pageDimensions.width)
+    const areaAtBase = renderedW * renderedH * base * base
+    if (areaAtBase <= MAX_CANVAS_PIXELS) return base
+    return Math.max(0.75, base * Math.sqrt(MAX_CANVAS_PIXELS / areaAtBase))
+  })()
+
+  const currentPageRef = useRef(currentPage)
+  useEffect(() => { currentPageRef.current = currentPage }, [currentPage])
+
+  // Track scroll for current page + virtualization (rAF-throttled)
+  useEffect(() => {
+    const container = scrollRef.current
+    if (!container || numPages === 0) return
+    let rafId: number | null = null
+    const measure = () => {
+      rafId = null
+      if (citationScrollLock.current) return
+      const containerRect = container.getBoundingClientRect()
+      let bestPage = 1
+      let bestVisibility = 0
+      pageRefs.current.forEach((el, pageNum) => {
+        const rect = el.getBoundingClientRect()
+        const visibleHeight = Math.max(0, Math.min(rect.bottom, containerRect.bottom) - Math.max(rect.top, containerRect.top))
+        if (visibleHeight > bestVisibility) {
+          bestVisibility = visibleHeight
+          bestPage = pageNum
+        }
+      })
+      if (bestPage !== currentPageRef.current) {
+        currentPageRef.current = bestPage
+        setCurrentPage(bestPage)
+        setPageInput(String(bestPage))
+        onPageChange?.(bestPage, numPages)
+        savePosition(filePath, { page: bestPage })
+      }
+      const rangeStart = Math.max(1, bestPage - PAGE_BUFFER)
+      const rangeEnd = Math.min(numPages, bestPage + PAGE_BUFFER)
+      setVisibleRange(prev => (prev.start === rangeStart && prev.end === rangeEnd) ? prev : { start: rangeStart, end: rangeEnd })
+    }
+    const handleScroll = () => { if (rafId == null) rafId = requestAnimationFrame(measure) }
+    container.addEventListener('scroll', handleScroll, { passive: true })
+    if (!citationScrollLock.current) measure()
+    return () => {
+      container.removeEventListener('scroll', handleScroll)
+      if (rafId != null) cancelAnimationFrame(rafId)
+    }
+  }, [numPages, onPageChange, filePath])
+
+  // Scroll to highlighted bbox when citation is clicked
+  useEffect(() => {
+    if (!highlightPageNumber || !scrollRef.current || numPages === 0) return
+
+    const container = scrollRef.current
+
+    // Lock scroll tracking so it doesn't fight with our navigation
+    citationScrollLock.current = true
+
+    // Ensure visible range includes the target page
+    const rangeStart = Math.max(1, highlightPageNumber - PAGE_BUFFER)
+    const rangeEnd = Math.min(numPages, highlightPageNumber + PAGE_BUFFER)
+    setVisibleRange({ start: rangeStart, end: rangeEnd })
+
+    // Wait for the highlight element to render, then fine-tune scroll
+    let attempts = 0
+    const tryScroll = () => {
+      attempts++
+      if (attempts > 60) {
+        citationScrollLock.current = false
+        return
+      }
+      const highlight = container.querySelector('[data-testid="pdf-highlight"]')
+      if (!highlight) {
+        setTimeout(tryScroll, 100)
+        return
+      }
+      highlight.scrollIntoView({ behavior: 'auto', block: 'center' })
+      // Update page counter to reflect the citation target page
+      if (highlightPageNumber) {
+        setCurrentPage(highlightPageNumber)
+        setPageInput(String(highlightPageNumber))
+        onPageChange?.(highlightPageNumber, numPages)
+      }
+      // Release lock after scroll completes and layout settles
+      setTimeout(() => { citationScrollLock.current = false }, 500)
+    }
+    setTimeout(tryScroll, 50)
+  }, [highlightPageNumber, highlightBboxes, highlightRequestId, numPages])
+
+  const onDocumentLoadSuccess = useCallback(
+    (pdf: any) => {
+      const total = pdf.numPages
+      pdfDocRef.current = pdf
+      setNumPages(total)
+      const saved = loadPosition(filePath)
+      const startPage = saved?.page && saved.page >= 1 && saved.page <= total ? saved.page : 1
+      setCurrentPage(startPage)
+      setPageInput(String(startPage))
+      onPageChange?.(startPage, total)
+      setVisibleRange({
+        start: Math.max(1, startPage - PAGE_BUFFER),
+        end: Math.min(total, startPage + PAGE_BUFFER),
+      })
+      onDocumentReady?.()
+      // Auto-focus scroll container for keyboard navigation (Page Up/Down)
+      setTimeout(() => scrollRef.current?.focus(), 100)
+      if (startPage > 1) {
+        // Lock scroll tracking so the in-flight scroll handler doesn't reset us to page 1
+        citationScrollLock.current = true
+        let attempts = 0
+        const tryScroll = () => {
+          attempts++
+          if (attempts > 80) { citationScrollLock.current = false; return }
+          const el = pageRefs.current.get(startPage)
+          if (!el) { setTimeout(tryScroll, 50); return }
+          el.scrollIntoView({ behavior: 'auto', block: 'start' })
+          setTimeout(() => { citationScrollLock.current = false }, 300)
+        }
+        setTimeout(tryScroll, 50)
+      }
+    },
+    [onPageChange, onDocumentReady]
+  )
+
+  const onFirstPageLoad = useCallback(({ width, height }: { width: number; height: number }) => {
+    if (!pageDimensions) {
+      setPageDimensions({ width, height })
+    }
+  }, [pageDimensions])
+
+  const setPageRef = useCallback((pageNum: number, el: HTMLDivElement | null) => {
+    if (el) pageRefs.current.set(pageNum, el)
+    else pageRefs.current.delete(pageNum)
+  }, [])
+
+  const setPageContentRef = useCallback((pageNum: number, el: HTMLDivElement | null) => {
+    if (el) pageContentRefs.current.set(pageNum, el)
+    else pageContentRefs.current.delete(pageNum)
+  }, [])
+
+  const goToPage = useCallback((page: number) => {
+    const target = Math.max(1, Math.min(numPages, page))
+    setCurrentPage(target)
+    setPageInput(String(target))
+    onPageChange?.(target, numPages)
+    savePosition(filePath, { page: target })
+
+    // Ensure page is in visible range then scroll
+    setVisibleRange({
+      start: Math.max(1, target - PAGE_BUFFER),
+      end: Math.min(numPages, target + PAGE_BUFFER)
+    })
+    // Lock scroll tracking so mid-scroll measurements don't fight the nav and
+    // flicker currentPage back to whatever's transiently in the viewport.
+    citationScrollLock.current = true
+    currentPageRef.current = target
+    setTimeout(() => {
+      const pageEl = pageRefs.current.get(target)
+      if (pageEl) pageEl.scrollIntoView({ behavior: 'auto', block: 'start' })
+      setTimeout(() => { citationScrollLock.current = false }, 300)
+    }, 50)
+  }, [numPages, onPageChange])
+
+  const handlePageInputSubmit = (e: React.FormEvent) => {
+    e.preventDefault()
+    const page = parseInt(pageInput, 10)
+    if (!isNaN(page)) goToPage(page)
+  }
+
+  // Compute the effective scale for display purposes
+  const effectiveScale = (() => {
+    if (!pageDimensions) return zoom
+    const availableWidth = containerWidth - 32
+    if (fitMode === 'width') {
+      return availableWidth / pageDimensions.width
+    }
+    if (fitMode === 'page') {
+      const scaleByWidth = availableWidth / pageDimensions.width
+      const scaleByHeight = (containerHeight - 16) / pageDimensions.height
+      return Math.min(scaleByWidth, scaleByHeight)
+    }
+    return zoom
+  })()
+
+  // Size the virtualization placeholder to the REAL rendered page height. A fixed
+  // estimate that disagrees with actual height makes the layout drift as pages
+  // mount/unmount, which can push an on-screen page outside the visible window so
+  // it never renders (blank). py-2 wrapper padding ≈ 16px.
+  const estimatedPageHeight = pageDimensions
+    ? pageDimensions.height * effectiveScale + 16
+    : ESTIMATED_PAGE_HEIGHT
+
+  const handleZoomIn = () => {
+    setFitMode('none')
+    setZoom(z => Math.min(MAX_ZOOM, z + ZOOM_STEP))
+  }
+
+  const handleZoomOut = () => {
+    setFitMode('none')
+    setZoom(z => Math.max(MIN_ZOOM, z - ZOOM_STEP))
+  }
+
+  const resetZoom = () => {
+    setFitMode('none')
+    setZoom(DEFAULT_ZOOM)
+  }
+
+  const toggleFit = () => {
+    if (fitMode === 'width') {
+      setFitMode('page')
+    } else {
+      setFitMode('width')
+    }
+    setZoom(DEFAULT_ZOOM)
+  }
+
+  if (error) {
+    return (
+      <div className="h-full flex items-center justify-center">
+        <p className="text-destructive text-sm">Failed to load PDF: {error}</p>
+      </div>
+    )
+  }
+
+  return (
+    <div ref={containerRef} className="h-full flex flex-col">
+      {/* Toolbar + drag region */}
+      {numPages > 0 ? (
+        <div className="drag-region flex items-center justify-between px-3 h-10 bg-card shrink-0 gap-2">
+          <div className="no-drag flex items-center gap-3">
+            {onRegionSelected && (
+              <button
+                onClick={() => setRegionMode((v) => !v)}
+                data-testid="region-toggle"
+                className={`p-1 rounded transition-colors ${
+                  regionMode ? 'bg-secondary text-foreground' : 'text-muted-foreground hover:text-foreground hover:bg-secondary'
+                }`}
+                title={regionMode ? 'Region select on — drag to mark a figure' : 'Select a region (figure, table)'}
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <rect x="3" y="3" width="18" height="18" rx="2" strokeDasharray="4 3" />
+                </svg>
+              </button>
+            )}
+            {canGoBack && onGoBack && (
+              <button
+                onClick={onGoBack}
+                className="p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
+                title="Go back (previous file)"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+            )}
+            {fileName && (
+              <div className="flex items-center gap-1.5">
+                <FileText className="w-3.5 h-3.5 text-muted-foreground" />
+                <span data-testid="pdf-file-name" className="text-xs font-medium text-muted-foreground truncate max-w-[200px]">
+                  {fileName}
+                </span>
+              </div>
+            )}
+            <div className="flex items-center gap-1">
+              <button
+                onClick={() => goToPage(currentPage - 1)}
+                disabled={currentPage <= 1}
+                className="p-1 rounded hover:bg-secondary disabled:opacity-30 transition-colors"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <form onSubmit={handlePageInputSubmit} className="flex items-center gap-1">
+                <input
+                  data-testid="pdf-page-input"
+                  type="text"
+                  value={pageInput}
+                  onChange={(e) => setPageInput(e.target.value)}
+                  onBlur={() => setPageInput(String(currentPage))}
+                  className="w-10 text-center text-[11px] rounded border bg-muted px-1 py-0.5 outline-none"
+                />
+                <span className="text-[11px] text-muted-foreground">/ {numPages}</span>
+              </form>
+              <button
+                onClick={() => goToPage(currentPage + 1)}
+                disabled={currentPage >= numPages}
+                className="p-1 rounded hover:bg-secondary disabled:opacity-30 transition-colors"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+          <div className="no-drag flex items-center gap-1">
+            {onToggleSpeech && (
+            <button
+              onClick={onToggleSpeech}
+              data-testid="speech-toggle-button"
+              className="p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
+              title="Listen (read aloud)"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+                <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+              </svg>
+            </button>
+          )}
+          {onToggleNotes && (
+              <button
+                onClick={onToggleNotes}
+                data-testid="notes-toggle"
+                className="p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
+                title="Notes & highlights"
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="m9 11-6 6v3h3l6-6" />
+                  <path d="m15 5 4 4" />
+                  <path d="M18.5 2.5a2.12 2.12 0 0 1 3 3L13 14l-4 1 1-4Z" />
+                </svg>
+              </button>
+            )}
+            <button
+              onClick={handleZoomOut}
+              className="p-1 rounded hover:bg-secondary transition-colors"
+            >
+              <Minus className="w-3.5 h-3.5" />
+            </button>
+            <button
+              onClick={resetZoom}
+              className="text-[11px] text-muted-foreground w-12 text-center hover:text-foreground transition-colors"
+            >
+              {Math.round(effectiveScale * 100)}%
+            </button>
+            <button
+              onClick={handleZoomIn}
+              className="p-1 rounded hover:bg-secondary transition-colors"
+            >
+              <Plus className="w-3.5 h-3.5" />
+            </button>
+            <div className="w-px h-4 bg-border mx-1" />
+            <button
+              onClick={toggleFit}
+              className="p-1 rounded hover:bg-secondary transition-colors"
+              title={fitMode === 'width' ? 'Fit page' : 'Fit width'}
+            >
+              {fitMode === 'width' ? (
+                <FitWidthIcon className="w-4 h-4" />
+              ) : (
+                <FitPageIcon className="w-4 h-4" />
+              )}
+            </button>
+            {onClose && (
+              <>
+                <div className="w-px h-4 bg-border mx-1" />
+                <button
+                  onClick={onClose}
+                  className="p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
+                  title="Close viewer"
+                >
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <line x1="18" y1="6" x2="6" y2="18" />
+                    <line x1="6" y1="6" x2="18" y2="18" />
+                  </svg>
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      ) : (
+        <div className="drag-region h-10 bg-card shrink-0" />
+      )}
+
+      {/* PDF content */}
+      <div
+        ref={scrollRef}
+        className="flex-1 overflow-auto bg-muted/30 min-h-0"
+        tabIndex={0}
+        style={{ outline: 'none' }}
+        onClick={async (e) => {
+          // Intercept annotation layer link clicks for internal PDF navigation
+          const target = e.target as HTMLElement
+          const anchor = target.closest('a')
+          if (!anchor) return
+
+          const href = anchor.getAttribute('href') || ''
+          const dest = anchor.getAttribute('data-dest') || (anchor as any).dataset?.dest
+
+          // Internal page link: #page=N or #nameddest=X
+          if (href.startsWith('#')) {
+            e.preventDefault()
+            e.stopPropagation()
+            const pageMatch = href.match(/#page=(\d+)/)
+            if (pageMatch) {
+              goToPage(parseInt(pageMatch[1], 10))
+              return
+            }
+            // Named destination — resolve via pdfjs
+            const destName = href.slice(1)
+            if (pdfDocRef.current && destName) {
+              try {
+                const dest = await pdfDocRef.current.getDestination(destName)
+                if (dest) {
+                  const pageIndex = await pdfDocRef.current.getPageIndex(dest[0])
+                  goToPage(pageIndex + 1)
+                  return
+                }
+              } catch {}
+            }
+          }
+
+          // Named destination via data attribute
+          if (dest) {
+            e.preventDefault()
+            e.stopPropagation()
+            if (pdfDocRef.current) {
+              try {
+                const resolved = typeof dest === 'string' ? await pdfDocRef.current.getDestination(dest) : dest
+                if (resolved) {
+                  const pageIndex = await pdfDocRef.current.getPageIndex(resolved[0])
+                  goToPage(pageIndex + 1)
+                  return
+                }
+              } catch {}
+            }
+          }
+
+          // External links — open in browser
+          if (href.startsWith('http://') || href.startsWith('https://')) {
+            e.preventDefault()
+            e.stopPropagation()
+            window.open(href)
+          }
+        }}
+      >
+        <Document
+          file={fileUrl}
+          onLoadSuccess={onDocumentLoadSuccess}
+          onLoadError={(err) => setError(err.message)}
+          loading={
+            <div className="flex items-center justify-center py-8">
+              <p className="text-muted-foreground text-sm">Loading PDF...</p>
+            </div>
+          }
+        >
+          {Array.from({ length: numPages }, (_, i) => i + 1).map((pageNum) => {
+            const isVisible = pageNum >= visibleRange.start && pageNum <= visibleRange.end
+            const isHighlightPage = pageNum === highlightPageNumber && highlightBboxes && highlightBboxes.length > 0
+
+            return (
+              <div
+                key={pageNum}
+                ref={(el) => setPageRef(pageNum, el)}
+                data-testid="pdf-page"
+                data-page={pageNum}
+                className="flex justify-center py-2 relative"
+                style={!isVisible ? { height: estimatedPageHeight } : undefined}
+              >
+                {isVisible && (
+                  <div
+                    ref={(el) => setPageContentRef(pageNum, el)}
+                    className="relative"
+                    onMouseDown={(e) => {
+                      if (!regionMode || !onRegionSelected) return
+                      e.preventDefault()
+                      const rect = e.currentTarget.getBoundingClientRect()
+                      const x = (e.clientX - rect.left) / rect.width
+                      const y = (e.clientY - rect.top) / rect.height
+                      setDrag({ page: pageNum, x0: x, y0: y, x1: x, y1: y })
+                    }}
+                    onMouseMove={(e) => {
+                      if (!drag || drag.page !== pageNum) return
+                      const rect = e.currentTarget.getBoundingClientRect()
+                      setDrag({
+                        ...drag,
+                        x1: (e.clientX - rect.left) / rect.width,
+                        y1: (e.clientY - rect.top) / rect.height,
+                      })
+                    }}
+                    onMouseUp={() => {
+                      if (!drag || drag.page !== pageNum || !onRegionSelected) return
+                      const bbox = {
+                        x: Math.min(drag.x0, drag.x1),
+                        y: Math.min(drag.y0, drag.y1),
+                        width: Math.abs(drag.x1 - drag.x0),
+                        height: Math.abs(drag.y1 - drag.y0),
+                      }
+                      setDrag(null)
+                      setRegionMode(false)
+                      // Ignore stray clicks that weren't really a drag
+                      if (bbox.width > 0.01 && bbox.height > 0.01) onRegionSelected(pageNum, bbox)
+                    }}
+                    style={regionMode ? { cursor: 'crosshair' } : undefined}
+                    onClick={(e) => {
+                      if (!onAnnotationClick || !annotationHighlights?.length) return
+                      // Ignore clicks that were really a text selection drag
+                      if ((window.getSelection()?.toString() || '').length > 0) return
+                      const rect = e.currentTarget.getBoundingClientRect()
+                      const x = (e.clientX - rect.left) / rect.width
+                      const y = (e.clientY - rect.top) / rect.height
+                      const hit = annotationHighlights.find(
+                        (h) =>
+                          h.page === pageNum &&
+                          x >= h.bbox.x && x <= h.bbox.x + h.bbox.width &&
+                          y >= h.bbox.y && y <= h.bbox.y + h.bbox.height
+                      )
+                      if (hit) onAnnotationClick(hit.id.split('-')[0], e.clientX, e.clientY)
+                    }}
+                  >
+                    <Page
+                      pageNumber={pageNum}
+                      width={pageWidth}
+                      devicePixelRatio={renderDpr}
+                      renderTextLayer={true}
+                      renderAnnotationLayer={true}
+                      onLoadSuccess={pageNum === 1 ? onFirstPageLoad : undefined}
+                    />
+                    {drag && drag.page === pageNum && (
+                      <div
+                        data-testid="region-marquee"
+                        className="absolute border-2 border-dashed pointer-events-none"
+                        style={{
+                          left: `${Math.min(drag.x0, drag.x1) * 100}%`,
+                          top: `${Math.min(drag.y0, drag.y1) * 100}%`,
+                          width: `${Math.abs(drag.x1 - drag.x0) * 100}%`,
+                          height: `${Math.abs(drag.y1 - drag.y0) * 100}%`,
+                          borderColor: 'var(--primary)',
+                          background: 'rgba(0,0,0,0.06)',
+                        }}
+                      />
+                    )}
+                    {/* Persistent annotation highlights (sidecar) */}
+                    {annotationHighlights
+                      ?.filter((h) => h.page === pageNum)
+                      .map((h) => (
+                        <div
+                          key={h.id}
+                          data-testid="pdf-annotation-highlight"
+                          data-annotation-id={h.id}
+                          data-annotation-color={h.color}
+                          className="absolute rounded-sm pointer-events-none"
+                          style={{ ...highlightBand(h.bbox), background: h.color }}
+                        />
+                      ))}
+                    {/* Transient citation-jump highlight */}
+                    {isHighlightPage && highlightBboxes!.map((bbox, i) => (
+                      // A wash over the passage rather than a box around it: an
+                      // outline advertises its own edges, which is exactly where
+                      // the metric-derived box is least accurate.
+                      <div
+                        key={i}
+                        data-testid="pdf-highlight"
+                        data-highlight-page={pageNum}
+                        className="absolute bg-blue-500/20 rounded-sm animate-pulse pointer-events-none"
+                        style={highlightBand(bbox)}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+            )
+          })}
+        </Document>
+      </div>
+    </div>
+  )
+}

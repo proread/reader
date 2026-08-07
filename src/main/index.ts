@@ -1,0 +1,1041 @@
+import { app, BrowserWindow, ipcMain, dialog, globalShortcut, shell, clipboard, crashReporter, protocol } from 'electron'
+import { join, relative } from 'path'
+import * as fs from 'fs'
+import { spawn } from 'child_process'
+import { Writable, Readable } from 'stream'
+import { synthesize, hasUnrealKey, cachedBytes, type SynthesisRequest } from './tts-unreal'
+import { indexFile, getIndexStatusBatch, generateAgentInstructions, getFileHashPublic, backgroundIndexAll, listFilesRecursive, findKmapCli, findNotesCli } from './indexer'
+import { indexUrl } from './url-indexer'
+import { readSummary, getSummaryPath, deleteSummary, buildSummarizePrompt } from './summarizer'
+import { execSync } from 'child_process'
+import * as db from './db'
+import { installFileLogger, getLogFilePath } from './file_logger'
+import { registerBrowserHandlers } from './browser'
+import { addAnnotation, updateAnnotation, deleteAnnotation, type AnnotationInput } from './annotations'
+
+// Bump V8 main-process heap from default ~1.4GB → 4GB. Buys time while we
+// hunt the leak that causes OOM ~5min after launch on big libraries.
+app.commandLine.appendSwitch('js-flags', '--max-old-space-size=4096')
+
+// Local-only crash dumps (no upload). Saves to ~/Library/Application Support/
+// Proread/Crashpad/ — gives us a symbolicated minidump for the next SIGTRAP
+// instead of the nearest-symbol guesswork we get from macOS's bundled report.
+crashReporter.start({
+  productName: 'Proread',
+  companyName: 'Proread',
+  uploadToServer: false,
+  ignoreSystemCrashHandler: false,
+})
+
+// Install persistent file logging FIRST so crash/error output is captured
+// even when running the packaged .app from /Applications (no terminal).
+installFileLogger()
+
+// Periodic memory telemetry — every 30s, log RSS/heap/external so we can see
+// growth patterns in main.log when the next OOM happens.
+setInterval(() => {
+  try {
+    const m = process.memoryUsage()
+    const fmt = (n: number) => `${(n / 1e6).toFixed(0)}MB`
+    console.log(`[mem] rss=${fmt(m.rss)} heapUsed=${fmt(m.heapUsed)} heapTotal=${fmt(m.heapTotal)} external=${fmt(m.external)} arrayBuffers=${fmt(m.arrayBuffers)}`)
+  } catch {}
+}, 30_000).unref()
+
+// Catch-all so a stray rejection or thrown error in main doesn't take the
+// whole app down silently. We log everything; we don't re-throw.
+process.on('uncaughtException', (err) => {
+  console.error('[main] uncaughtException:', err && (err.stack || err.message || err))
+})
+process.on('unhandledRejection', (reason) => {
+  console.error('[main] unhandledRejection:', reason)
+})
+
+// When launched from Finder, Electron gets a minimal PATH.
+// Resolve the user's real PATH from a login shell once at startup.
+function resolveUserPath(): string {
+  const fallbackPaths = '/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin'
+  try {
+    const shell = process.env.SHELL || '/bin/zsh'
+    const result = execSync(`${shell} -ilc 'echo $PATH'`, { timeout: 5000, encoding: 'utf-8' }).trim()
+    return result || fallbackPaths
+  } catch {
+    return fallbackPaths
+  }
+}
+
+// Dev convenience: open a folder on launch without picking it every time.
+// PROREAD_DEV_FOLDER wins; otherwise local-reader/.dev-folder (gitignored) is
+// read, so a personal path never ends up in the repo. Ignored in packaged apps.
+function loadDevStartupFolder(): void {
+  if (app.isPackaged || process.env.PROREAD_DEV_FOLDER) return
+  const candidates = [
+    join(process.cwd(), '.dev-folder'),
+    join(process.cwd(), 'local-reader/.dev-folder'),
+    join(__dirname, '../../.dev-folder'),
+  ]
+  for (const p of candidates) {
+    try {
+      if (!fs.existsSync(p)) continue
+      const dir = fs.readFileSync(p, 'utf-8').trim()
+      if (dir && fs.existsSync(dir)) {
+        process.env.PROREAD_DEV_FOLDER = dir
+        console.log('[main] Dev startup folder:', dir)
+      }
+      return
+    } catch {}
+  }
+}
+loadDevStartupFolder()
+
+// Generated speech is cached on disk, but the renderer is served over http in
+// dev, which blocks file:// media. A dedicated scheme serves the cache and
+// supports range requests so audio can seek.
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'proread-tts', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
+])
+
+const userPath = resolveUserPath()
+process.env.PATH = userPath
+
+// Resolve API keys from login shell if not already set
+for (const envVar of ['DEEPSEEK_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY']) {
+  if (!process.env[envVar]) {
+    try {
+      const sh = process.env.SHELL || '/bin/zsh'
+      const key = execSync(`${sh} -ilc 'echo $${envVar}'`, { timeout: 5000, encoding: 'utf-8' }).trim()
+      if (key) process.env[envVar] = key
+    } catch {}
+  }
+}
+
+// Load API keys from settings DB (overrides shell env if set)
+const envMap: Record<string, string> = {
+  deepseek: 'DEEPSEEK_API_KEY',
+  openai: 'OPENAI_API_KEY',
+  gemini: 'GEMINI_API_KEY',
+  google: 'GOOGLE_API_KEY',
+  anthropic: 'ANTHROPIC_API_KEY',
+}
+try {
+  const savedKeys = db.getAllApiKeys()
+  for (const [provider, key] of Object.entries(savedKeys)) {
+    if (key && envMap[provider]) process.env[envMap[provider]] = key
+  }
+} catch {}
+
+
+// Legacy sentinel — files written before markers existed start with this and
+// are entirely ours, so they get replaced wholesale on the next write.
+const AUTOGEN_HEADER = '<!-- Auto-generated by ProRead -->'
+
+// Everything between these markers is ours to rewrite; everything outside is
+// the user's and is preserved verbatim (conda-installer pattern).
+const BLOCK_BEGIN = '<!-- proread:begin -->'
+const BLOCK_END = '<!-- proread:end -->'
+
+// Files written for each major CLI agent. All three get identical content.
+// (Claude Code → CLAUDE.md, Codex → AGENTS.md, gemini-cli → GEMINI.md)
+const AGENT_INSTRUCTION_FILES = ['CLAUDE.md', 'AGENTS.md', 'GEMINI.md']
+
+// Debounce per-folder so a fast burst of completions during initial indexing
+// doesn't trigger thousands of file writes (and thousands of brief V8 strings
+// from the JSON.stringify in generateAgentInstructions). Trailing-edge fire
+// captures the latest state.
+const agentWriteTimers = new Map<string, NodeJS.Timeout>()
+const AGENT_WRITE_DEBOUNCE_MS = 30_000
+
+function scheduleAgentInstructionWrite(rootDir: string): void {
+  const existing = agentWriteTimers.get(rootDir)
+  if (existing) clearTimeout(existing)
+  const t = setTimeout(() => {
+    agentWriteTimers.delete(rootDir)
+    writeAgentInstructionFiles(rootDir)
+  }, AGENT_WRITE_DEBOUNCE_MS)
+  // unref so a pending write doesn't block app quit
+  ;(t as any).unref?.()
+  agentWriteTimers.set(rootDir, t)
+}
+
+/**
+ * Splice our block into an existing file without touching anything outside it.
+ * Returns the full new file contents.
+ */
+export function mergeInstructionBlock(existing: string | null, block: string): string {
+  if (existing === null) return `${block}\n`
+
+  const begin = existing.indexOf(BLOCK_BEGIN)
+  const end = existing.indexOf(BLOCK_END, begin === -1 ? 0 : begin)
+  if (begin !== -1 && end !== -1) {
+    // Replace only the block; preserve the user's content above and below.
+    return existing.slice(0, begin) + block + existing.slice(end + BLOCK_END.length)
+  }
+
+  // Legacy file we generated before markers existed — the whole thing is ours.
+  if (existing.startsWith(AUTOGEN_HEADER)) return `${block}\n`
+
+  // User-authored file with no block yet: append, never clobber.
+  const sep = existing.endsWith('\n') ? '\n' : '\n\n'
+  return `${existing}${sep}${block}\n`
+}
+
+function exampleSkillsDir(): string | null {
+  const candidates = [
+    join(process.resourcesPath || '', 'resources', 'example-skills'),
+    join(__dirname, '../../resources/example-skills'),
+    join(process.cwd(), 'resources/example-skills'),
+    join(process.cwd(), 'local-reader/resources/example-skills'),
+  ]
+  for (const p of candidates) {
+    try { if (fs.existsSync(p)) return p } catch {}
+  }
+  return null
+}
+
+/**
+ * Install example skills into <folder>/.claude/skills/ once. Never overwrites —
+ * skills are the user's space, which is the whole point of pointing them there.
+ */
+function installExampleSkills(rootDir: string): void {
+  const src = exampleSkillsDir()
+  if (!src) return
+  try {
+    for (const name of fs.readdirSync(src)) {
+      const from = join(src, name, 'SKILL.md')
+      if (!fs.existsSync(from)) continue
+      const destDir = join(rootDir, '.claude', 'skills', name)
+      const dest = join(destDir, 'SKILL.md')
+      if (fs.existsSync(dest)) continue
+      fs.mkdirSync(destDir, { recursive: true })
+      fs.copyFileSync(from, dest)
+      console.log('[main] Installed example skill:', name)
+    }
+  } catch (err: any) {
+    console.error('[main] Failed to install example skills:', err.message)
+  }
+}
+
+function writeAgentInstructionFiles(rootDir: string): void {
+  let instructions: string
+  try {
+    instructions = generateAgentInstructions(rootDir)
+  } catch (err: any) {
+    console.error('[main] Failed to generate agent instructions:', err.message)
+    return
+  }
+  if (!instructions) return
+  // Generated content must never contain the markers themselves — otherwise
+  // the splice below would cut at the wrong place and corrupt the file.
+  if (instructions.includes(BLOCK_BEGIN) || instructions.includes(BLOCK_END)) {
+    console.error('[main] Refusing to write: generated instructions contain a block marker')
+    return
+  }
+  installExampleSkills(rootDir)
+  const block = `${BLOCK_BEGIN}\n${AUTOGEN_HEADER}\n${instructions}\n${BLOCK_END}`
+
+  let wroteAny = false
+  for (const filename of AGENT_INSTRUCTION_FILES) {
+    const filePath = join(rootDir, filename)
+    try {
+      const existing = fs.existsSync(filePath) ? fs.readFileSync(filePath, 'utf-8') : null
+      const next = mergeInstructionBlock(existing, block)
+      if (existing === next) continue
+      fs.writeFileSync(filePath, next, 'utf-8')
+      wroteAny = true
+      console.log('[main] Wrote', filename, 'to', filePath)
+    } catch (err: any) {
+      console.error(`[main] Failed to write ${filename}:`, err.message)
+    }
+  }
+
+  // One-time, per-folder notice so the user knows we put files in their
+  // directory and that their own edits outside the block are safe.
+  if (!wroteAny) return
+  try {
+    const noticeKey = `agent-files-notice:${rootDir}`
+    if (!db.getSetting(noticeKey)) {
+      db.setSetting(noticeKey, '1')
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('agents:first-write', {
+          files: AGENT_INSTRUCTION_FILES.join(', '),
+        })
+      }
+    }
+  } catch {}
+}
+
+let mainWindow: BrowserWindow | null = null
+let ptyProcess: any = null
+let ptyModule: any = null
+
+// Load node-pty dynamically since it's a native module
+try {
+  ptyModule = require('node-pty')
+  console.log('[main] node-pty loaded successfully')
+} catch (err) {
+  console.error('[main] Failed to load node-pty:', err)
+}
+
+function createWindow(): void {
+  // Test runs open a real window, which would otherwise jump in front of
+  // whatever the user is doing — several times per suite. Shown without
+  // focus instead, so it still lays out and renders normally.
+  const testRun = process.env.LOCAL_READER_E2E === '1'
+  if (testRun) app.dock?.hide()
+
+  mainWindow = new BrowserWindow({
+    width: 1400,
+    height: 900,
+    minWidth: 800,
+    minHeight: 600,
+    titleBarStyle: 'hiddenInset',
+    // Test runs never show the window at all. showInactive() still put it on
+    // screen, just behind — which is its own kind of distracting. A hidden
+    // window still lays out, paints and screenshots through the debugger.
+    show: false,
+    focusable: !testRun,
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js'),
+      // env mutations in main don't reliably reach the renderer, so pass the
+      // dev startup folder as an argument the preload can read.
+      additionalArguments: process.env.PROREAD_DEV_FOLDER
+        ? [`--proread-dev-folder=${process.env.PROREAD_DEV_FOLDER}`]
+        : [],
+      sandbox: false,
+      // A window that is never shown would otherwise have its timers and
+      // rendering throttled, which changes how the tests behave.
+      backgroundThrottling: false,
+      contextIsolation: true,
+      nodeIntegration: false,
+      webSecurity: false
+    }
+  })
+
+  // Open external links in system browser instead of navigating the app
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith('http://') || url.startsWith('https://')) {
+      shell.openExternal(url)
+    }
+    return { action: 'deny' }
+  })
+  if (!testRun) {
+    mainWindow.once('ready-to-show', () => mainWindow?.show())
+  }
+
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    // Allow dev server hot reload URLs
+    if (url.startsWith('http://localhost')) return
+    if (url.startsWith('http://') || url.startsWith('https://')) {
+      event.preventDefault()
+      shell.openExternal(url)
+      return
+    }
+    // Anything else would replace the app with a page of its own. A book's
+    // contents page or an endnote link resolves to file:///…/app.asar/out/
+    // renderer/part001.xhtml, which does not exist, and the window dies with
+    // ERR_FILE_NOT_FOUND. Chapters are navigated in-app, never by the browser.
+    const current = mainWindow.webContents.getURL()
+    if (url !== current) {
+      console.warn('[main] blocked navigation away from the app:', url)
+      event.preventDefault()
+    }
+  })
+
+  // Intercept Cmd+F to prevent Electron's native find bar (we use our own)
+  mainWindow.webContents.on('before-input-event', (_event, input) => {
+    if ((input.meta || input.control) && !input.shift && !(input.meta && input.control) && input.key === 'f' && input.type === 'keyDown') {
+      _event.preventDefault()
+      mainWindow?.webContents.send('shortcut:find')
+    }
+  })
+
+  // Register global shortcuts
+  app.on('browser-window-focus', () => {
+    globalShortcut.register('CommandOrControl+Shift+1', () => {
+      console.log('[main] Ask shortcut triggered')
+      mainWindow?.webContents.copy()
+      setTimeout(() => {
+        mainWindow?.webContents.send('shortcut:ask')
+      }, 150)
+    })
+    globalShortcut.register('CommandOrControl+Shift+2', () => {
+      console.log('[main] Summarize shortcut triggered')
+      mainWindow?.webContents.copy()
+      setTimeout(() => {
+        mainWindow?.webContents.send('shortcut:summarize')
+      }, 150)
+    })
+  })
+
+  app.on('browser-window-blur', () => {
+    globalShortcut.unregisterAll()
+  })
+
+  // PDF page (no longer needed with react-pdf but keep for compat)
+  ipcMain.handle('pdf:getCurrentPage', async () => 0)
+
+  registerBrowserHandlers(() => mainWindow)
+
+  if (process.env.ELECTRON_RENDERER_URL) {
+    mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL)
+  } else {
+    mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
+  }
+}
+
+// --- File System IPC ---
+
+ipcMain.handle('fs:openFolder', async () => {
+  const result = await dialog.showOpenDialog({
+    properties: ['openDirectory']
+  })
+  if (result.canceled) return null
+  return result.filePaths[0]
+})
+
+ipcMain.handle('fs:readDir', async (_event, dirPath: string) => {
+  try {
+    const entries = fs.readdirSync(dirPath, { withFileTypes: true })
+    return entries
+      .filter(e => !e.name.startsWith('.') || e.name === '.proread')
+      .map(e => ({
+        name: e.name,
+        path: join(dirPath, e.name),
+        isDirectory: e.isDirectory()
+      }))
+      .sort((a, b) => {
+        if (a.isDirectory && !b.isDirectory) return -1
+        if (!a.isDirectory && b.isDirectory) return 1
+        return a.name.localeCompare(b.name)
+      })
+  } catch {
+    return []
+  }
+})
+
+ipcMain.handle('fs:readFile', async (_event, filePath: string) => {
+  return fs.readFileSync(filePath)
+})
+
+ipcMain.handle('fs:readTextFile', async (_event, filePath: string) => {
+  return fs.readFileSync(filePath, 'utf-8')
+})
+
+ipcMain.handle('fs:writeTextFile', async (_event, filePath: string, content: string) => {
+  fs.writeFileSync(filePath, content, 'utf-8')
+  return { ok: true }
+})
+
+// --- File System Operations ---
+
+ipcMain.handle('fs:mkdir', async (_event, dirPath: string) => {
+  try {
+    fs.mkdirSync(dirPath, { recursive: true })
+    return { ok: true }
+  } catch (err: any) {
+    return { ok: false, error: err.message }
+  }
+})
+
+// If an indexed file's location changes, point its index metadata at the new
+// path (content hash is unchanged by a move, so the index itself stays valid).
+function updateIndexFilePath(rootDir: string, filePath: string): void {
+  try {
+    const ext = filePath.split('.').pop()?.toLowerCase()
+    if (ext !== 'pdf' && ext !== 'epub') return
+    const hash = getFileHashPublic(filePath)
+    const metaPath = join(rootDir, '.proread', 'indexes', hash, 'metadata.json')
+    if (!fs.existsSync(metaPath)) return
+    const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8'))
+    if (meta.filePath === filePath) return
+    meta.filePath = filePath
+    fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2))
+    console.log('[main] Updated index filePath for moved file:', filePath)
+  } catch {}
+}
+
+// Locate a workspace file whose content hash matches (self-healing for moves
+// done outside the app, e.g. in Finder). Only runs on resolve misses.
+async function findFileByHash(rootDir: string, hash: string, documentType: string): Promise<string | undefined> {
+  try {
+    const exts = documentType === 'epub' ? new Set(['epub']) : new Set(['pdf'])
+    const all = await listFilesRecursive(rootDir)
+    for (const f of all) {
+      const ext = f.split('.').pop()?.toLowerCase()
+      if (!ext || !exts.has(ext)) continue
+      try {
+        if (getFileHashPublic(f) === hash) return f
+      } catch {}
+    }
+  } catch {}
+  return undefined
+}
+
+ipcMain.handle('fs:rename', async (_event, oldPath: string, newPath: string) => {
+  try {
+    fs.renameSync(oldPath, newPath)
+    if (watchedRootDir) {
+      const stat = fs.statSync(newPath)
+      if (stat.isDirectory()) {
+        // Moving a folder moves everything in it — repoint all indexed files inside
+        for (const f of await listFilesRecursive(newPath)) updateIndexFilePath(watchedRootDir, f)
+      } else {
+        updateIndexFilePath(watchedRootDir, newPath)
+      }
+    }
+    return { ok: true }
+  } catch (err: any) {
+    return { ok: false, error: err.message }
+  }
+})
+
+ipcMain.handle('fs:delete', async (_event, filePath: string) => {
+  try {
+    await shell.trashItem(filePath)
+    return { ok: true }
+  } catch (err: any) {
+    return { ok: false, error: err.message }
+  }
+})
+
+ipcMain.handle('fs:revealInFinder', async (_event, filePath: string) => {
+  shell.showItemInFolder(filePath)
+  return { ok: true }
+})
+
+ipcMain.handle('fs:copyToClipboard', async (_event, text: string) => {
+  clipboard.writeText(text)
+  return { ok: true }
+})
+
+// --- File Watching ---
+let fsWatcher: fs.FSWatcher | null = null
+let watchDebounceTimer: ReturnType<typeof setTimeout> | null = null
+let watchedRootDir: string | null = null
+const weblinkIndexingSet = new Set<string>()
+
+async function autoIndexWeblink(rootDir: string, filename: string): Promise<void> {
+  const fullPath = join(rootDir, filename)
+  if (weblinkIndexingSet.has(fullPath)) return
+  try {
+    if (!fs.existsSync(fullPath)) return
+    const content = JSON.parse(fs.readFileSync(fullPath, 'utf-8'))
+    if (content.indexHash) return // already indexed
+    if (!content.url) return
+    weblinkIndexingSet.add(fullPath)
+    console.log('[weblink-auto] Indexing:', content.url)
+    const result = await indexUrl(rootDir, content.url)
+    if (result.ok && result.hash) {
+      // Update the weblink file with the index hash
+      content.indexHash = result.hash
+      if (result.title) content.title = result.title
+      if (result.type) content.type = result.type
+      fs.writeFileSync(fullPath, JSON.stringify(content, null, 2), 'utf-8')
+      console.log('[weblink-auto] Indexed successfully:', fullPath)
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('fs:changed', { filename })
+      }
+    } else {
+      console.error('[weblink-auto] Failed:', result.error)
+    }
+  } catch (err: any) {
+    console.error('[weblink-auto] Error:', err.message)
+  } finally {
+    weblinkIndexingSet.delete(fullPath)
+  }
+}
+
+// --- Kmap CLI for terminal agents ---
+// Terminal agents get structured kmap operations via the proread-kmap CLI
+// (resources/proread-kmap.cjs), documented in the generated instruction files.
+// (An MCP server existed briefly on 2026-07-27; CLI replaced it — one channel,
+// works for every shell-capable agent, permissions inherit the agent sandbox.)
+
+ipcMain.handle('kmap:cli-path', () => findKmapCli())
+ipcMain.handle('notes:cli-path', () => findNotesCli())
+
+// --- Annotations (sidecar writes from the UI) ---
+// Read-aloud through Unreal Speech. Synthesis stays in the main process so the
+// API key never reaches the renderer; the renderer gets a file path to play.
+ipcMain.handle('tts:synthesize', async (_e, req: SynthesisRequest) => {
+  try {
+    return { ok: true, ...(await synthesize(req)) }
+  } catch (err: any) {
+    return { ok: false, error: err?.message || String(err) }
+  }
+})
+ipcMain.handle('tts:status', (_e, rootDir: string, docHash: string) => ({
+  hasKey: hasUnrealKey(rootDir),
+  cachedBytes: rootDir && docHash ? cachedBytes(rootDir, docHash) : 0,
+}))
+
+ipcMain.handle('annotations:add', (_e, input: AnnotationInput) => {
+  try {
+    return { ok: true, ...addAnnotation(input) }
+  } catch (err: any) {
+    return { ok: false, error: err.message }
+  }
+})
+ipcMain.handle('annotations:update', (_e, docPath: string, id: string, patch: any) => {
+  try {
+    updateAnnotation(docPath, id, patch)
+    return { ok: true }
+  } catch (err: any) {
+    return { ok: false, error: err.message }
+  }
+})
+ipcMain.handle('annotations:delete', (_e, docPath: string, id: string) => {
+  try {
+    deleteAnnotation(docPath, id)
+    return { ok: true }
+  } catch (err: any) {
+    return { ok: false, error: err.message }
+  }
+})
+
+// Remove the MCP server entries the short-lived MCP approach wrote, so stale
+// configs don't try to spawn a server file that no longer exists.
+function cleanupLegacyKmapMcp(rootDir?: string): void {
+  try {
+    if (rootDir) {
+      const cfgPath = join(rootDir, '.mcp.json')
+      if (fs.existsSync(cfgPath)) {
+        const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'))
+        if (cfg?.mcpServers?.['proread-kmap']) {
+          delete cfg.mcpServers['proread-kmap']
+          if (Object.keys(cfg.mcpServers).length === 0 && Object.keys(cfg).length === 1) {
+            fs.unlinkSync(cfgPath)
+          } else {
+            fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2))
+          }
+          console.log('[main] Removed legacy proread-kmap MCP entry from', cfgPath)
+        }
+      }
+    }
+  } catch {}
+  try {
+    const { exec } = require('child_process')
+    exec('codex mcp get proread-kmap', { timeout: 10000 }, (err: any) => {
+      if (err) return
+      exec('codex mcp remove proread-kmap', { timeout: 10000 }, () => {
+        console.log('[main] Removed legacy proread-kmap MCP server from codex')
+      })
+    })
+  } catch {}
+}
+
+ipcMain.handle('fs:watch', async (_event, dirPath: string) => {
+  cleanupLegacyKmapMcp(dirPath)
+  // Clean up existing watcher
+  if (fsWatcher) {
+    fsWatcher.close()
+    fsWatcher = null
+  }
+  watchedRootDir = dirPath
+  try {
+    fsWatcher = fs.watch(dirPath, { recursive: true }, (_eventType, filename) => {
+      // Skip hidden files and .proread internals
+      if (filename && (filename.startsWith('.') && !filename.startsWith('.proread'))) return
+      // Auto-index new .weblink files
+      if (filename && filename.endsWith('.weblink') && watchedRootDir) {
+        autoIndexWeblink(watchedRootDir, filename)
+      }
+      // Debounce: coalesce rapid changes into one notification
+      if (watchDebounceTimer) clearTimeout(watchDebounceTimer)
+      watchDebounceTimer = setTimeout(() => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('fs:changed', { filename })
+        }
+      }, 300)
+    })
+    return { ok: true }
+  } catch (err: any) {
+    return { ok: false, error: err.message }
+  }
+})
+
+ipcMain.handle('fs:unwatch', async () => {
+  if (fsWatcher) {
+    fsWatcher.close()
+    fsWatcher = null
+  }
+  return { ok: true }
+})
+
+// --- Indexing IPC ---
+
+ipcMain.handle('index:status', async (_event, rootDir: string, filePaths: string[]) => {
+  return await getIndexStatusBatch(rootDir, filePaths)
+})
+
+ipcMain.handle('index:file-hash', async (_event, filePath: string) => {
+  try {
+    return getFileHashPublic(filePath)
+  } catch {
+    return null
+  }
+})
+
+ipcMain.handle('index:resolve-cite', async (_event, rootDir: string, hash: string, blockId: string) => {
+  try {
+    const indexDir = join(rootDir, '.proread', 'indexes', hash)
+    const blocksPath = join(indexDir, 'blocks.json')
+    if (!fs.existsSync(blocksPath)) return null
+    const blocks = JSON.parse(fs.readFileSync(blocksPath, 'utf-8'))
+    const block = blocks.find((b: any) => b.blockId === blockId)
+    if (!block) return null
+    // Get the source file path and document type from metadata
+    let filePath: string | undefined
+    let documentType: string = 'pdf'
+    const metaPath = join(indexDir, 'metadata.json')
+    if (fs.existsSync(metaPath)) {
+      const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8'))
+      filePath = meta.filePath || meta.file_path
+      documentType = meta.documentType || 'pdf'
+      if (!filePath && meta.title) {
+        const exts = documentType === 'epub' ? ['.epub', '.EPUB'] : ['.pdf', '.PDF']
+        const candidates = exts.map(ext => join(rootDir, meta.title + ext))
+        filePath = candidates.find(c => fs.existsSync(c))
+      }
+    }
+    // Self-heal: if the recorded path is gone OR the file there is no longer
+    // the cited document (moved away, then a same-named file created in the
+    // old spot), find the real document by content hash and repair metadata.
+    const pathIsWrong = (() => {
+      if (!filePath || !fs.existsSync(filePath)) return true
+      try { return getFileHashPublic(filePath) !== hash } catch { return true }
+    })()
+    if (pathIsWrong && fs.existsSync(metaPath)) {
+      const healed = await findFileByHash(rootDir, hash, documentType)
+      if (healed) {
+        filePath = healed
+        try {
+          const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8'))
+          meta.filePath = healed
+          fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2))
+          console.log('[main] Healed index filePath by hash:', healed)
+        } catch {}
+      }
+    }
+    // For EPUB/HTML/YouTube blocks, include chapter/div info
+    if (documentType === 'epub' || documentType === 'html' || documentType === 'youtube') {
+      return {
+        documentType,
+        chapter: block.chapter,
+        chunkFile: block.chunkFile,
+        divId: block.divId,
+        text: block.text,
+        filePath,
+      }
+    }
+    return { documentType: 'pdf', page: block.page, bbox: block.bbox, text: block.text, filePath }
+  } catch {
+    return null
+  }
+})
+
+// Read EPUB index metadata (chunks list, title, etc.)
+ipcMain.handle('index:epub-metadata', async (_event, rootDir: string, fileHash: string) => {
+  try {
+    const indexDir = join(rootDir, '.proread', 'indexes', fileHash)
+    const metaPath = join(indexDir, 'metadata.json')
+    if (!fs.existsSync(metaPath)) return null
+    return JSON.parse(fs.readFileSync(metaPath, 'utf-8'))
+  } catch {
+    return null
+  }
+})
+
+// Read EPUB chunk HTML from index
+ipcMain.handle('index:epub-chunk', async (_event, rootDir: string, fileHash: string, chunkFilename: string) => {
+  try {
+    // Sanitize filename to prevent path traversal
+    const safe = chunkFilename.replace(/[^a-zA-Z0-9_.-]/g, '')
+    const chunkPath = join(rootDir, '.proread', 'indexes', fileHash, 'chunks', safe)
+    if (!fs.existsSync(chunkPath)) return null
+    return fs.readFileSync(chunkPath, 'utf-8')
+  } catch {
+    return null
+  }
+})
+
+// Read EPUB image from index
+ipcMain.handle('index:epub-image', async (_event, rootDir: string, fileHash: string, imagePath: string) => {
+  try {
+    const safe = imagePath.replace(/\.\./g, '').replace(/[^a-zA-Z0-9_./\\-]/g, '')
+    const fullPath = join(rootDir, '.proread', 'indexes', fileHash, 'chunks', safe)
+    if (!fs.existsSync(fullPath)) return null
+    const data = fs.readFileSync(fullPath)
+    const ext = fullPath.split('.').pop()?.toLowerCase() || 'png'
+    const mimeMap: Record<string, string> = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', svg: 'image/svg+xml', webp: 'image/webp' }
+    const mime = mimeMap[ext] || 'image/png'
+    return `data:${mime};base64,${data.toString('base64')}`
+  } catch {
+    return null
+  }
+})
+
+// Read an existing summary (returns null if not yet generated; post-processes on read)
+ipcMain.handle('epub:summary-read', async (_event, rootDir: string, fileHash: string, summaryType: string, chunkFilename: string) => {
+  return readSummary(rootDir, fileHash, summaryType, chunkFilename)
+})
+
+// Get the prompt and paths for agent-based summarization
+ipcMain.handle('epub:summary-prompt', async (_event, rootDir: string, fileHash: string, chunkFilename: string) => {
+  try {
+    const safe = chunkFilename.replace(/[^a-zA-Z0-9_.-]/g, '')
+    const chunkPath = join(rootDir, '.proread', 'indexes', fileHash, 'chunks', safe)
+    const outputPath = getSummaryPath(rootDir, fileHash, 'brief', chunkFilename)
+    const prompt = buildSummarizePrompt(chunkPath, outputPath)
+    return { ok: true, prompt, outputPath }
+  } catch (err: any) {
+    return { ok: false, error: err.message }
+  }
+})
+
+// Delete cached summary (for regeneration)
+ipcMain.handle('epub:summary-delete', async (_event, rootDir: string, fileHash: string, summaryType: string, chunkFilename: string) => {
+  try {
+    deleteSummary(rootDir, fileHash, summaryType, chunkFilename)
+    return { ok: true }
+  } catch (err: any) {
+    return { ok: false, error: err.message }
+  }
+})
+
+// --- URL Indexing (HTML articles + YouTube) ---
+
+ipcMain.handle('url:index', async (_event, rootDir: string, url: string) => {
+  try {
+    const result = await indexUrl(rootDir, url)
+    scheduleAgentInstructionWrite(rootDir)
+    return result
+  } catch (err: any) {
+    return { ok: false, error: err.message }
+  }
+})
+
+ipcMain.handle('index:pdf', async (_event, rootDir: string, filePath: string) => {
+  console.log('[index] Starting worker for:', filePath)
+  indexFile(
+    rootDir,
+    filePath,
+    (status) => {
+      console.log('[index] Progress:', filePath, status)
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('index:progress', { filePath, status })
+      }
+    },
+    () => {
+      console.log('[index] Complete:', filePath)
+      scheduleAgentInstructionWrite(rootDir)
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('index:complete', { filePath })
+      }
+    },
+    (error) => {
+      console.error('[index] Failed:', filePath, error)
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('index:error', { filePath, error })
+      }
+    }
+  )
+  return { ok: true }
+})
+
+// Background index all PDFs in folder
+ipcMain.handle('index:bg-all', async (_event, rootDir: string) => {
+  // Migration trigger: regenerate CLAUDE.md/AGENTS.md/GEMINI.md once per folder
+  // load, even if no new files need indexing. Catches existing users upgrading
+  // from the old per-file-list format.
+  writeAgentInstructionFiles(rootDir)
+  const { totalFiles } = await backgroundIndexAll(
+    rootDir,
+    (filePath, status) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('index:progress', { filePath, status })
+      }
+    },
+    (filePath) => {
+      scheduleAgentInstructionWrite(rootDir)
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('index:complete', { filePath })
+      }
+    },
+    (filePath, error) => {
+      console.error('[bg-index] Failed:', filePath, error)
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('index:error', { filePath, error })
+      }
+    }
+  )
+  return { ok: true, totalFiles }
+})
+
+// List all files recursively (for @ mentions)
+ipcMain.handle('fs:listAllFiles', async (_event, rootDir: string) => {
+  return await listFilesRecursive(rootDir)
+})
+
+// Manual regeneration of CLAUDE.md / AGENTS.md / GEMINI.md (command palette).
+ipcMain.handle('agents:regenerate', async (_event, rootDir: string) => {
+  writeAgentInstructionFiles(rootDir)
+  return { ok: true }
+})
+
+// --- Terminal / PTY IPC ---
+
+ipcMain.on('pty:create', (event, options: { cwd?: string }) => {
+  console.log('[main] pty:create called, cwd:', options.cwd)
+  if (options.cwd) writeAgentInstructionFiles(options.cwd)
+
+  if (!ptyModule) {
+    console.error('[main] node-pty not available')
+    event.sender.send('pty:data', '\r\n[Error: node-pty failed to load. Terminal unavailable.]\r\n')
+    return
+  }
+
+  if (ptyProcess) {
+    try { ptyProcess.kill() } catch {}
+  }
+
+  try {
+    const shell = process.env.SHELL || '/bin/zsh'
+    const cleanEnv = { ...process.env }
+    delete cleanEnv.CLAUDECODE
+    delete cleanEnv.CLAUDE_CODE_SESSION
+    delete cleanEnv.CLAUDE_CODE_ENTRY_POINT
+    // xterm.js renders 24-bit color; advertise it so tmux and TUI apps use truecolor
+    cleanEnv.COLORTERM = 'truecolor'
+    // A Finder/Dock-launched app inherits no locale, so tmux falls back to ASCII
+    // and renders every non-ASCII glyph (é, —, …) as "_". Seed a UTF-8 locale if
+    // none is present so tmux runs in UTF-8 mode. (xterm itself decodes UTF-8
+    // regardless, which is why the mangling only appears inside tmux.)
+    if (!cleanEnv.LC_ALL && !cleanEnv.LC_CTYPE && !cleanEnv.LANG) {
+      cleanEnv.LANG = 'en_US.UTF-8'
+    }
+
+    const fs = require('fs')
+    let cwd = options.cwd || process.env.HOME || '/'
+    try { if (!fs.statSync(cwd).isDirectory()) cwd = process.env.HOME || '/' } catch { cwd = process.env.HOME || '/' }
+    const trySpawn = (sh: string) => ptyModule.spawn(sh, ['-l'], {
+      name: 'xterm-256color',
+      cols: 80,
+      rows: 24,
+      cwd,
+      env: cleanEnv as Record<string, string>,
+    })
+    try {
+      ptyProcess = trySpawn(shell)
+    } catch (e1) {
+      console.error('[main] pty spawn failed for', shell, e1)
+      ptyProcess = trySpawn('/bin/zsh')
+    }
+
+    // Coalesce pty output so a high-throughput child (codex emitting a long
+    // streaming response, a `cat` of a big file, etc.) doesn't flood the IPC
+    // queue with thousands of tiny messages. Each individual ipc.send keeps
+    // its payload alive in main's V8 heap until the renderer drains it; under
+    // sustained load that's a one-way trip to OOM.
+    let ptyBuf = ''
+    let ptyFlushTimer: NodeJS.Timeout | null = null
+    const PTY_FLUSH_MS = 16
+    const PTY_FLUSH_BYTES = 256 * 1024 // hard flush at 256KB
+    const flushPty = () => {
+      if (ptyFlushTimer) { clearTimeout(ptyFlushTimer); ptyFlushTimer = null }
+      if (!ptyBuf) return
+      const out = ptyBuf
+      ptyBuf = ''
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        try { event.sender.send('pty:data', out) } catch {}
+      }
+    }
+    ptyProcess.onData((data: string) => {
+      ptyBuf += data
+      if (ptyBuf.length >= PTY_FLUSH_BYTES) {
+        flushPty()
+      } else if (!ptyFlushTimer) {
+        ptyFlushTimer = setTimeout(flushPty, PTY_FLUSH_MS)
+      }
+    })
+
+    ptyProcess.onExit(({ exitCode }: { exitCode: number }) => {
+      flushPty()
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        event.sender.send('pty:exit', exitCode)
+      }
+    })
+  } catch (err) {
+    event.sender.send('pty:data', `\r\n[Error spawning terminal: ${err}]\r\n`)
+  }
+})
+
+ipcMain.on('pty:write', (_event, data: string) => {
+  if (ptyProcess) ptyProcess.write(data)
+})
+
+ipcMain.on('pty:resize', (_event, cols: number, rows: number) => {
+  if (ptyProcess) try { ptyProcess.resize(cols, rows) } catch {}
+})
+
+// --- Settings / API keys ---
+
+ipcMain.handle('settings:get-api-keys', () => {
+  return db.getAllApiKeys()
+})
+
+ipcMain.handle('settings:set-api-key', (_event, provider: string, key: string) => {
+  db.setApiKey(provider, key)
+  const envMap: Record<string, string> = {
+    deepseek: 'DEEPSEEK_API_KEY', openai: 'OPENAI_API_KEY', gemini: 'GEMINI_API_KEY',
+    google: 'GOOGLE_API_KEY', anthropic: 'ANTHROPIC_API_KEY',
+  }
+  if (envMap[provider]) process.env[envMap[provider]] = key
+  return { ok: true }
+})
+
+ipcMain.handle('settings:delete-api-key', (_event, provider: string) => {
+  db.deleteApiKey(provider)
+  return { ok: true }
+})
+
+ipcMain.handle('settings:get', (_event, key: string) => {
+  return db.getSetting(key)
+})
+
+ipcMain.handle('settings:set', (_event, key: string, value: string) => {
+  db.setSetting(key, value)
+  return { ok: true }
+})
+
+// --- App lifecycle ---
+
+app.whenReady().then(() => {
+  protocol.handle('proread-tts', (request) => {
+    try {
+      const target = decodeURIComponent(new URL(request.url).searchParams.get('p') || '')
+      // Only ever serve out of a document's own TTS cache.
+      if (!target || !target.includes('/.proread/tts/')) {
+        return new Response('forbidden', { status: 403 })
+      }
+      // Read and return the bytes rather than delegating to net.fetch: file:
+      // URLs are not fetchable that way, which surfaces as an opaque 400.
+      const audio = fs.readFileSync(target)
+      return new Response(new Uint8Array(audio), {
+        status: 200,
+        headers: { 'Content-Type': 'audio/mpeg', 'Content-Length': String(audio.length) },
+      })
+    } catch (err: any) {
+      console.error('[tts] could not serve audio:', err?.message)
+      return new Response('not found', { status: 404 })
+    }
+  })
+
+  createWindow()
+  cleanupLegacyKmapMcp()
+})
+
+app.on('window-all-closed', () => {
+  if (ptyProcess) try { ptyProcess.kill() } catch {}
+  db.closeAll()
+  app.quit()
+})

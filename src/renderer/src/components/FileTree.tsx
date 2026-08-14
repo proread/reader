@@ -707,7 +707,6 @@ function DirectoryNode({
                 setDragOverPath={setDragOverPath}
                 onMoved={onMoved}
                 newItemState={newItemState}
-        onCreateKmap={onCreateKmap}
                 onCreateKmap={onCreateKmap}
                 setNewItemState={setNewItemState}
               />

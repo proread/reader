@@ -99,8 +99,9 @@ export const calculateNodeDimensions = (
   const shouldShowFocusContent = nodeData.isActive && !!displayDescription
 
   if (shouldShowFocusContent) {
-    // Focus mode: use a generous max for layout spacing, actual card uses auto height
-    return { width: nodeWidth, height: 400 }
+    // Focus mode: reserve as much space as the card can actually grow to
+    // (see maxHeight below) so expanded cards don't overlap the row after them
+    return { width: nodeWidth, height: 520 }
   }
 
   const calculatedHeight = calculateNodeContentHeight(
@@ -173,7 +174,7 @@ const RoadmapNode = ({ data, isConnectable, id }: RoadmapNodeProps) => {
   const docRefs = data.nodeData?.documentReferences || data.documentReferences || []
 
   const nodeHeight = (() => {
-    if (shouldShowFocusContent) return 400 // Layout spacing for focus view; actual card uses auto
+    if (shouldShowFocusContent) return 520 // Layout spacing for focus view; matches card's maxHeight below
 
     const calculatedHeight = calculateNodeContentHeight(
       displayTitle || '',

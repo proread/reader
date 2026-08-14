@@ -16,7 +16,7 @@ interface TerminalPanelProps {
   theme?: ITheme
 }
 
-const CITATION_REGEX = /\[cite:([a-f0-9]+):((?:pdf|epub|html|youtube)-block-\d+)\]/g
+const CITATION_REGEX = /\[cite:([a-f0-9]+):((?:(?:pdf|epub|html|youtube)-block-\d+|zoom-original-p-\d+))\]/g
 
 const AGENT_PRESETS = [
   { id: 'claude', label: 'Claude Code', command: 'claude\n' },

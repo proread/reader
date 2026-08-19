@@ -219,7 +219,7 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
   const [kmapContent, setKmapContent] = useState<string>('')
   const [annotations, setAnnotations] = useState<Annotation[]>([])
   const [annotationHighlights, setAnnotationHighlights] = useState<
-    Array<{ id: string; page: number; bbox: { x: number; y: number; width: number; height: number }; color: string }>
+    Array<{ id: string; page: number; bbox: { x: number; y: number; width: number; height: number }; color: string; quote?: string }>
   >([])
   const [loading, setLoading] = useState(false)
   const containerRef = useRef<HTMLDivElement>(null)
@@ -841,6 +841,7 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
               page: b.page,
               bbox: { x, y, width, height },
               color: colorFor(a.color),
+              quote: a.quote,
             })
           }
         }

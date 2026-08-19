@@ -41,8 +41,11 @@ interface PDFViewerProps {
   onPageChange?: (page: number, totalPages: number) => void
   onDocumentReady?: () => void
   highlightBboxes?: BboxHighlight[]
-  /** Persistent annotation highlights from the sidecar (page + bbox + color). */
-  annotationHighlights?: Array<{ id: string; page: number; bbox: BboxHighlight; color: string }>
+  /** Persistent annotation highlights from the sidecar (page + bbox + color).
+   *  `bbox` is the whole source block's box (used as a fallback and for click
+   *  hit-testing); when `quote` is present we try to paint a tighter box
+   *  around just the highlighted text instead, via the live text layer. */
+  annotationHighlights?: Array<{ id: string; page: number; bbox: BboxHighlight; color: string; quote?: string }>
   /** Fired when a click lands inside a highlight (hit-tested, so the text
    *  layer keeps working for selection). */
   onAnnotationClick?: (id: string, clientX: number, clientY: number) => void
@@ -85,6 +88,70 @@ function highlightBand(bbox: BboxHighlight): React.CSSProperties {
   }
 }
 
+/**
+ * A saved highlight's `bbox` is the whole source block (paragraph) — good
+ * enough as a click target and a fallback, but visually wrong when only a
+ * few words were selected. Given the block's page is on screen with its text
+ * layer rendered, find `quote` in that page's actual text and return a
+ * tight box per visual line it spans, instead of the whole paragraph.
+ * Returns null when the quote can't be located (falls back to `bbox`).
+ */
+function computeTightRects(textLayerEl: HTMLElement, pageRect: DOMRect, quote: string): BboxHighlight[] | null {
+  const spans = Array.from(textLayerEl.children).filter(
+    (el): el is HTMLElement => el instanceof HTMLElement && el.tagName === 'SPAN' && el.className !== 'endOfContent'
+  )
+  if (!spans.length) return null
+
+  const needle = quote.replace(/\s+/g, '').toLowerCase()
+  if (!needle) return null
+
+  // Concatenate every span's text (whitespace stripped) into one search
+  // string, remembering which span each character came from.
+  let haystack = ''
+  const charSpanIndex: number[] = []
+  spans.forEach((span, i) => {
+    const text = (span.textContent || '').replace(/\s+/g, '').toLowerCase()
+    for (let k = 0; k < text.length; k++) {
+      haystack += text[k]
+      charSpanIndex.push(i)
+    }
+  })
+
+  const startIdx = haystack.indexOf(needle)
+  if (startIdx === -1) return null
+  const endIdx = startIdx + needle.length - 1
+  const startSpan = charSpanIndex[startIdx]
+  const endSpan = charSpanIndex[endIdx]
+  const matchedSpans = spans.slice(startSpan, endSpan + 1)
+  if (!matchedSpans.length) return null
+
+  // Group the matched spans into visual lines (clustered by vertical
+  // position), then union each line's spans into one rect.
+  const rects = matchedSpans.map((span) => span.getBoundingClientRect())
+  const lines: DOMRect[][] = []
+  rects.forEach((rect) => {
+    const line = lines[lines.length - 1]
+    if (line && Math.abs(rect.top - line[0].top) < Math.min(rect.height, line[0].height) * 0.6) {
+      line.push(rect)
+    } else {
+      lines.push([rect])
+    }
+  })
+
+  return lines.map((line) => {
+    const left = Math.min(...line.map((r) => r.left))
+    const right = Math.max(...line.map((r) => r.right))
+    const top = Math.min(...line.map((r) => r.top))
+    const bottom = Math.max(...line.map((r) => r.bottom))
+    return {
+      x: (left - pageRect.left) / pageRect.width,
+      y: (top - pageRect.top) / pageRect.height,
+      width: (right - left) / pageRect.width,
+      height: (bottom - top) / pageRect.height,
+    }
+  })
+}
+
 export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, highlightBboxes, highlightPageNumber, highlightRequestId, annotationHighlights, onAnnotationClick, onToggleNotes, onToggleSpeech, onRegionSelected, onClose, onGoBack, canGoBack }: PDFViewerProps) {
   // Region capture: figures, tables and equations can't be highlighted as
   // text, so they're marked by drawing a rectangle over the rendered page.
@@ -106,6 +173,10 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
   const pageContentRefs = useRef<Map<number, HTMLDivElement>>(new Map())
   const citationScrollLock = useRef(false)
   const pdfDocRef = useRef<any>(null)
+  // Per-annotation tight rects computed from the live text layer, keyed by
+  // `id::quote` so a changed quote (edited highlight) recomputes. `null`
+  // means "looked, couldn't find it" — falls back to the block bbox.
+  const [tightRects, setTightRects] = useState<Map<string, BboxHighlight[] | null>>(new Map())
 
   const fileUrl = `file://${filePath}`
 
@@ -286,6 +357,47 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
     if (el) pageContentRefs.current.set(pageNum, el)
     else pageContentRefs.current.delete(pageNum)
   }, [])
+
+  // Once a page's text layer is up, try to tighten any quote-carrying
+  // highlights on that page from "whole block" down to "just the words".
+  const resolveTightRectsForPage = useCallback((pageNum: number) => {
+    const pageEl = pageContentRefs.current.get(pageNum)
+    const textLayerEl = pageEl?.querySelector<HTMLElement>('.textLayer')
+    const targets = annotationHighlights?.filter((h) => h.page === pageNum && h.quote)
+    if (!pageEl || !textLayerEl || !targets?.length) return
+    const pageRect = pageEl.getBoundingClientRect()
+    setTightRects((prev) => {
+      let next: Map<string, BboxHighlight[] | null> | null = null
+      for (const h of targets) {
+        const key = `${h.id}::${h.quote}`
+        // Only cache a hit. A miss might just mean the text layer hadn't
+        // fully populated yet on this pass — worth retrying on the next
+        // resolve rather than falling back to the block bbox forever.
+        if (prev.has(key)) continue
+        const result = computeTightRects(textLayerEl, pageRect, h.quote!)
+        if (result) {
+          if (!next) next = new Map(prev)
+          next.set(key, result)
+        }
+      }
+      return next ?? prev
+    })
+  }, [annotationHighlights])
+
+  // The bands actually painted for a highlight — tight (line-level) rects
+  // when we found the quote in the text layer, the whole block otherwise.
+  // Click hit-testing has to agree with this, or a highlight can render in
+  // one place and only respond to clicks in another.
+  const bandsFor = useCallback((h: { id: string; quote?: string; bbox: BboxHighlight }): BboxHighlight[] => {
+    const tight = h.quote ? tightRects.get(`${h.id}::${h.quote}`) : null
+    return tight && tight.length ? tight : [h.bbox]
+  }, [tightRects])
+
+  // Annotations often arrive (or change) after their page's text layer has
+  // already rendered — re-attempt tightening for whichever pages are up.
+  useEffect(() => {
+    pageContentRefs.current.forEach((_el, pageNum) => resolveTightRectsForPage(pageNum))
+  }, [annotationHighlights, resolveTightRectsForPage])
 
   const goToPage = useCallback((page: number) => {
     const target = Math.max(1, Math.min(numPages, page))
@@ -646,8 +758,9 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
                       const hit = annotationHighlights.find(
                         (h) =>
                           h.page === pageNum &&
-                          x >= h.bbox.x && x <= h.bbox.x + h.bbox.width &&
-                          y >= h.bbox.y && y <= h.bbox.y + h.bbox.height
+                          bandsFor(h).some((b) =>
+                            x >= b.x && x <= b.x + b.width && y >= b.y && y <= b.y + b.height
+                          )
                       )
                       if (hit) onAnnotationClick(hit.id.split('-')[0], e.clientX, e.clientY)
                     }}
@@ -659,6 +772,7 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
                       renderTextLayer={true}
                       renderAnnotationLayer={true}
                       onLoadSuccess={pageNum === 1 ? onFirstPageLoad : undefined}
+                      onRenderTextLayerSuccess={() => resolveTightRectsForPage(pageNum)}
                     />
                     {drag && drag.page === pageNum && (
                       <div
@@ -674,19 +788,24 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
                         }}
                       />
                     )}
-                    {/* Persistent annotation highlights (sidecar) */}
+                    {/* Persistent annotation highlights (sidecar). When we
+                        managed to locate the quote in this page's text layer,
+                        paint one tight band per line it spans instead of the
+                        whole source block. */}
                     {annotationHighlights
                       ?.filter((h) => h.page === pageNum)
-                      .map((h) => (
-                        <div
-                          key={h.id}
-                          data-testid="pdf-annotation-highlight"
-                          data-annotation-id={h.id}
-                          data-annotation-color={h.color}
-                          className="absolute rounded-sm pointer-events-none"
-                          style={{ ...highlightBand(h.bbox), background: h.color }}
-                        />
-                      ))}
+                      .flatMap((h) => {
+                        return bandsFor(h).map((bbox, i) => (
+                          <div
+                            key={`${h.id}-${i}`}
+                            data-testid="pdf-annotation-highlight"
+                            data-annotation-id={h.id}
+                            data-annotation-color={h.color}
+                            className="absolute rounded-sm pointer-events-none"
+                            style={{ ...highlightBand(bbox), background: h.color }}
+                          />
+                        ))
+                      })}
                     {/* Transient citation-jump highlight */}
                     {isHighlightPage && highlightBboxes!.map((bbox, i) => (
                       // A wash over the passage rather than a box around it: an

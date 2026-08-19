@@ -103,6 +103,15 @@ async function main() {
   // Highlights are pointer-events:none so text selection still works over
   // them; the app hit-tests click coordinates instead. Click the same way.
   const clickHighlight = async (page, index = 0) => {
+    // A highlight now renders tight around just the highlighted text (not
+    // the whole source block), so a still-open popover from a previous click
+    // — anchored just below where that click landed, i.e. right at/inside
+    // this same highlight — can overlap and swallow the next click. Close it
+    // first so each call starts from a clean state.
+    if (await page.getByTestId('annotation-delete').isVisible().catch(() => false)) {
+      await page.keyboard.press('Escape')
+      await page.getByTestId('annotation-delete').waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {})
+    }
     const box = await page.getByTestId('pdf-annotation-highlight').nth(index).boundingBox()
     assert.ok(box, `highlight ${index} has no bounding box`)
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)

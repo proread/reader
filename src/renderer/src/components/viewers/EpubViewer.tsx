@@ -68,7 +68,23 @@ export function EpubViewer({ filePath, fileName, rootDir, onClose, sendAgentMess
   // wiping <mark>s and, worse, collapsing the reader's text selection. Keeping
   // one object per chunk means the DOM is only rewritten when the HTML really
   // changes.
-  const chunkMarkup = useMemo(() => ({ __html: chunkHtml }), [chunkHtml])
+  //
+  // Stored chunks are full documents (indexer inlines the book's original
+  // <style>) — this content is injected straight into the live app DOM, not
+  // an iframe, so a book stylesheet with a `body { font-family; margin }`
+  // rule (extremely common) leaks out and restyles the whole app, not just
+  // the reading pane. Parsing and keeping only <body>'s content drops the
+  // book's own CSS; the .epub-content/prose classes below already supply
+  // the in-app reading typography, so nothing is lost.
+  const chunkMarkup = useMemo(() => {
+    if (!chunkHtml) return { __html: chunkHtml }
+    try {
+      const doc = new DOMParser().parseFromString(chunkHtml, 'text/html')
+      return { __html: doc.body.innerHTML }
+    } catch {
+      return { __html: chunkHtml }
+    }
+  }, [chunkHtml])
   const zoomBtnRef = useRef<HTMLButtonElement>(null)
   const zoomMenuRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)

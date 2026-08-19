@@ -71,7 +71,20 @@ async function main() {
     // Toolbar controls are actually clickable, not just present in the DOM.
     await page.getByTestId('pdf-more-menu-button').click({ timeout: 5000 })
     await page.getByTestId('pdf-more-menu').waitFor({ state: 'visible', timeout: 5000 })
+    await page.keyboard.press('Escape')
     console.log('Step 2: toolbar buttons are interactive')
+
+    // goToPage() (typing a page number) used the same ancestor-walking
+    // scrollIntoView() the initial-load path did — same bug, same fix.
+    await page.getByTestId('pdf-page-input').fill('1')
+    await page.getByTestId('pdf-page-input').press('Enter')
+    await page.waitForTimeout(500)
+    const rectAfterJump = await page.evaluate(() => {
+      const el = document.querySelector('[data-testid="pdf-file-name"]')
+      return el.closest('.drag-region').getBoundingClientRect()
+    })
+    assert.ok(rectAfterJump.top >= 0 && rectAfterJump.top < 10, `toolbar scrolled out of view after page jump: top=${rectAfterJump.top}`)
+    console.log('Step 3: toolbar stays in view after typing a page number')
 
     await page.screenshot({ path: path.join(artifactsDir, 'pdf-toolbar-not-clipped.png') })
     console.log('\n✓ PDF toolbar not clipped e2e passed!')

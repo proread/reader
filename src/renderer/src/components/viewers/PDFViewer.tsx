@@ -83,6 +83,26 @@ type FitMode = 'none' | 'width' | 'page'
  * the visual extent of a line — unpadded, a highlight clips the tops of tall
  * letters. Both the citation flash and saved highlights use this so they agree.
  */
+/**
+ * `Element.scrollIntoView()` walks every scrollable ancestor by spec, not
+ * just the one we mean to scroll — including the app's outer main-area
+ * wrapper, which clips the PDF toolbar out of view when that happens (see
+ * the `preventScroll` comment on the focus() call below for the same class
+ * of bug). Scroll only `container` by computing the offset by hand.
+ */
+function scrollIntoContainer(
+  container: HTMLElement,
+  el: HTMLElement,
+  block: 'start' | 'center'
+): void {
+  const containerRect = container.getBoundingClientRect()
+  const elRect = el.getBoundingClientRect()
+  const delta = block === 'start'
+    ? elRect.top - containerRect.top
+    : (elRect.top - containerRect.top) - (containerRect.height / 2 - elRect.height / 2)
+  container.scrollTop += delta
+}
+
 function highlightBand(bbox: BboxHighlight): React.CSSProperties {
   const padTop = bbox.height * 0.1
   const padBottom = bbox.height * 0.05
@@ -349,7 +369,7 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
         setTimeout(tryScroll, 100)
         return
       }
-      highlight.scrollIntoView({ behavior: 'auto', block: 'center' })
+      scrollIntoContainer(container, highlight as HTMLElement, 'center')
       // Update page counter to reflect the citation target page
       if (highlightPageNumber) {
         setCurrentPage(highlightPageNumber)
@@ -393,8 +413,8 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
           attempts++
           if (attempts > 80) { citationScrollLock.current = false; return }
           const el = pageRefs.current.get(startPage)
-          if (!el) { setTimeout(tryScroll, 50); return }
-          el.scrollIntoView({ behavior: 'auto', block: 'start' })
+          if (!el || !scrollRef.current) { setTimeout(tryScroll, 50); return }
+          scrollIntoContainer(scrollRef.current, el, 'start')
           setTimeout(() => { citationScrollLock.current = false }, 300)
         }
         setTimeout(tryScroll, 50)
@@ -478,7 +498,7 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
     currentPageRef.current = target
     setTimeout(() => {
       const pageEl = pageRefs.current.get(target)
-      if (pageEl) pageEl.scrollIntoView({ behavior: 'auto', block: 'start' })
+      if (pageEl && scrollRef.current) scrollIntoContainer(scrollRef.current, pageEl, 'start')
       setTimeout(() => { citationScrollLock.current = false }, 300)
     }, 50)
   }, [numPages, onPageChange])

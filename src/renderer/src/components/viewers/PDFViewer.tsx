@@ -200,6 +200,24 @@ function OutlineList({ nodes, depth, onSelect }: { nodes: OutlineNode[]; depth: 
   )
 }
 
+/** A row in the "More" menu — same shape as the existing Invert Colors item,
+ *  reused for toolbar controls that get folded in at narrow widths. */
+function MenuItem({ label, checked, onClick, testId }: { label: string; checked?: boolean; onClick: () => void; testId?: string }) {
+  return (
+    <button
+      data-testid={testId}
+      onClick={onClick}
+      className="w-full flex items-center gap-2 px-3 py-1.5 text-xs text-left hover:bg-secondary transition-colors"
+      style={{ background: 'transparent', border: 'none', color: 'inherit', cursor: 'pointer' }}
+    >
+      <span className="w-3.5 h-3.5 flex items-center justify-center shrink-0">
+        {checked && <Check className="w-3.5 h-3.5" />}
+      </span>
+      {label}
+    </button>
+  )
+}
+
 export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, highlightBboxes, highlightPageNumber, highlightRequestId, annotationHighlights, onAnnotationClick, onToggleNotes, onToggleSpeech, onRegionSelected, onClose, onGoBack, canGoBack }: PDFViewerProps) {
   // Region capture: figures, tables and equations can't be highlighted as
   // text, so they're marked by drawing a rectangle over the rendered page.
@@ -537,6 +555,14 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
     return zoom
   })()
 
+  // At narrow center-panel widths (not viewport width — the panel can be
+  // much narrower in split view, so Tailwind's sm:/md: wouldn't fit), fold
+  // the less-essential toolbar controls into the More menu instead of
+  // letting everything cram together. Reuses the ResizeObserver-driven
+  // containerWidth already tracked for page-fit math above.
+  const isCompactToolbar = containerWidth < 560
+  const fileNameMaxWidth = Math.round(Math.max(50, Math.min(200, containerWidth * 0.28)))
+
   // Size the virtualization placeholder to the REAL rendered page height. A fixed
   // estimate that disagrees with actual height makes the layout drift as pages
   // mount/unmount, which can push an on-screen page outside the visible window so
@@ -599,12 +625,12 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
       {/* Toolbar + drag region */}
       {numPages > 0 ? (
         <div className="drag-region flex items-center justify-between px-3 h-10 bg-card shrink-0 gap-2">
-          <div className="no-drag flex items-center gap-3">
-            {onRegionSelected && (
+          <div className="no-drag flex items-center gap-3 min-w-0">
+            {onRegionSelected && !isCompactToolbar && (
               <button
                 onClick={() => setRegionMode((v) => !v)}
                 data-testid="region-toggle"
-                className={`p-1 rounded transition-colors ${
+                className={`p-1 rounded transition-colors shrink-0 ${
                   regionMode ? 'bg-secondary text-foreground' : 'text-muted-foreground hover:text-foreground hover:bg-secondary'
                 }`}
                 title={regionMode ? 'Region select on — drag to mark a figure' : 'Select a region (figure, table)'}
@@ -617,17 +643,17 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
             {canGoBack && onGoBack && (
               <button
                 onClick={onGoBack}
-                className="p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
+                className="p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors shrink-0"
                 title="Go back (previous file)"
               >
                 <ChevronLeft className="w-4 h-4" />
               </button>
             )}
-            {outline && outline.length > 0 && (
+            {outline && outline.length > 0 && !isCompactToolbar && (
               <button
                 onClick={() => setShowToc((t) => !t)}
                 data-testid="pdf-toc-toggle"
-                className={`p-1 rounded transition-colors ${
+                className={`p-1 rounded transition-colors shrink-0 ${
                   showToc ? 'bg-secondary text-foreground' : 'text-muted-foreground hover:text-foreground hover:bg-secondary'
                 }`}
                 title="Table of contents"
@@ -640,14 +666,14 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
               </button>
             )}
             {fileName && (
-              <div className="flex items-center gap-1.5">
-                <FileText className="w-3.5 h-3.5 text-muted-foreground" />
-                <span data-testid="pdf-file-name" className="text-xs font-medium text-muted-foreground truncate max-w-[200px]">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <FileText className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+                <span data-testid="pdf-file-name" className="text-xs font-medium text-muted-foreground truncate" style={{ maxWidth: fileNameMaxWidth }}>
                   {fileName}
                 </span>
               </div>
             )}
-            <div className="flex items-center gap-1">
+            <div className="flex items-center gap-1 shrink-0">
               <button
                 onClick={() => goToPage(currentPage - 1)}
                 disabled={currentPage <= 1}
@@ -675,8 +701,8 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
               </button>
             </div>
           </div>
-          <div className="no-drag flex items-center gap-1">
-            {onToggleSpeech && (
+          <div className="no-drag flex items-center gap-1 shrink-0">
+            {onToggleSpeech && !isCompactToolbar && (
             <button
               onClick={onToggleSpeech}
               data-testid="speech-toggle-button"
@@ -690,7 +716,7 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
               </svg>
             </button>
           )}
-          {onToggleNotes && (
+          {onToggleNotes && !isCompactToolbar && (
               <button
                 onClick={onToggleNotes}
                 data-testid="notes-toggle"
@@ -710,30 +736,36 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
             >
               <Minus className="w-3.5 h-3.5" />
             </button>
+            {!isCompactToolbar && (
             <button
               onClick={resetZoom}
               className="text-[11px] text-muted-foreground w-12 text-center hover:text-foreground transition-colors"
             >
               {Math.round(effectiveScale * 100)}%
             </button>
+            )}
             <button
               onClick={handleZoomIn}
               className="p-1 rounded hover:bg-secondary transition-colors"
             >
               <Plus className="w-3.5 h-3.5" />
             </button>
-            <div className="w-px h-4 bg-border mx-1" />
-            <button
-              onClick={toggleFit}
-              className="p-1 rounded hover:bg-secondary transition-colors"
-              title={fitMode === 'width' ? 'Fit page' : 'Fit width'}
-            >
-              {fitMode === 'width' ? (
-                <FitWidthIcon className="w-4 h-4" />
-              ) : (
-                <FitPageIcon className="w-4 h-4" />
-              )}
-            </button>
+            {!isCompactToolbar && (
+              <>
+                <div className="w-px h-4 bg-border mx-1" />
+                <button
+                  onClick={toggleFit}
+                  className="p-1 rounded hover:bg-secondary transition-colors"
+                  title={fitMode === 'width' ? 'Fit page' : 'Fit width'}
+                >
+                  {fitMode === 'width' ? (
+                    <FitWidthIcon className="w-4 h-4" />
+                  ) : (
+                    <FitPageIcon className="w-4 h-4" />
+                  )}
+                </button>
+              </>
+            )}
             <div className="w-px h-4 bg-border mx-1" />
             <div className="relative" ref={moreMenuRef}>
               <button
@@ -758,6 +790,40 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
                     padding: '4px 0',
                   }}
                 >
+                  {isCompactToolbar && onRegionSelected && (
+                    <MenuItem
+                      testId="pdf-more-menu-region-toggle"
+                      label="Select a Region"
+                      checked={regionMode}
+                      onClick={() => { setRegionMode((v) => !v); setMoreMenuOpen(false) }}
+                    />
+                  )}
+                  {isCompactToolbar && outline && outline.length > 0 && (
+                    <MenuItem
+                      testId="pdf-more-menu-toc-toggle"
+                      label="Table of Contents"
+                      checked={showToc}
+                      onClick={() => { setShowToc((t) => !t); setMoreMenuOpen(false) }}
+                    />
+                  )}
+                  {isCompactToolbar && onToggleSpeech && (
+                    <MenuItem
+                      label="Listen (read aloud)"
+                      onClick={() => { onToggleSpeech(); setMoreMenuOpen(false) }}
+                    />
+                  )}
+                  {isCompactToolbar && onToggleNotes && (
+                    <MenuItem
+                      label="Notes & Highlights"
+                      onClick={() => { onToggleNotes(); setMoreMenuOpen(false) }}
+                    />
+                  )}
+                  {isCompactToolbar && (
+                    <MenuItem
+                      label={fitMode === 'width' ? 'Fit Page' : 'Fit Width'}
+                      onClick={() => { toggleFit(); setMoreMenuOpen(false) }}
+                    />
+                  )}
                   <button
                     data-testid="pdf-invert-colors-toggle"
                     onClick={() => { toggleInvertColors(); setMoreMenuOpen(false) }}

@@ -275,6 +275,18 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
       rafId = null
       if (citationScrollLock.current) return
       const containerRect = container.getBoundingClientRect()
+      // On the very first tick after mount, the scroll container can still
+      // report its unclipped content height instead of the viewport (layout
+      // hasn't settled yet) — every not-yet-rendered page's tall estimated
+      // placeholder then looks "more visible" than the real, not-yet-laid-out
+      // page 1, and the viewer jumps to some other starting page. A sane
+      // upper bound on the viewport height sidesteps that regardless of why
+      // it happens; the real fix is deferring the first call (below), this
+      // is the backstop.
+      if (containerRect.height > window.innerHeight * 3) {
+        rafId = requestAnimationFrame(measure)
+        return
+      }
       let bestPage = 1
       let bestVisibility = 0
       pageRefs.current.forEach((el, pageNum) => {
@@ -298,7 +310,12 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
     }
     const handleScroll = () => { if (rafId == null) rafId = requestAnimationFrame(measure) }
     container.addEventListener('scroll', handleScroll, { passive: true })
-    if (!citationScrollLock.current) measure()
+    // Double rAF: give the browser a full layout/paint cycle so the
+    // container is clipped to its final CSS-constrained size before the
+    // first measurement (see the height sanity check inside measure()).
+    if (!citationScrollLock.current) {
+      rafId = requestAnimationFrame(() => { rafId = requestAnimationFrame(measure) })
+    }
     return () => {
       container.removeEventListener('scroll', handleScroll)
       if (rafId != null) cancelAnimationFrame(rafId)

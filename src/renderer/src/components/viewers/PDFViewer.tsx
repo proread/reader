@@ -379,8 +379,12 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
         end: Math.min(total, startPage + PAGE_BUFFER),
       })
       onDocumentReady?.()
-      // Auto-focus scroll container for keyboard navigation (Page Up/Down)
-      setTimeout(() => scrollRef.current?.focus(), 100)
+      // Auto-focus scroll container for keyboard navigation (Page Up/Down).
+      // preventScroll: without it, the browser's default focus-scroll walks
+      // up every scrollable ancestor (including the app's outer main-area
+      // wrapper) to bring this element into view — scrolling that ancestor
+      // clips the toolbar, which sits above this element, out of sight.
+      setTimeout(() => scrollRef.current?.focus({ preventScroll: true }), 100)
       if (startPage > 1) {
         // Lock scroll tracking so the in-flight scroll handler doesn't reset us to page 1
         citationScrollLock.current = true

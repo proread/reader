@@ -35,6 +35,12 @@ interface BboxHighlight {
   height: number
 }
 
+interface OutlineNode {
+  title: string
+  dest: string | any[] | null
+  items: OutlineNode[]
+}
+
 interface PDFViewerProps {
   filePath: string
   fileName?: string
@@ -152,6 +158,28 @@ function computeTightRects(textLayerEl: HTMLElement, pageRect: DOMRect, quote: s
   })
 }
 
+/** Renders the PDF outline/bookmark tree, indenting nested entries. */
+function OutlineList({ nodes, depth, onSelect }: { nodes: OutlineNode[]; depth: number; onSelect: (dest: string | any[] | null) => void }) {
+  return (
+    <>
+      {nodes.map((node, i) => (
+        <div key={i}>
+          <button
+            onClick={() => onSelect(node.dest)}
+            className="w-full text-left px-2 py-1.5 text-[12px] rounded transition-colors truncate hover:bg-accent text-foreground"
+            style={{ paddingLeft: `${8 + depth * 14}px` }}
+          >
+            {node.title}
+          </button>
+          {node.items && node.items.length > 0 && (
+            <OutlineList nodes={node.items} depth={depth + 1} onSelect={onSelect} />
+          )}
+        </div>
+      ))}
+    </>
+  )
+}
+
 export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, highlightBboxes, highlightPageNumber, highlightRequestId, annotationHighlights, onAnnotationClick, onToggleNotes, onToggleSpeech, onRegionSelected, onClose, onGoBack, canGoBack }: PDFViewerProps) {
   // Region capture: figures, tables and equations can't be highlighted as
   // text, so they're marked by drawing a rectangle over the rendered page.
@@ -173,6 +201,10 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
   const [invertColors, setInvertColors] = useState(() => localStorage.getItem('proread-pdf-invert') === 'true')
   const [moreMenuOpen, setMoreMenuOpen] = useState(false)
   const moreMenuRef = useRef<HTMLDivElement>(null)
+  // PDF outline/bookmarks — the chapter nav. Not every PDF has one, so the
+  // button only shows once we know (empty array, same as null, hides it).
+  const [outline, setOutline] = useState<OutlineNode[] | null>(null)
+  const [showToc, setShowToc] = useState(false)
   const containerRef = useRef<HTMLDivElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const pageRefs = useRef<Map<number, HTMLDivElement>>(new Map())
@@ -318,6 +350,8 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
       const total = pdf.numPages
       pdfDocRef.current = pdf
       setNumPages(total)
+      setOutline(null)
+      pdf.getOutline?.().then((o: OutlineNode[] | null) => setOutline(o || [])).catch(() => setOutline([]))
       const saved = loadPosition(filePath)
       const startPage = saved?.page && saved.page >= 1 && saved.page <= total ? saved.page : 1
       setCurrentPage(startPage)
@@ -434,6 +468,19 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
     if (!isNaN(page)) goToPage(page)
   }
 
+  // Resolve an outline entry's `dest` (same shape as an in-PDF link target —
+  // a named destination string, or an explicit [pageRef, ...] array) to a
+  // page number, same resolution pdf.js internal links already use.
+  const goToDest = useCallback(async (dest: string | any[] | null) => {
+    if (!dest || !pdfDocRef.current) return
+    try {
+      const resolved = typeof dest === 'string' ? await pdfDocRef.current.getDestination(dest) : dest
+      if (!resolved) return
+      const pageIndex = await pdfDocRef.current.getPageIndex(resolved[0])
+      goToPage(pageIndex + 1)
+    } catch {}
+  }, [goToPage])
+
   // Compute the effective scale for display purposes
   const effectiveScale = (() => {
     if (!pageDimensions) return zoom
@@ -533,6 +580,22 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
                 title="Go back (previous file)"
               >
                 <ChevronLeft className="w-4 h-4" />
+              </button>
+            )}
+            {outline && outline.length > 0 && (
+              <button
+                onClick={() => setShowToc((t) => !t)}
+                data-testid="pdf-toc-toggle"
+                className={`p-1 rounded transition-colors ${
+                  showToc ? 'bg-secondary text-foreground' : 'text-muted-foreground hover:text-foreground hover:bg-secondary'
+                }`}
+                title="Table of contents"
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <line x1="3" y1="6" x2="21" y2="6" />
+                  <line x1="3" y1="12" x2="21" y2="12" />
+                  <line x1="3" y1="18" x2="21" y2="18" />
+                </svg>
               </button>
             )}
             {fileName && (
@@ -690,6 +753,25 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
       )}
 
       {/* PDF content */}
+      <div className="flex-1 min-h-0 relative">
+        {showToc && outline && (
+          <div
+            data-testid="pdf-toc-panel"
+            className="absolute left-0 top-0 bottom-0 z-10 w-64 overflow-y-auto border-r"
+            style={{
+              background: 'var(--card)',
+              color: 'var(--card-foreground)',
+              boxShadow: '4px 0 12px rgba(0,0,0,0.15)',
+            }}
+          >
+            <div className="p-3">
+              <div className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2">
+                Contents
+              </div>
+              <OutlineList nodes={outline} depth={0} onSelect={(dest) => { goToDest(dest); setShowToc(false) }} />
+            </div>
+          </div>
+        )}
       <div
         ref={scrollRef}
         className="flex-1 overflow-auto bg-muted/30 min-h-0"
@@ -888,6 +970,7 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
             )
           })}
         </Document>
+      </div>
       </div>
     </div>
   )

@@ -152,8 +152,15 @@ function computeTightRects(textLayerEl: HTMLElement, pageRect: DOMRect, quote: s
   if (!matchedSpans.length) return null
 
   // Group the matched spans into visual lines (clustered by vertical
-  // position), then union each line's spans into one rect.
-  const rects = matchedSpans.map((span) => span.getBoundingClientRect())
+  // position), then union each line's spans into one rect. Zero-sized rects
+  // mean the text layer exists but hasn't been laid out yet (this can run
+  // mid-render via the annotations effect) — treat that as "not found yet"
+  // so it's retried later rather than cached as an invisible highlight.
+  if (pageRect.width <= 0 || pageRect.height <= 0) return null
+  const rects = matchedSpans
+    .map((span) => span.getBoundingClientRect())
+    .filter((r) => r.width > 0 && r.height > 0)
+  if (!rects.length) return null
   const lines: DOMRect[][] = []
   rects.forEach((rect) => {
     const line = lines[lines.length - 1]
@@ -164,7 +171,7 @@ function computeTightRects(textLayerEl: HTMLElement, pageRect: DOMRect, quote: s
     }
   })
 
-  return lines.map((line) => {
+  const bands = lines.map((line) => {
     const left = Math.min(...line.map((r) => r.left))
     const right = Math.max(...line.map((r) => r.right))
     const top = Math.min(...line.map((r) => r.top))
@@ -175,7 +182,8 @@ function computeTightRects(textLayerEl: HTMLElement, pageRect: DOMRect, quote: s
       width: (right - left) / pageRect.width,
       height: (bottom - top) / pageRect.height,
     }
-  })
+  }).filter((b) => b.width > 0 && b.height > 0)
+  return bands.length ? bands : null
 }
 
 /** Renders the PDF outline/bookmark tree, indenting nested entries. */

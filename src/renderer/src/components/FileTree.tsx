@@ -16,8 +16,6 @@ interface TreeNode {
   isDirectory: boolean
 }
 
-const FILE_EXTENSIONS = new Set(['pdf', 'epub', 'html', 'htm', 'md', 'markdown', 'kmap', 'weblink'])
-
 // All file icons are monochrome line glyphs drawn in currentColor — the tree
 // stays quiet and file identity comes from the glyph shape, not hue.
 const iconStyle: CSSProperties = { display: 'inline-block', verticalAlign: 'middle', position: 'relative', top: '-1px' }
@@ -143,10 +141,6 @@ function FileIcon({ icon }: { icon: FileIconResult }) {
   return <span className="text-muted-foreground">{glyph}</span>
 }
 
-function isViewableFile(name: string): boolean {
-  const ext = name.split('.').pop()?.toLowerCase()
-  return ext ? FILE_EXTENSIONS.has(ext) : false
-}
 
 function IndexDot({ status }: { status?: IndexStatus }) {
   if (!status || status === 'none') return null
@@ -468,9 +462,9 @@ function DirectoryNode({
 
   const loadChildren = useCallback(async () => {
     const entries = await window.electronAPI.readDir(node.path)
-    const filtered = isProreadDir
-      ? entries
-      : entries.filter((e) => e.isDirectory || isViewableFile(e.name))
+    // Show every file — unsupported file types still show up, and error out
+    // (rather than silently disappear) when the user tries to open them.
+    const filtered = entries
     setChildren(filtered)
     setLoaded(true)
     // Read weblink files to determine their type (youtube vs html)

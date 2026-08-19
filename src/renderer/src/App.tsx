@@ -37,7 +37,9 @@ function getFileType(name: string): string | null {
     case 'md': case 'markdown': return 'markdown'
     case 'kmap': return 'kmap'
     case 'weblink': return 'weblink'
-    default: return null
+    // Anything else opens in the generic code/text viewer, which itself
+    // shows an error if the file turns out to be binary/unreadable.
+    default: return 'code'
   }
 }
 
@@ -1076,6 +1078,15 @@ export default function App() {
       } else if (mod && e.shiftKey && e.key.toLowerCase() === 'f') {
         e.preventDefault()
         toggleTerminalFullscreen()
+      } else if (mod && !e.shiftKey && e.key.toLowerCase() === 't') {
+        e.preventDefault()
+        const terminalFocused = !!(document.activeElement as HTMLElement | null)?.closest('.xterm')
+        if (terminalFocused) {
+          mainAreaRef.current?.focus()
+        } else {
+          setRightCollapsed(false)
+          terminalFocusRef.current?.()
+        }
       }
     }
 
@@ -1103,6 +1114,7 @@ export default function App() {
   // Refs
   const terminalWriteRef = useRef<(text: string) => void>()
   const terminalFocusRef = useRef<() => void>()
+  const mainAreaRef = useRef<HTMLDivElement>(null)
 
   // Shortcuts from Electron main process (works even when iframe has focus)
   useEffect(() => {
@@ -1934,7 +1946,7 @@ export default function App() {
               </div>
             </div>
           )}
-          <div className="flex-1 min-h-0 overflow-hidden">
+          <div ref={mainAreaRef} tabIndex={-1} className="flex-1 min-h-0 overflow-hidden" style={{ outline: 'none' }}>
             <ViewerPanel file={openFile} onAskAgent={handleAskAgent} onSetChatInput={handleSetChatInput} onFileSelect={handleFileSelect} currentPage={currentPage} onPageChange={setCurrentPage} onDocumentReady={handleDocumentReady} highlightBboxes={highlightBboxes} highlightPageNumber={highlightPageNumber} highlightRequestId={highlightRequestId} epubCitationTarget={epubCitationTarget} vimEnabled={vimEnabled} mdViewMode={mdViewMode} kmapViewMode={kmapViewMode} onCitationClick={handleCitationClick} onClose={() => setCenterCollapsed(true)} onGoBack={goBack} canGoBack={mruBuffers.length >= 2} rootDir={rootDir || undefined} onToggleNotes={handleToggleNotes} />
           </div>
         </div>

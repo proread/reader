@@ -416,8 +416,24 @@ ipcMain.handle('fs:readFile', async (_event, filePath: string) => {
   return fs.readFileSync(filePath)
 })
 
+// Heuristic binary sniff: a null byte anywhere in the first chunk is not
+// valid in any text encoding we care about (utf-8, ascii, latin1 as text).
+function looksBinary(buf: Buffer): boolean {
+  const sample = buf.subarray(0, 8000)
+  return sample.includes(0)
+}
+
 ipcMain.handle('fs:readTextFile', async (_event, filePath: string) => {
-  return fs.readFileSync(filePath, 'utf-8')
+  let buf: Buffer
+  try {
+    buf = fs.readFileSync(filePath)
+  } catch (err: any) {
+    if (err?.code === 'ENOENT') throw new Error('File not found.')
+    if (err?.code === 'EACCES' || err?.code === 'EPERM') throw new Error('Permission denied.')
+    throw new Error('Could not read this file.')
+  }
+  if (looksBinary(buf)) throw new Error('This looks like a binary file — no text preview is available.')
+  return buf.toString('utf-8')
 })
 
 ipcMain.handle('fs:writeTextFile', async (_event, filePath: string, content: string) => {

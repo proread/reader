@@ -26,7 +26,7 @@ import {
   type ViewUpdate,
 } from '@codemirror/view'
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
-import { syntaxHighlighting, defaultHighlightStyle, bracketMatching, foldGutter, foldKeymap } from '@codemirror/language'
+import { syntaxHighlighting, defaultHighlightStyle, bracketMatching, foldGutter, foldKeymap, LanguageDescription } from '@codemirror/language'
 import { markdown } from '@codemirror/lang-markdown'
 import { json } from '@codemirror/lang-json'
 import { languages } from '@codemirror/language-data'
@@ -125,11 +125,26 @@ const centeredTheme = EditorView.theme({
   '.cm-content': { maxWidth: '46rem', width: '100%' },
 })
 
+/** Synchronous starting point for the language compartment. 'auto' starts as
+ *  plain text (no highlighting) — the matched language, if any, loads async
+ *  and reconfigures the compartment once ready. */
+function initialLanguageExtension(language: 'markdown' | 'json' | 'auto', filePath?: string): Extension {
+  if (language === 'json') return json()
+  if (language === 'markdown') return markdown({ codeLanguages: languages })
+  // 'auto': languages that are already synchronously loaded (a handful of
+  // built-ins) can render on first paint instead of flashing plain text.
+  const desc = filePath ? LanguageDescription.matchFilename(languages, filePath) : null
+  return desc?.support ?? []
+}
+
 export interface CodeEditorProps {
   value: string
   /** Constrain the text to a readable column instead of the full pane. */
   centered?: boolean
-  language?: 'markdown' | 'json'
+  /** 'auto' detects a language from `filePath`'s extension, falling back to plain text. */
+  language?: 'markdown' | 'json' | 'auto'
+  /** Required for language: 'auto' — used to look up a CodeMirror language by extension. */
+  filePath?: string
   readOnly?: boolean
   vimEnabled?: boolean
   onChange?: (value: string) => void
@@ -143,6 +158,7 @@ export function CodeEditor({
   value,
   centered = false,
   language = 'markdown',
+  filePath,
   readOnly = false,
   vimEnabled = false,
   onChange,
@@ -164,6 +180,7 @@ export function CodeEditor({
   })
 
   const vimCompartment = useRef(new Compartment())
+  const languageCompartment = useRef(new Compartment())
   // The last value handed down by the parent. Typing makes the document differ
   // from that value continuously, so "document !== prop" cannot be the signal
   // to overwrite — that resets the buffer on every render and eats keystrokes.
@@ -191,7 +208,7 @@ export function CodeEditor({
       bracketMatching(),
       foldGutter(),
       syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
-      language === 'json' ? json() : markdown({ codeLanguages: languages }),
+      languageCompartment.current.of(initialLanguageExtension(language, filePath)),
       EditorView.lineWrapping,
       citationHighlighter,
       appTheme,
@@ -264,6 +281,25 @@ export function CodeEditor({
       effects: vimCompartment.current.reconfigure(vimEnabled ? vim({ status: true }) : []),
     })
   }, [vimEnabled])
+
+  // 'auto' language: load the matched CodeMirror language package (most of
+  // them ship as lazy chunks) and swap it into the compartment once ready.
+  useEffect(() => {
+    if (language !== 'auto') return
+    const desc = filePath ? LanguageDescription.matchFilename(languages, filePath) : null
+    if (!desc) {
+      // No match (or file switched to one that doesn't) — clear any language
+      // left over from a previous file rather than leave it mismatched.
+      viewRef.current?.dispatch({ effects: languageCompartment.current.reconfigure([]) })
+      return
+    }
+    let cancelled = false
+    desc.load().then((support) => {
+      if (cancelled || !viewRef.current) return
+      viewRef.current.dispatch({ effects: languageCompartment.current.reconfigure(support) })
+    })
+    return () => { cancelled = true }
+  }, [language, filePath])
 
   // Adopt an external change — a file switch, or an agent editing the file —
   // keeping the cursor where it was.

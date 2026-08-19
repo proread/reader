@@ -215,6 +215,7 @@ function YouTubeLayout({ videoId, file, rootDir, onClose, onAskAgent, citationTa
 
 export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, currentPage, onPageChange, onDocumentReady, highlightBboxes, highlightPageNumber, highlightRequestId, epubCitationTarget, vimEnabled, mdViewMode, kmapViewMode, onCitationClick, onClose, onGoBack, canGoBack, rootDir, onToggleNotes }: ViewerPanelProps) {
   const [content, setContent] = useState<string>('')
+  const [contentError, setContentError] = useState<string | null>(null)
   const [kmapContent, setKmapContent] = useState<string>('')
   const [annotations, setAnnotations] = useState<Annotation[]>([])
   const [annotationHighlights, setAnnotationHighlights] = useState<
@@ -771,6 +772,19 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
         setLoading(false)
       })
     }
+    if (file.type === 'code') {
+      if (loadedPathRef.current !== file.path) setLoading(true)
+      setContentError(null)
+      window.electronAPI.readTextFile(file.path).then((text) => {
+        setContent(text)
+        loadedPathRef.current = file.path
+        setLoading(false)
+      }).catch((err) => {
+        setContentError(err?.message || 'This file can’t be opened.')
+        loadedPathRef.current = file.path
+        setLoading(false)
+      })
+    }
     if (file.type === 'kmap') {
       window.electronAPI.readTextFile(file.path).then((text) => {
         try {
@@ -1041,6 +1055,18 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
       ) : file.type === 'kmap' ? (
         <KmapViewer filePath={file.path} onAskAgent={onAskAgent} onFileSelect={onFileSelect} onCitationClick={onCitationClick} />
       ) : null}
+      {file.type === 'code' && (
+        contentError ? (
+          <div className="h-full flex items-center justify-center">
+            <div className="text-sm text-center max-w-sm" style={{ color: 'var(--muted-foreground)' }}>
+              <div className="mb-1" style={{ color: 'var(--foreground)' }}>Can’t open {file.name}</div>
+              <div>{contentError}</div>
+            </div>
+          </div>
+        ) : (
+          <CodeEditor value={content} filePath={file.path} language="auto" readOnly />
+        )
+      )}
       {file.type === 'epub' && rootDir && (
         <EpubViewer
           key={file.path}

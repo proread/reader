@@ -514,11 +514,29 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
     // flicker currentPage back to whatever's transiently in the viewport.
     citationScrollLock.current = true
     currentPageRef.current = target
-    setTimeout(() => {
+    // Scroll, then re-check after layout settles: the newly-in-range pages
+    // swap placeholders for real content right after the first scroll, and
+    // any height delta (plus Chromium scroll anchoring reacting to it) can
+    // move the viewport off the target. Nudge until it sticks.
+    let attempts = 0
+    const settle = () => {
+      attempts++
       const pageEl = pageRefs.current.get(target)
-      if (pageEl && scrollRef.current) scrollIntoContainer(scrollRef.current, pageEl, 'start')
-      setTimeout(() => { citationScrollLock.current = false }, 300)
-    }, 50)
+      const container = scrollRef.current
+      if (!pageEl || !container) {
+        if (attempts < 10) { setTimeout(settle, 100); return }
+        citationScrollLock.current = false
+        return
+      }
+      const offBy = Math.abs(pageEl.getBoundingClientRect().top - container.getBoundingClientRect().top)
+      if (offBy > 2) scrollIntoContainer(container, pageEl, 'start')
+      if (offBy > 2 && attempts < 10) {
+        setTimeout(settle, 100)
+      } else {
+        setTimeout(() => { citationScrollLock.current = false }, 300)
+      }
+    }
+    setTimeout(settle, 50)
   }, [numPages, onPageChange])
 
   const handlePageInputSubmit = (e: React.FormEvent) => {
@@ -567,8 +585,15 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
   // estimate that disagrees with actual height makes the layout drift as pages
   // mount/unmount, which can push an on-screen page outside the visible window so
   // it never renders (blank). py-2 wrapper padding ≈ 16px.
+  // Derive from pageWidth — the width actually handed to <Page> — not from
+  // effectiveScale. In zoom mode pageWidth = min(availableWidth, 900) * zoom,
+  // which only matches pageDimensions.width * zoom when the page is exactly
+  // 900pt wide; for everything else the two disagree (a 612pt page at 300%
+  // is ~3494px tall rendered vs ~2392px estimated), and that drift makes
+  // navigation land far from the target and lets scroll anchoring snap the
+  // viewport back as placeholders swap for real pages.
   const estimatedPageHeight = pageDimensions
-    ? pageDimensions.height * effectiveScale + 16
+    ? pageWidth * (pageDimensions.height / pageDimensions.width) + 16
     : ESTIMATED_PAGE_HEIGHT
 
   const handleZoomIn = () => {
@@ -860,7 +885,10 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
       )}
 
       {/* PDF content */}
-      <div className="flex-1 min-h-0 relative">
+      {/* Must be a flex column: the scroll container inside relies on
+          flex-1/min-h-0 for a bounded height — in a plain block wrapper it
+          grows to full content height and silently stops scrolling. */}
+      <div className="flex-1 min-h-0 relative flex flex-col">
         {showToc && outline && (
           <div
             data-testid="pdf-toc-panel"

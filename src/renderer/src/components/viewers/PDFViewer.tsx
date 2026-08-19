@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
 import { Document, Page, pdfjs } from 'react-pdf'
-import { Minus, Plus, ChevronLeft, ChevronRight, FileText } from 'lucide-react'
+import { Minus, Plus, ChevronLeft, ChevronRight, FileText, MoreVertical, Check } from 'lucide-react'
 import 'react-pdf/dist/Page/TextLayer.css'
 import 'react-pdf/dist/Page/AnnotationLayer.css'
 import { savePosition, loadPosition } from '../../lib/scroll-memory'
@@ -167,6 +167,12 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
   const [zoom, setZoom] = useState(DEFAULT_ZOOM)
   const [fitMode, setFitMode] = useState<FitMode>('width')
   const [pageDimensions, setPageDimensions] = useState<{ width: number; height: number } | null>(null)
+  // Invert the rendered page (like macOS's Smart/Classic Invert, or a
+  // reader-mode "night mode") — a CSS filter, not a re-render, so it works
+  // on scanned/image-only PDFs too. Persisted across sessions.
+  const [invertColors, setInvertColors] = useState(() => localStorage.getItem('proread-pdf-invert') === 'true')
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false)
+  const moreMenuRef = useRef<HTMLDivElement>(null)
   const containerRef = useRef<HTMLDivElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const pageRefs = useRef<Map<number, HTMLDivElement>>(new Map())
@@ -475,6 +481,23 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
     setZoom(DEFAULT_ZOOM)
   }
 
+  const toggleInvertColors = () => {
+    setInvertColors((prev) => {
+      const next = !prev
+      localStorage.setItem('proread-pdf-invert', String(next))
+      return next
+    })
+  }
+
+  useEffect(() => {
+    if (!moreMenuOpen) return
+    const onDown = (e: MouseEvent) => {
+      if (!moreMenuRef.current?.contains(e.target as Node)) setMoreMenuOpen(false)
+    }
+    document.addEventListener('mousedown', onDown)
+    return () => document.removeEventListener('mousedown', onDown)
+  }, [moreMenuOpen])
+
   if (error) {
     return (
       <div className="h-full flex items-center justify-center">
@@ -607,6 +630,44 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
                 <FitPageIcon className="w-4 h-4" />
               )}
             </button>
+            <div className="w-px h-4 bg-border mx-1" />
+            <div className="relative" ref={moreMenuRef}>
+              <button
+                onClick={() => setMoreMenuOpen((prev) => !prev)}
+                data-testid="pdf-more-menu-button"
+                className={`p-1 rounded transition-colors ${
+                  moreMenuOpen ? 'bg-secondary text-foreground' : 'text-muted-foreground hover:text-foreground hover:bg-secondary'
+                }`}
+                title="More"
+              >
+                <MoreVertical className="w-4 h-4" />
+              </button>
+              {moreMenuOpen && (
+                <div
+                  data-testid="pdf-more-menu"
+                  className="absolute right-0 top-full mt-1 z-[9999] min-w-[180px] rounded-md overflow-hidden"
+                  style={{
+                    background: 'var(--card)',
+                    color: 'var(--card-foreground)',
+                    border: '1px solid var(--border)',
+                    boxShadow: '0 8px 30px rgba(0,0,0,0.35)',
+                    padding: '4px 0',
+                  }}
+                >
+                  <button
+                    data-testid="pdf-invert-colors-toggle"
+                    onClick={() => { toggleInvertColors(); setMoreMenuOpen(false) }}
+                    className="w-full flex items-center gap-2 px-3 py-1.5 text-xs text-left hover:bg-secondary transition-colors"
+                    style={{ background: 'transparent', border: 'none', color: 'inherit', cursor: 'pointer' }}
+                  >
+                    <span className="w-3.5 h-3.5 flex items-center justify-center shrink-0">
+                      {invertColors && <Check className="w-3.5 h-3.5" />}
+                    </span>
+                    Invert Colors
+                  </button>
+                </div>
+              )}
+            </div>
             {onClose && (
               <>
                 <div className="w-px h-4 bg-border mx-1" />
@@ -765,6 +826,7 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
                       if (hit) onAnnotationClick(hit.id.split('-')[0], e.clientX, e.clientY)
                     }}
                   >
+                    <div style={invertColors ? { filter: 'invert(1) hue-rotate(180deg)' } : undefined}>
                     <Page
                       pageNumber={pageNum}
                       width={pageWidth}
@@ -774,6 +836,7 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
                       onLoadSuccess={pageNum === 1 ? onFirstPageLoad : undefined}
                       onRenderTextLayerSuccess={() => resolveTightRectsForPage(pageNum)}
                     />
+                    </div>
                     {drag && drag.page === pageNum && (
                       <div
                         data-testid="region-marquee"

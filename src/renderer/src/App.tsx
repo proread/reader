@@ -977,6 +977,11 @@ export default function App() {
   useEffect(() => {
     if (rootDir) {
       addRecentFolder(rootDir)
+      // Fresh folder, fresh counts — otherwise the status bar keeps totting
+      // up files from the previously opened library.
+      setIndexStatus(new Map())
+      setTotalPdfs(0)
+      setCloudPending([])
       window.electronAPI.indexBgAll(rootDir).then(r => {
         if (r.totalFiles) setTotalPdfs(r.totalFiles)
         else if (r.totalPdfs) setTotalPdfs(r.totalPdfs)
@@ -1206,25 +1211,31 @@ export default function App() {
     )
   }, [])
 
-  // Index status listeners
+  // Index status listeners. Filtered to the open folder: the previous
+  // folder's background queue keeps finishing in the main process after a
+  // switch, and its events must not leak into this folder's counts.
   useEffect(() => {
+    const inRoot = (p: string) => !!rootDir && p.startsWith(rootDir + '/')
     const removeProgress = window.electronAPI.onIndexProgress(({ filePath }) => {
+      if (!inRoot(filePath)) return
       setIndexStatus(prev => {
         if (prev.get(filePath) === 'indexed') return prev
         return new Map(prev).set(filePath, 'indexing')
       })
     })
     const removeComplete = window.electronAPI.onIndexComplete(({ filePath }) => {
+      if (!inRoot(filePath)) return
       setIndexStatus(prev => new Map(prev).set(filePath, 'indexed'))
       setCloudPending(prev => prev.some(f => f.path === filePath) ? prev.filter(f => f.path !== filePath) : prev)
       setTreeRefreshKey(k => k + 1)
     })
     const removeError = window.electronAPI.onIndexError(({ filePath }) => {
+      if (!inRoot(filePath)) return
       setIndexStatus(prev => new Map(prev).set(filePath, 'none'))
       setCloudPending(prev => prev.some(f => f.path === filePath) ? prev.filter(f => f.path !== filePath) : prev)
     })
     return () => { removeProgress(); removeComplete(); removeError() }
-  }, [])
+  }, [rootDir])
 
   // Auto-index PDF/EPUB on open. EPUBs used to be covered by the background
   // pass alone, but cloud-only files are skipped there — opening one is the

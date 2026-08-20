@@ -467,10 +467,19 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
 
   // Once a page's text layer is up, try to tighten any quote-carrying
   // highlights on that page from "whole block" down to "just the words".
+  //
+  // Identity-stable (annotations read via a ref): this feeds
+  // onRenderTextLayerSuccess, which react-pdf's TextLayer effect lists as a
+  // dependency — and that effect starts with `layer.innerHTML = ''`. A new
+  // callback identity per render meant EVERY PDFViewer re-render (any state
+  // change) wiped and rebuilt the text layer, silently destroying the user's
+  // live text selection and racing this measurement against half-built spans.
+  const annotationHighlightsRef = useRef(annotationHighlights)
+  useEffect(() => { annotationHighlightsRef.current = annotationHighlights }, [annotationHighlights])
   const resolveTightRectsForPage = useCallback((pageNum: number) => {
     const pageEl = pageContentRefs.current.get(pageNum)
     const textLayerEl = pageEl?.querySelector<HTMLElement>('.textLayer')
-    const targets = annotationHighlights?.filter((h) => h.page === pageNum && h.quote)
+    const targets = annotationHighlightsRef.current?.filter((h) => h.page === pageNum && h.quote)
     if (!pageEl || !textLayerEl || !targets?.length) return
     const pageRect = pageEl.getBoundingClientRect()
     setTightRects((prev) => {
@@ -489,7 +498,19 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
       }
       return next ?? prev
     })
-  }, [annotationHighlights])
+  }, [])
+
+  // Per-page onRenderTextLayerSuccess handlers, memoized forever — see the
+  // identity-stability note above.
+  const textLayerHandlers = useRef(new Map<number, () => void>())
+  const textLayerSuccessHandler = useCallback((pageNum: number) => {
+    let h = textLayerHandlers.current.get(pageNum)
+    if (!h) {
+      h = () => resolveTightRectsForPage(pageNum)
+      textLayerHandlers.current.set(pageNum, h)
+    }
+    return h
+  }, [resolveTightRectsForPage])
 
   // The bands actually painted for a highlight — tight (line-level) rects
   // when we found the quote in the text layer, the whole block otherwise.
@@ -502,8 +523,15 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
 
   // Annotations often arrive (or change) after their page's text layer has
   // already rendered — re-attempt tightening for whichever pages are up.
+  // The delayed second pass covers a resolve that ran mid-rebuild: with the
+  // text layer now stable across re-renders, there's no later
+  // onRenderTextLayerSuccess to act as the natural retry.
   useEffect(() => {
     pageContentRefs.current.forEach((_el, pageNum) => resolveTightRectsForPage(pageNum))
+    const retry = setTimeout(() => {
+      pageContentRefs.current.forEach((_el, pageNum) => resolveTightRectsForPage(pageNum))
+    }, 600)
+    return () => clearTimeout(retry)
   }, [annotationHighlights, resolveTightRectsForPage])
 
   const goToPage = useCallback((page: number) => {
@@ -1059,7 +1087,7 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
                       renderTextLayer={true}
                       renderAnnotationLayer={true}
                       onLoadSuccess={pageNum === 1 ? onFirstPageLoad : undefined}
-                      onRenderTextLayerSuccess={() => resolveTightRectsForPage(pageNum)}
+                      onRenderTextLayerSuccess={textLayerSuccessHandler(pageNum)}
                     />
                     </div>
                     {drag && drag.page === pageNum && (

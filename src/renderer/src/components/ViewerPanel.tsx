@@ -7,7 +7,7 @@ import { EpubViewer } from './viewers/EpubViewer'
 import { KmapViewer } from './viewers/KmapViewer'
 import { BrowserViewer } from './viewers/BrowserViewer'
 import { savePosition, loadPosition } from '../lib/scroll-memory'
-import { loadAnnotations, blocksForAnnotation, colorFor, sidecarPathFor, normalizeForMatch, ANNOTATION_COLORS, type Annotation, type IndexBlock } from '../lib/annotations'
+import { loadAnnotations, blocksForAnnotation, colorFor, sidecarPathFor, normalizeForMatch, quoteOverlapForBlock, ANNOTATION_COLORS, type Annotation, type IndexBlock } from '../lib/annotations'
 import { splitForSpeech } from '../lib/speech'
 import { paintSpokenWord, clearSpokenWord, scrollSpokenWordIntoView } from '../lib/speech-highlight'
 import { SpeechBar } from './SpeechBar'
@@ -874,7 +874,11 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
               page: b.page,
               bbox: { x, y, width, height },
               color: colorFor(a.color),
-              quote: a.quote,
+              // Each block tight-matches only ITS slice of the quote — a
+              // multi-block/multi-page quote never appears whole in any one
+              // page's text layer, so passing the full quote would fail the
+              // match and every block would fall back to its full bbox.
+              quote: quoteOverlapForBlock(a.quote, b.text || '') ?? undefined,
             })
           }
         }

@@ -14,7 +14,8 @@ const os = require('node:os')
 const path = require('node:path')
 const { _electron: electron } = require('playwright')
 
-const P1 = 'Ratios are always the best place to start an examination of a firm today.'
+const P1A = 'Ratios are always the best place to start an examination of a firm.'
+const P1B = 'They are used in many ways and are used by the capital market too.'
 const P2 = 'Suppose that PIPES continues to grow as it has but decides to change its policy.'
 
 function escapePdfText(text) { return text.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)') }
@@ -22,7 +23,7 @@ function buildPdf() {
   const objects = new Map()
   objects.set(1, '<< /Type /Catalog /Pages 2 0 R >>')
   objects.set(2, '<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 >>')
-  const c1 = ['BT /F1 12 Tf 72 100 Td', `(${escapePdfText(P1)}) Tj`, 'ET'].join('\n')
+  const c1 = ['BT /F1 12 Tf 72 118 Td', `(${escapePdfText(P1A)}) Tj`, '0 -18 Td', `(${escapePdfText(P1B)}) Tj`, 'ET'].join('\n')
   const c2 = ['BT /F1 12 Tf 72 720 Td', `(${escapePdfText(P2)}) Tj`, 'ET'].join('\n')
   objects.set(3, '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>')
   objects.set(4, `<< /Length ${Buffer.byteLength(c1, 'utf8')} >>\nstream\n${c1}\nendstream`)
@@ -54,7 +55,7 @@ function createFixture() {
   // Body blocks with running-head + page-number junk blocks between them at
   // the page seam — exactly how real book indexes look.
   fs.writeFileSync(path.join(indexDir, 'blocks.json'), JSON.stringify([
-    { blockId: 'pdf-block-0', page: 1, bbox: [0.1, 0.85, 0.8, 0.04], text: P1 },
+    { blockId: 'pdf-block-0', page: 1, bbox: [0.1, 0.83, 0.8, 0.06], text: `${P1A} ${P1B}` },
     { blockId: 'pdf-block-1', page: 2, bbox: [0.1, 0.02, 0.5, 0.02], text: 'Pro Forma Forecasts (PIPES-B)' },
     { blockId: 'pdf-block-2', page: 2, bbox: [0.85, 0.02, 0.05, 0.02], text: '29' },
     { blockId: 'pdf-block-3', page: 2, bbox: [0.1, 0.08, 0.8, 0.04], text: P2 },
@@ -77,8 +78,10 @@ async function main() {
   // Seed a highlight whose quote spans page 1's paragraph into page 2's —
   // written via the CLI (same file format the in-app capture writes), so the
   // test isolates RENDER-side multi-page coverage from capture mechanics.
+  // Quote starts on the start block's SECOND line — the page-1 band must
+  // cover just that line, not the whole two-line block bbox.
   execFileSync('node', [cli, 'notes', 'add', '--file', pdfPath, '--block', 'pdf-block-0',
-    '--quote', `${P1} ${P2}`], { encoding: 'utf-8' })
+    '--quote', `${P1B} ${P2}`], { encoding: 'utf-8' })
 
   let app
   let page
@@ -100,6 +103,19 @@ async function main() {
       return pagesWithBands.has('1') && pagesWithBands.has('2')
     }, undefined, { timeout: 15000 })
     console.log('Step 1: highlight bands painted on both pages')
+
+    // Tightness: the page-1 band hugs only the quoted second line, not the
+    // whole two-line block bbox (which used to be the fallback because the
+    // full multi-page quote can never match inside one page's text layer).
+    await page.waitForFunction(() => {
+      const band = Array.from(document.querySelectorAll('[data-testid="pdf-annotation-highlight"]'))
+        .find(h => h.closest('[data-testid="pdf-page"]')?.getAttribute('data-page') === '1')
+      if (!band) return false
+      const pageEl = band.closest('[data-testid="pdf-page"]')
+      const blockH = 0.06 * pageEl.getBoundingClientRect().height
+      return band.getBoundingClientRect().height < blockH * 0.75
+    }, undefined, { timeout: 10000 })
+    console.log('Step 2: page-1 band covers only the selected line, not the whole block')
 
     await page.screenshot({ path: path.join(artifactsDir, 'pdf-cross-page-highlight.png') })
     console.log('\n✓ Cross-page highlight e2e passed!')

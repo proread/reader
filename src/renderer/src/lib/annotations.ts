@@ -162,6 +162,34 @@ export interface IndexBlock {
 }
 
 /**
+ * The portion of a (possibly multi-block) quote that falls inside one block —
+ * in normalized space, suitable for handing to a tight-rect matcher that
+ * normalizes its input the same way. Returns:
+ * - the raw quote when it fits inside the block (single-block case),
+ * - the block's own text when the quote covers the whole block,
+ * - the overlapping edge for start/end blocks (block tail that begins the
+ *   quote / block head that ends it),
+ * - null when there's no meaningful overlap (caller falls back to the bbox).
+ */
+export function quoteOverlapForBlock(quote: string, blockText: string): string | null {
+  const q = normalizeForMatch(quote)
+  const t = normalizeForMatch(blockText)
+  if (!q || !t) return null
+  if (t.includes(q)) return quote
+  if (q.includes(t)) return t
+  const maxK = Math.min(t.length, q.length)
+  // Start block: its ending characters begin the quote.
+  for (let k = maxK; k >= 8; k--) {
+    if (q.startsWith(t.slice(t.length - k))) return t.slice(t.length - k)
+  }
+  // End block: its opening characters end the quote.
+  for (let k = maxK; k >= 8; k--) {
+    if (q.endsWith(t.slice(0, k))) return t.slice(0, k)
+  }
+  return null
+}
+
+/**
  * Which blocks does this annotation cover? Starts at the cited block and walks
  * forward while the quote is still being consumed, so multi-block highlights
  * resolve without any range syntax in the file.

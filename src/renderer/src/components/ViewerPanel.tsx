@@ -7,7 +7,7 @@ import { EpubViewer } from './viewers/EpubViewer'
 import { KmapViewer } from './viewers/KmapViewer'
 import { BrowserViewer } from './viewers/BrowserViewer'
 import { savePosition, loadPosition } from '../lib/scroll-memory'
-import { loadAnnotations, blocksForAnnotation, colorFor, sidecarPathFor, ANNOTATION_COLORS, type Annotation, type IndexBlock } from '../lib/annotations'
+import { loadAnnotations, blocksForAnnotation, colorFor, sidecarPathFor, normalizeForMatch, ANNOTATION_COLORS, type Annotation, type IndexBlock } from '../lib/annotations'
 import { splitForSpeech } from '../lib/speech'
 import { paintSpokenWord, clearSpokenWord, scrollSpokenWordIntoView } from '../lib/speech-highlight'
 import { SpeechBar } from './SpeechBar'
@@ -682,10 +682,43 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
     if (!file) return
     const quote = selected.trim()
     if (!quote) return
-    const needle = quote.replace(/\s+/g, '').toLowerCase()
-    const block = annotationBlocks.find((b) =>
-      (b.text || '').replace(/\s+/g, '').toLowerCase().includes(needle.slice(0, 80))
-    )
+    const needle = normalizeForMatch(quote)
+    // Anchor to the block where the quote STARTS. A selection can span
+    // several blocks (paragraphs, even pages), so no single block contains
+    // the whole quote — match progressively shorter opening prefixes, in
+    // case the selection begins near the end of its first block.
+    let block: IndexBlock | undefined
+    for (const len of [80, 48, 24, 12]) {
+      const prefix = needle.slice(0, len)
+      if (!prefix) continue
+      block = annotationBlocks.find((b) => normalizeForMatch(b.text || '').includes(prefix))
+      if (block) break
+    }
+    if (!block) {
+      // Selection starting within the last few characters of a block: the
+      // start block is the one whose ending characters are a prefix of the
+      // quote. Require a decent overlap so a stray word can't anchor it.
+      for (const b of annotationBlocks) {
+        const t = normalizeForMatch(b.text || '')
+        if (!t) continue
+        const maxK = Math.min(t.length, needle.length, 80)
+        for (let k = maxK; k >= 8; k--) {
+          if (needle.startsWith(t.slice(-k))) {
+            block = b
+            break
+          }
+        }
+        if (block) break
+      }
+    }
+    if (!block) {
+      // Last resort: a block wholly contained inside the selection — covers a
+      // start block whose index text disagrees with the DOM at the edges.
+      block = annotationBlocks.find((b) => {
+        const t = normalizeForMatch(b.text || '')
+        return t.length > 12 && needle.includes(t)
+      })
+    }
     if (!block) {
       window.alert('Could not locate that passage in the document index — try re-indexing.')
       return

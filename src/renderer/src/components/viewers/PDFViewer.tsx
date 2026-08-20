@@ -4,6 +4,7 @@ import { Minus, Plus, ChevronLeft, ChevronRight, FileText, MoreVertical, Check }
 import 'react-pdf/dist/Page/TextLayer.css'
 import 'react-pdf/dist/Page/AnnotationLayer.css'
 import { savePosition, loadPosition } from '../../lib/scroll-memory'
+import { normalizeForMatch } from '../../lib/annotations'
 
 pdfjs.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`
 
@@ -130,21 +131,27 @@ function highlightBand(bbox: BboxHighlight): React.CSSProperties {
  * so the band hugs the selected words rather than whole spans/lines.
  */
 function computeTightRects(textLayerEl: HTMLElement, pageRect: DOMRect, quote: string): BboxHighlight[] | null {
-  const needle = quote.replace(/\s+/g, '').toLowerCase()
+  const needle = normalizeForMatch(quote)
   if (!needle) return null
   if (pageRect.width <= 0 || pageRect.height <= 0) return null
 
-  // Flatten the layer's text nodes into one whitespace-stripped, lowercased
-  // haystack, remembering which node+offset each character came from.
+  // Flatten the layer's text nodes into one normalized haystack, remembering
+  // which node+offset each character came from. Normalization goes through
+  // the same fold as the quote (agent-created highlights quote the INDEX
+  // text, which can differ from the text layer in ligatures/quote glyphs) —
+  // folding a char can expand it (ﬁ → fi), so one source position may map to
+  // several haystack characters.
   const walker = document.createTreeWalker(textLayerEl, NodeFilter.SHOW_TEXT)
   let haystack = ''
   const charPos: Array<{ node: Text; offset: number }> = []
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     const text = node.textContent || ''
     for (let i = 0; i < text.length; i++) {
-      if (/\s/.test(text[i])) continue
-      haystack += text[i].toLowerCase()
-      charPos.push({ node: node as Text, offset: i })
+      const folded = normalizeForMatch(text[i])
+      for (let k = 0; k < folded.length; k++) {
+        haystack += folded[k]
+        charPos.push({ node: node as Text, offset: i })
+      }
     }
   }
   if (!haystack) return null

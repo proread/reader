@@ -205,6 +205,40 @@ export function blocksForAnnotation(annotation: Annotation, blocks: IndexBlock[]
       break
     }
   }
+  if (consumed >= quote.length * 0.9) return covered
+
+  // The strict walk stalled well short of the quote's end — the signature of
+  // a selection crossing a page boundary, where running heads, page numbers,
+  // and footnotes sit between the body blocks in the index (often in a
+  // different order than the visual selection). Recover by locating the
+  // block where the quote ENDS and covering the whole start..end range.
+  const searchEnd = Math.min(blocks.length, startIdx + 500)
+  let endIdx = -1
+  outer: for (const len of [80, 48, 24, 12]) {
+    const tail = quote.slice(-len)
+    if (tail.length < Math.min(len, 8)) continue
+    for (let j = startIdx + 1; j < searchEnd; j++) {
+      const t = normalizeForMatch(blocks[j].text || '')
+      if (t && t.includes(tail)) { endIdx = j; break outer }
+    }
+  }
+  if (endIdx === -1) {
+    // Quote ends just inside a block: the block's opening chars are a suffix
+    // of the quote.
+    outer2: for (let j = startIdx + 1; j < searchEnd; j++) {
+      const t = normalizeForMatch(blocks[j].text || '')
+      if (!t) continue
+      const maxK = Math.min(t.length, quote.length, 80)
+      for (let k = maxK; k >= 8; k--) {
+        if (quote.endsWith(t.slice(0, k))) { endIdx = j; break outer2 }
+      }
+    }
+  }
+  // Cap the recovered range so a coincidental tail match deep in the
+  // document can't paint hundreds of blocks.
+  if (endIdx !== -1 && endIdx - startIdx <= 200) {
+    return blocks.slice(startIdx, endIdx + 1)
+  }
   return covered
 }
 

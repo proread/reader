@@ -14,8 +14,9 @@
  */
 
 import * as fs from 'fs'
+import * as fsp from 'fs/promises'
 import * as path from 'path'
-import { getFileHash } from './epub-indexer'
+import { getFileHashAsync } from './epub-indexer'
 import { indexDocument } from './search-index'
 
 export interface PdfBlock {
@@ -518,7 +519,7 @@ export async function extractPdfBlocks(
   let doc: any
   try {
     doc = await pdfjs.getDocument({
-      data: new Uint8Array(fs.readFileSync(pdfPath)),
+      data: new Uint8Array(await fsp.readFile(pdfPath)),
       useSystemFonts: true,
       // No canvas in the main process: we only ever read the text layer.
       disableFontFace: true,
@@ -661,7 +662,7 @@ export async function indexPdf(
 ): Promise<{ alreadyIndexed: boolean; blockCount: number }> {
   if (!fs.existsSync(pdfPath)) throw new Error(`File not found: ${pdfPath}`)
 
-  const fileHash = getFileHash(pdfPath)
+  const fileHash = await getFileHashAsync(pdfPath)
   const indexDir = path.join(rootDir, '.proread', 'indexes', fileHash)
   const metaPath = path.join(indexDir, 'metadata.json')
 

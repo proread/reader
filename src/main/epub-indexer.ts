@@ -19,6 +19,7 @@
  */
 
 import * as fs from 'fs'
+import * as fsp from 'fs/promises'
 import * as path from 'path'
 import * as crypto from 'crypto'
 import { indexDocument } from './search-index'
@@ -53,6 +54,21 @@ export function getFileHash(filePath: string): string {
   fs.readSync(fd, buf, 0, buf.length, 0)
   fs.closeSync(fd)
   return crypto.createHash('sha256').update(buf).update(String(stat.size)).digest('hex').slice(0, 16)
+}
+
+/** Async twin of getFileHash. Reading a cloud placeholder stalls until the
+ * provider downloads the file, so hashing anything that might be one must not
+ * block the event loop. */
+export async function getFileHashAsync(filePath: string): Promise<string> {
+  const stat = await fsp.stat(filePath)
+  const fh = await fsp.open(filePath, 'r')
+  try {
+    const buf = Buffer.alloc(Math.min(65536, stat.size))
+    await fh.read(buf, 0, buf.length, 0)
+    return crypto.createHash('sha256').update(buf).update(String(stat.size)).digest('hex').slice(0, 16)
+  } finally {
+    await fh.close()
+  }
 }
 
 /** posixpath.normpath(join(dir, rel)) — zip entries always use forward slashes. */
@@ -165,7 +181,7 @@ export async function extractEpub(
   const imagesDir = path.join(chunksDir, 'images')
   fs.mkdirSync(imagesDir, { recursive: true })
 
-  const zip = await JSZip.loadAsync(fs.readFileSync(epubPath))
+  const zip = await JSZip.loadAsync(await fsp.readFile(epubPath))
   const names = Object.keys(zip.files)
 
   const opfPath = names.find((n) => n.endsWith('.opf'))
@@ -428,7 +444,7 @@ export async function indexEpub(
 ): Promise<{ alreadyIndexed: boolean; blockCount: number; chunkCount: number }> {
   if (!fs.existsSync(epubPath)) throw new Error(`File not found: ${epubPath}`)
 
-  const fileHash = getFileHash(epubPath)
+  const fileHash = await getFileHashAsync(epubPath)
   const indexDir = path.join(rootDir, '.proread', 'indexes', fileHash)
   const metaPath = path.join(indexDir, 'metadata.json')
 

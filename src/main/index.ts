@@ -1,10 +1,11 @@
 import { app, BrowserWindow, ipcMain, dialog, globalShortcut, shell, clipboard, crashReporter, protocol } from 'electron'
 import { join, relative } from 'path'
 import * as fs from 'fs'
+import * as fsp from 'fs/promises'
 import { spawn } from 'child_process'
 import { Writable, Readable } from 'stream'
 import { synthesize, hasUnrealKey, cachedBytes, type SynthesisRequest } from './tts-unreal'
-import { indexFile, getIndexStatusBatch, generateAgentInstructions, getFileHashPublic, backgroundIndexAll, listFilesRecursive, findKmapCli, findNotesCli } from './indexer'
+import { indexFile, getIndexStatusBatch, generateAgentInstructions, getFileHashAsync, getFileHashPublic, backgroundIndexAll, downloadAndIndexCloudFiles, isCloudPlaceholder, listFilesRecursive, findKmapCli, findNotesCli } from './indexer'
 import { indexUrl } from './url-indexer'
 import { readSummary, getSummaryPath, deleteSummary, buildSummarizePrompt } from './summarizer'
 import { execSync } from 'child_process'
@@ -397,11 +398,17 @@ ipcMain.handle('fs:readDir', async (_event, dirPath: string) => {
     const entries = fs.readdirSync(dirPath, { withFileTypes: true })
     return entries
       .filter(e => !e.name.startsWith('.') || e.name === '.proread')
-      .map(e => ({
-        name: e.name,
-        path: join(dirPath, e.name),
-        isDirectory: e.isDirectory()
-      }))
+      .map(e => {
+        const p = join(dirPath, e.name)
+        const isDirectory = e.isDirectory()
+        return {
+          name: e.name,
+          path: p,
+          isDirectory,
+          // stat-only, so this never triggers a download
+          cloudOnly: !isDirectory && isCloudPlaceholder(p)
+        }
+      })
       .sort((a, b) => {
         if (a.isDirectory && !b.isDirectory) return -1
         if (!a.isDirectory && b.isDirectory) return 1
@@ -412,8 +419,16 @@ ipcMain.handle('fs:readDir', async (_event, dirPath: string) => {
   }
 })
 
+// stat-only cloud-placeholder check (never triggers a download); viewers use
+// it to say "Downloading from cloud…" instead of a generic loading message.
+ipcMain.handle('fs:isCloudFile', async (_event, filePath: string) => {
+  return isCloudPlaceholder(filePath)
+})
+
 ipcMain.handle('fs:readFile', async (_event, filePath: string) => {
-  return fs.readFileSync(filePath)
+  // Async on purpose: a cloud-placeholder file blocks the read until its
+  // provider downloads it, and that wait must not stall the main process.
+  return fsp.readFile(filePath)
 })
 
 // Heuristic binary sniff: a null byte anywhere in the first chunk is not
@@ -426,7 +441,7 @@ function looksBinary(buf: Buffer): boolean {
 ipcMain.handle('fs:readTextFile', async (_event, filePath: string) => {
   let buf: Buffer
   try {
-    buf = fs.readFileSync(filePath)
+    buf = await fsp.readFile(filePath)
   } catch (err: any) {
     if (err?.code === 'ENOENT') throw new Error('File not found.')
     if (err?.code === 'EACCES' || err?.code === 'EPERM') throw new Error('Permission denied.')
@@ -458,6 +473,9 @@ function updateIndexFilePath(rootDir: string, filePath: string): void {
   try {
     const ext = filePath.split('.').pop()?.toLowerCase()
     if (ext !== 'pdf' && ext !== 'epub') return
+    // A cloud placeholder can't be hashed without downloading it, and a
+    // dataless file has no local index to repoint anyway.
+    if (isCloudPlaceholder(filePath)) return
     const hash = getFileHashPublic(filePath)
     const metaPath = join(rootDir, '.proread', 'indexes', hash, 'metadata.json')
     if (!fs.existsSync(metaPath)) return
@@ -478,6 +496,9 @@ async function findFileByHash(rootDir: string, hash: string, documentType: strin
     for (const f of all) {
       const ext = f.split('.').pop()?.toLowerCase()
       if (!ext || !exts.has(ext)) continue
+      // Hashing a cloud placeholder would force its download; skip them or a
+      // resolve miss in a cloud library downloads every book.
+      if (isCloudPlaceholder(f)) continue
       try {
         if (getFileHashPublic(f) === hash) return f
       } catch {}
@@ -685,7 +706,7 @@ ipcMain.handle('index:status', async (_event, rootDir: string, filePaths: string
 
 ipcMain.handle('index:file-hash', async (_event, filePath: string) => {
   try {
-    return getFileHashPublic(filePath)
+    return await getFileHashAsync(filePath)
   } catch {
     return null
   }
@@ -721,6 +742,8 @@ ipcMain.handle('index:resolve-cite', async (_event, rootDir: string, hash: strin
     // old spot), find the real document by content hash and repair metadata.
     const pathIsWrong = (() => {
       if (!filePath || !fs.existsSync(filePath)) return true
+      // Don't force a download just to double-check a cited path; trust it.
+      if (isCloudPlaceholder(filePath)) return false
       try { return getFileHashPublic(filePath) !== hash } catch { return true }
     })()
     if (pathIsWrong && fs.existsSync(metaPath)) {
@@ -867,7 +890,7 @@ ipcMain.handle('index:bg-all', async (_event, rootDir: string) => {
   // load, even if no new files need indexing. Catches existing users upgrading
   // from the old per-file-list format.
   writeAgentInstructionFiles(rootDir)
-  const { totalFiles } = await backgroundIndexAll(
+  const { totalFiles, cloudSkipped } = await backgroundIndexAll(
     rootDir,
     (filePath, status) => {
       if (mainWindow && !mainWindow.isDestroyed()) {
@@ -887,7 +910,40 @@ ipcMain.handle('index:bg-all', async (_event, rootDir: string) => {
       }
     }
   )
-  return { ok: true, totalFiles }
+  return { ok: true, totalFiles, cloudSkipped }
+})
+
+// Explicit "download & index" for the cloud-only files the sweep skipped.
+// Fire-and-forget: progress rides the same index:progress/complete/error
+// events as background indexing, plus a final index:cloud-done.
+ipcMain.handle('index:download-cloud', async (_event, rootDir: string, filePaths: string[]) => {
+  downloadAndIndexCloudFiles(
+    rootDir,
+    filePaths,
+    (filePath, status) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('index:progress', { filePath, status })
+      }
+    },
+    (filePath) => {
+      scheduleAgentInstructionWrite(rootDir)
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('index:complete', { filePath })
+      }
+    },
+    (filePath, error) => {
+      console.error('[cloud-index] Failed:', filePath, error)
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('index:error', { filePath, error })
+      }
+    },
+    () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('index:cloud-done', {})
+      }
+    }
+  )
+  return { ok: true }
 })
 
 // List all files recursively (for @ mentions)

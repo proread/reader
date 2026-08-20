@@ -34,6 +34,33 @@ function getFileHash(filePath: string): string {
   return crypto.createHash('sha256').update(buf).update(String(stat.size)).digest('hex').slice(0, 16)
 }
 
+export { getFileHashAsync } from './epub-indexer'
+
+/**
+ * Cloud-only placeholder (Google Drive / iCloud / Dropbox File Provider on
+ * macOS): metadata is local but the content isn't, so any read blocks until
+ * the provider downloads the file. Dataless files report zero allocated
+ * blocks with a nonzero size.
+ */
+const loggedPlaceholders = new Set<string>()
+
+export function isCloudPlaceholder(filePath: string): boolean {
+  try {
+    const stat = fs.statSync(filePath)
+    const dataless = typeof stat.blocks === 'number' && stat.blocks === 0 && stat.size > 0
+    // Log each flagged file once per session: a false positive (e.g. an
+    // FS-compressed file reporting 0 blocks) silently exempts the file from
+    // indexing, and this line is the only trace of why.
+    if (dataless && !loggedPlaceholders.has(filePath)) {
+      loggedPlaceholders.add(filePath)
+      console.log(`[cloud] treating as cloud-only placeholder (size=${stat.size}, blocks=0): ${filePath}`)
+    }
+    return dataless
+  } catch {
+    return false
+  }
+}
+
 function getIndexDir(rootDir: string, fileHash: string): string {
   return path.join(rootDir, '.proread', 'indexes', fileHash)
 }
@@ -114,7 +141,7 @@ export async function backgroundIndexAll(
   onFileComplete?: (filePath: string) => void,
   onFileError?: (filePath: string, error: string) => void,
   onAllDone?: () => void
-): Promise<{ totalFiles: number }> {
+): Promise<{ totalFiles: number; cloudSkipped: Array<{ path: string; size: number }> }> {
   // Make sure the path-keyed status cache is populated for this folder.
   await loadIndexState(rootDir)
 
@@ -128,6 +155,7 @@ export async function backgroundIndexAll(
   // Cached *failures* are also skipped from the pending queue so we don't
   // re-spawn subprocesses for known-broken files on every folder open.
   const pending: string[] = []
+  const cloudSkipped: Array<{ path: string; size: number }> = []
   let cachedFailed = 0
   for (let start = 0; start < files.length; start += INITIAL_SWEEP_BATCH) {
     const batch = files.slice(start, start + INITIAL_SWEEP_BATCH)
@@ -138,6 +166,15 @@ export async function backgroundIndexAll(
         cachedFailed++
         continue
       }
+      // Never bulk-index cloud-only files: indexing one downloads it, and a
+      // fresh Drive folder would silently pull the whole library. They're
+      // reported to the UI instead, which offers an explicit download.
+      if (isCloudPlaceholder(filePath)) {
+        let size = 0
+        try { size = fs.statSync(filePath).size } catch {}
+        cloudSkipped.push({ path: filePath, size })
+        continue
+      }
       const status = getIndexStatus(rootDir, filePath)
       if (status === 'indexed' && !indexIsStale(rootDir, filePath)) onFileComplete?.(filePath)
       else if (status !== 'indexing') pending.push(filePath)
@@ -145,7 +182,7 @@ export async function backgroundIndexAll(
     await yieldToEventLoop()
   }
 
-  console.log(`[bg-index] Sweep done: ${files.length - pending.length - cachedFailed} cached-ok, ${cachedFailed} cached-failed, ${pending.length} to index`)
+  console.log(`[bg-index] Sweep done: ${files.length - pending.length - cachedFailed} cached-ok, ${cachedFailed} cached-failed, ${cloudSkipped.length} cloud-only skipped, ${pending.length} to index`)
 
   // Libraries indexed before search existed have blocks files but no database.
   // The text is already on disk, so fill it from there rather than making
@@ -188,7 +225,39 @@ export async function backgroundIndexAll(
     )
   }
   next()
-  return { totalFiles: files.length }
+  return { totalFiles: files.length, cloudSkipped }
+}
+
+/**
+ * Explicit "download & index" for cloud-only files the sweep skipped. Runs
+ * one at a time like the background queue; the indexer's async read is what
+ * makes the provider download each file.
+ */
+export function downloadAndIndexCloudFiles(
+  rootDir: string,
+  filePaths: string[],
+  onProgress?: (filePath: string, status: string) => void,
+  onFileComplete?: (filePath: string) => void,
+  onFileError?: (filePath: string, error: string) => void,
+  onAllDone?: () => void
+): void {
+  let i = 0
+  const next = () => {
+    if (i >= filePaths.length) {
+      onAllDone?.()
+      return
+    }
+    const filePath = filePaths[i++]
+    onProgress?.(filePath, 'downloading')
+    indexFile(
+      rootDir,
+      filePath,
+      (s) => onProgress?.(filePath, s),
+      () => { onFileComplete?.(filePath); next() },
+      (err) => { onFileError?.(filePath, err); next() }
+    )
+  }
+  next()
 }
 
 export function getFileHashPublic(filePath: string): string {
@@ -196,6 +265,9 @@ export function getFileHashPublic(filePath: string): string {
 }
 
 export function getIndexDirPublic(rootDir: string, filePath: string): string | null {
+  // Hashing reads content; a placeholder has none locally (and can't have
+  // been indexed while dataless anyway).
+  if (isCloudPlaceholder(filePath)) return null
   try {
     const hash = getFileHash(filePath)
     const dir = getIndexDir(rootDir, hash)
@@ -470,6 +542,11 @@ export function getIndexStatus(rootDir: string, filePath: string): IndexStatus {
   const cached = getCachedStatus(rootDir, filePath)
   if (cached === 'indexed') return 'indexed'
   if (cached === 'failed') return 'none'
+
+  // A cloud placeholder must never reach the hashing fallback: the 64KB read
+  // would force the provider to download the file, blocking here for its
+  // whole transfer. No local content means nothing indexed — that's 'none'.
+  if (isCloudPlaceholder(filePath)) return 'none'
 
   // Slow path: legacy lookup (rare after migration). Costs one 64KB file read
   // + sha256 + a metadata.json read. Populates the cache on success.

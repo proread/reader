@@ -56,6 +56,15 @@ export function EpubViewer({ filePath, fileName, rootDir, onClose, sendAgentMess
   const [showToc, setShowToc] = useState(false)
   const [fileHash, setFileHash] = useState<string | null>(null)
   const [retryKey, setRetryKey] = useState(0)
+
+  // Cloud-only file? Opening it means downloading it first — label the wait.
+  const [fromCloud, setFromCloud] = useState(false)
+  useEffect(() => {
+    let cancelled = false
+    setFromCloud(false)
+    window.electronAPI.isCloudFile(filePath).then(v => { if (!cancelled) setFromCloud(v) })
+    return () => { cancelled = true }
+  }, [filePath])
   const [zoomLevel, setZoomLevel] = useState<ZoomLevel>('original')
   const [summarizing, setSummarizing] = useState(false)
   const [showZoomMenu, setShowZoomMenu] = useState(false)
@@ -875,7 +884,9 @@ export function EpubViewer({ filePath, fileName, rootDir, onClose, sendAgentMess
         >
           {loading ? (
             <div className="flex items-center justify-center py-12">
-              <p className="text-muted-foreground text-sm">Loading...</p>
+              <p className="text-muted-foreground text-sm">
+                {fromCloud ? 'Downloading from cloud…' : 'Loading...'}
+              </p>
             </div>
           ) : (
             <div className="max-w-3xl mx-auto px-8 pr-12 py-6">

@@ -23,6 +23,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   openFolder: (): Promise<string | null> => ipcRenderer.invoke('fs:openFolder'),
   readDir: (path: string): Promise<FileEntry[]> => ipcRenderer.invoke('fs:readDir', path),
   readFile: (path: string): Promise<Buffer> => ipcRenderer.invoke('fs:readFile', path),
+  isCloudFile: (path: string): Promise<boolean> => ipcRenderer.invoke('fs:isCloudFile', path),
   readTextFile: (path: string): Promise<string> => ipcRenderer.invoke('fs:readTextFile', path),
   writeTextFile: (path: string, content: string): Promise<{ ok: boolean }> => ipcRenderer.invoke('fs:writeTextFile', path, content),
   mkdir: (dirPath: string): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('fs:mkdir', dirPath),
@@ -41,8 +42,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Indexing
   indexPdf: (rootDir: string, filePath: string): Promise<{ ok: boolean; error?: string }> =>
     ipcRenderer.invoke('index:pdf', rootDir, filePath),
-  indexBgAll: (rootDir: string): Promise<{ ok: boolean }> =>
+  indexBgAll: (rootDir: string): Promise<{ ok: boolean; totalFiles?: number; cloudSkipped?: Array<{ path: string; size: number }> }> =>
     ipcRenderer.invoke('index:bg-all', rootDir),
+  downloadCloudFiles: (rootDir: string, filePaths: string[]): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('index:download-cloud', rootDir, filePaths),
+  onCloudIndexDone: (callback: () => void) => {
+    const listener = () => callback()
+    ipcRenderer.on('index:cloud-done', listener)
+    return () => ipcRenderer.removeListener('index:cloud-done', listener)
+  },
   listAllFiles: (rootDir: string): Promise<string[]> =>
     ipcRenderer.invoke('fs:listAllFiles', rootDir),
   regenerateAgentFiles: (rootDir: string): Promise<{ ok: boolean }> =>

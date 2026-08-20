@@ -14,6 +14,8 @@ interface TreeNode {
   name: string
   path: string
   isDirectory: boolean
+  // Cloud-only placeholder: content not downloaded yet; opening it downloads
+  cloudOnly?: boolean
 }
 
 // All file icons are monochrome line glyphs drawn in currentColor — the tree
@@ -141,6 +143,22 @@ function FileIcon({ icon }: { icon: FileIconResult }) {
   return <span className="text-muted-foreground">{glyph}</span>
 }
 
+
+// Monochrome cloud outline, same visual weight as the file glyphs. Marks a
+// file whose content lives only in the cloud drive; opening it downloads it.
+function CloudBadge() {
+  return (
+    <span
+      className="ml-auto shrink-0 text-muted-foreground/60"
+      title="In cloud — will download when opened"
+      aria-label="Cloud-only file"
+    >
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ display: 'block' }}>
+        <path d="M17.5 19a4.5 4.5 0 0 0 0-9 6 6 0 0 0-11.6 1.6A4 4 0 0 0 7 19z" />
+      </svg>
+    </span>
+  )
+}
 
 function IndexDot({ status }: { status?: IndexStatus }) {
   if (!status || status === 'none') return null
@@ -724,7 +742,11 @@ function DirectoryNode({
                 ) : (
                   <span className={`truncate ${isProreadDir ? 'text-muted-foreground' : ''}`}>{child.name}</span>
                 )}
-                {!isProreadDir && <IndexDot status={indexStatus?.get(child.path)} />}
+                {!isProreadDir && (
+                  child.cloudOnly && indexStatus?.get(child.path) !== 'indexing' && indexStatus?.get(child.path) !== 'indexed'
+                    ? <CloudBadge />
+                    : <IndexDot status={indexStatus?.get(child.path)} />
+                )}
               </button>
             )
           )}

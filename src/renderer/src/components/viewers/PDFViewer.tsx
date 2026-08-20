@@ -275,6 +275,16 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
 
   const fileUrl = `file://${filePath}`
 
+  // Cloud-only file? Then "loading" is really the provider downloading it,
+  // which can take a while — say so instead of a generic message.
+  const [fromCloud, setFromCloud] = useState(false)
+  useEffect(() => {
+    let cancelled = false
+    setFromCloud(false)
+    window.electronAPI.isCloudFile(filePath).then(v => { if (!cancelled) setFromCloud(v) })
+    return () => { cancelled = true }
+  }, [filePath])
+
   // Track container dimensions
   useEffect(() => {
     const container = scrollRef.current
@@ -1021,7 +1031,9 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
           onLoadError={(err) => setError(err.message)}
           loading={
             <div className="flex items-center justify-center py-8">
-              <p className="text-muted-foreground text-sm">Loading PDF...</p>
+              <p className="text-muted-foreground text-sm">
+                {fromCloud ? 'Downloading from cloud…' : 'Loading PDF...'}
+              </p>
             </div>
           }
         >

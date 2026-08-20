@@ -2,6 +2,8 @@ interface FileEntry {
   name: string
   path: string
   isDirectory: boolean
+  // Cloud-only placeholder (Drive/iCloud/Dropbox): content not on disk yet
+  cloudOnly?: boolean
 }
 
 interface ElectronAPI {
@@ -9,6 +11,7 @@ interface ElectronAPI {
   openFolder: () => Promise<string | null>
   readDir: (path: string) => Promise<FileEntry[]>
   readFile: (path: string) => Promise<ArrayBuffer>
+  isCloudFile: (path: string) => Promise<boolean>
   readTextFile: (path: string) => Promise<string>
   writeTextFile: (path: string, content: string) => Promise<{ ok: boolean }>
   mkdir: (dirPath: string) => Promise<{ ok: boolean; error?: string }>
@@ -32,7 +35,9 @@ interface ElectronAPI {
   onShortcutCopied: (callback: () => void) => () => void
   // Indexing
   indexPdf: (rootDir: string, filePath: string) => Promise<{ ok: boolean; error?: string }>
-  indexBgAll: (rootDir: string) => Promise<{ ok: boolean; totalPdfs: number }>
+  indexBgAll: (rootDir: string) => Promise<{ ok: boolean; totalPdfs?: number; totalFiles?: number; cloudSkipped?: Array<{ path: string; size: number }> }>
+  downloadCloudFiles: (rootDir: string, filePaths: string[]) => Promise<{ ok: boolean }>
+  onCloudIndexDone: (callback: () => void) => () => void
   listAllFiles: (rootDir: string) => Promise<string[]>
   regenerateAgentFiles: (rootDir: string) => Promise<{ ok: boolean }>
   getIndexStatus: (rootDir: string, filePaths: string[]) => Promise<Record<string, string>>

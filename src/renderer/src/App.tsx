@@ -647,7 +647,13 @@ function IndexingIndicator({ indexStatus, rootDir, totalPdfs }: { indexStatus: M
   )
 }
 
-function StatusBar({ indexStatus, rootDir, totalPdfs }: { indexStatus: Map<string, IndexStatus>; rootDir: string | null; totalPdfs: number }) {
+function formatBytes(bytes: number): string {
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`
+  if (bytes >= 1024 ** 2) return `${Math.round(bytes / 1024 ** 2)} MB`
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`
+}
+
+function StatusBar({ indexStatus, rootDir, totalPdfs, cloudPending, onDownloadCloud }: { indexStatus: Map<string, IndexStatus>; rootDir: string | null; totalPdfs: number; cloudPending: Array<{ path: string; size: number }>; onDownloadCloud: () => void }) {
   const [expanded, setExpanded] = useState(false)
 
   const indexableExts = new Set(['pdf', 'epub'])
@@ -707,6 +713,18 @@ function StatusBar({ indexStatus, rootDir, totalPdfs }: { indexStatus: Map<strin
                 ? `${indexed} indexed, ${failed} failed`
                 : `${indexed} file${indexed !== 1 ? 's' : ''} indexed`
               }
+            </span>
+          </button>
+        )}
+        {cloudPending.length > 0 && (
+          <button
+            onClick={onDownloadCloud}
+            className="flex items-center gap-1.5 hover:text-foreground transition-colors shrink-0"
+            title={`These files live in your cloud drive and aren't downloaded. Indexing them requires downloading ${formatBytes(cloudPending.reduce((s, f) => s + f.size, 0))}.`}
+          >
+            <span aria-hidden>☁</span>
+            <span>
+              {cloudPending.length} cloud file{cloudPending.length !== 1 ? 's' : ''} not indexed — Download & index ({formatBytes(cloudPending.reduce((s, f) => s + f.size, 0))})
             </span>
           </button>
         )}
@@ -820,6 +838,9 @@ export default function App() {
   const [urlIndexing, setUrlIndexing] = useState(false)
   const [indexStatus, setIndexStatus] = useState<Map<string, IndexStatus>>(new Map())
   const [totalPdfs, setTotalPdfs] = useState(0)
+  // Cloud-only files the background indexer skipped (indexing = downloading,
+  // which needs explicit consent)
+  const [cloudPending, setCloudPending] = useState<Array<{ path: string; size: number }>>([])
   const [treeRefreshKey, setTreeRefreshKey] = useState(0)
   const [mdViewMode, setMdViewMode] = useState<'editor' | 'preview'>('editor')
   const [kmapViewMode, setKmapViewMode] = useState<'map' | 'json'>('map')
@@ -959,6 +980,7 @@ export default function App() {
       window.electronAPI.indexBgAll(rootDir).then(r => {
         if (r.totalFiles) setTotalPdfs(r.totalFiles)
         else if (r.totalPdfs) setTotalPdfs(r.totalPdfs)
+        setCloudPending(r.cloudSkipped ?? [])
       })
     }
   }, [rootDir])
@@ -1194,17 +1216,21 @@ export default function App() {
     })
     const removeComplete = window.electronAPI.onIndexComplete(({ filePath }) => {
       setIndexStatus(prev => new Map(prev).set(filePath, 'indexed'))
+      setCloudPending(prev => prev.some(f => f.path === filePath) ? prev.filter(f => f.path !== filePath) : prev)
       setTreeRefreshKey(k => k + 1)
     })
     const removeError = window.electronAPI.onIndexError(({ filePath }) => {
       setIndexStatus(prev => new Map(prev).set(filePath, 'none'))
+      setCloudPending(prev => prev.some(f => f.path === filePath) ? prev.filter(f => f.path !== filePath) : prev)
     })
     return () => { removeProgress(); removeComplete(); removeError() }
   }, [])
 
-  // Auto-index PDF on open
+  // Auto-index PDF/EPUB on open. EPUBs used to be covered by the background
+  // pass alone, but cloud-only files are skipped there — opening one is the
+  // explicit consent to download + index it.
   useEffect(() => {
-    if (!openFile || openFile.type !== 'pdf' || !rootDir) return
+    if (!openFile || (openFile.type !== 'pdf' && openFile.type !== 'epub') || !rootDir) return
     const filePath = openFile.path
     // Skip if already indexed or indexing
     if (indexStatus.get(filePath) === 'indexed' || indexStatus.get(filePath) === 'indexing') return
@@ -2125,7 +2151,17 @@ export default function App() {
           </div>
     </div>
     {/* Global Status Bar */}
-    <StatusBar indexStatus={indexStatus} rootDir={rootDir} totalPdfs={totalPdfs} />
+    <StatusBar
+      indexStatus={indexStatus}
+      rootDir={rootDir}
+      totalPdfs={totalPdfs}
+      cloudPending={cloudPending}
+      onDownloadCloud={() => {
+        if (rootDir && cloudPending.length > 0) {
+          window.electronAPI.downloadCloudFiles(rootDir, cloudPending.map(f => f.path))
+        }
+      }}
+    />
     </div>
   )
 }

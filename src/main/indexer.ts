@@ -511,6 +511,10 @@ Rules:
 - The quote defines the highlight's extent, so a passage spanning several
   blocks needs nothing special — anchor it to the block where it starts.
 - The user's own notes in these files are theirs. Append; don't rewrite them.
+- Markdown math: \`$...$\` is inline math and \`$$...$$\` is display math
+  (Pandoc's rule applies: a \`$...$\` span whose closing \`$\` touches a digit
+  is treated as currency, e.g. "worth $100"). For literal dollar amounts,
+  prefer escaping anyway: \`\\$100\`.
 ` : ''
 
   const customizeSection = `

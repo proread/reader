@@ -12,6 +12,24 @@ import React from 'react'
 import TextWithReferences from '../TextWithReferences'
 import { savePosition, loadPosition } from '../../lib/scroll-memory'
 
+// Pandoc's inline-math heuristic, which remark-math lacks: a $...$ span whose
+// closing $ is immediately followed by a digit is currency ("worth $100"), not
+// math. Escape both delimiters of such spans so remark-math leaves them alone.
+// Code fences and inline code are passed through untouched.
+function escapeCurrencyDollars(src: string): string {
+  return src
+    .split(/(```[\s\S]*?(?:```|$)|`[^`\n]*`)/)
+    .map((seg, i) =>
+      i % 2
+        ? seg
+        : seg.replace(
+            /\$([^\s$][^$\n]*?)\$(?=\d)/g,
+            (_m, mathBody) => `\\$${mathBody}\\$`
+          )
+    )
+    .join('')
+}
+
 interface MarkdownViewerProps {
   content: string
   filePath?: string
@@ -134,7 +152,7 @@ export function MarkdownViewer({ content, filePath, onChange, vimEnabled, viewMo
     // own "source:/hash:" header as giant body text, which looks like garbage.
     const raw = currentContent.current
     const fm = raw.match(/^---\n([\s\S]*?)\n---\n?/)
-    const body = fm ? raw.slice(fm[0].length) : raw
+    const body = escapeCurrencyDollars(fm ? raw.slice(fm[0].length) : raw)
     const isSidecar = !!fm && /(^|\n)hash:\s*\S+/.test(fm[1]) && /(^|\n)source:/.test(fm[1])
 
     if (isSidecar && !body.trim()) {

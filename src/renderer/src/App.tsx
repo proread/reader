@@ -1925,16 +1925,6 @@ export default function App() {
                 {openFile?.type === 'markdown' && (
                   <div className="flex items-center gap-1 text-xs">
                     <button
-                      onClick={() => setMdViewMode('preview')}
-                      className={`px-2 py-0.5 rounded transition-colors ${
-                        mdViewMode === 'preview'
-                          ? 'bg-secondary text-foreground'
-                          : 'text-muted-foreground hover:text-foreground'
-                      }`}
-                    >
-                      Preview
-                    </button>
-                    <button
                       onClick={() => setMdViewMode('editor')}
                       className={`px-2 py-0.5 rounded transition-colors ${
                         mdViewMode === 'editor'
@@ -1943,6 +1933,16 @@ export default function App() {
                       }`}
                     >
                       Markdown
+                    </button>
+                    <button
+                      onClick={() => setMdViewMode('preview')}
+                      className={`px-2 py-0.5 rounded transition-colors ${
+                        mdViewMode === 'preview'
+                          ? 'bg-secondary text-foreground'
+                          : 'text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      Preview
                     </button>
                   </div>
                 )}
@@ -2004,20 +2004,20 @@ export default function App() {
                   {openFile2?.type === 'markdown' && (
                     <div className="flex items-center gap-1 text-xs mr-1">
                       <button
-                        onClick={() => setMdViewMode('preview')}
-                        className={`px-2 py-0.5 rounded transition-colors ${
-                          mdViewMode === 'preview' ? 'bg-secondary text-foreground' : 'text-muted-foreground hover:text-foreground'
-                        }`}
-                      >
-                        Preview
-                      </button>
-                      <button
                         onClick={() => setMdViewMode('editor')}
                         className={`px-2 py-0.5 rounded transition-colors ${
                           mdViewMode === 'editor' ? 'bg-secondary text-foreground' : 'text-muted-foreground hover:text-foreground'
                         }`}
                       >
                         Markdown
+                      </button>
+                      <button
+                        onClick={() => setMdViewMode('preview')}
+                        className={`px-2 py-0.5 rounded transition-colors ${
+                          mdViewMode === 'preview' ? 'bg-secondary text-foreground' : 'text-muted-foreground hover:text-foreground'
+                        }`}
+                      >
+                        Preview
                       </button>
                     </div>
                   )}

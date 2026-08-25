@@ -19,6 +19,21 @@ function applyTheme(theme: Theme) {
   if (theme !== 'light') el.classList.add(theme)
 }
 
+// Sidebar toggle glyph (Obsidian-style): panel outline with the left pane
+// filled — deliberately distinct from the split-view icon's plain center line.
+function SidebarToggleIcon({ open }: { open: boolean }) {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="3" y="3" width="18" height="18" rx="2" />
+      {open ? (
+        <path d="M5 3h4v18H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" fill="currentColor" stroke="none" />
+      ) : (
+        <line x1="9" y1="3" x2="9" y2="21" />
+      )}
+    </svg>
+  )
+}
+
 function GearIcon() {
   return (
     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -121,6 +136,7 @@ function CommandPalette({
   selectTerminalTheme,
   toggleTerminalThemeFollow,
   openBrowser,
+  openSettings,
 }: {
   open: boolean
   onClose: () => void
@@ -145,6 +161,7 @@ function CommandPalette({
   selectTerminalTheme: (id: string) => void
   toggleTerminalThemeFollow: () => void
   openBrowser: (url?: string) => void
+  openSettings: () => void
 }) {
   const [query, setQuery] = useState('')
   const [selectedIndex, setSelectedIndex] = useState(0)
@@ -183,6 +200,7 @@ function CommandPalette({
       { id: 'toggle-agent', label: rightCollapsed ? 'Show Agent Panel' : 'Hide Agent Panel', detail: '⌘L', action: () => { toggleRight(); onClose() } },
       { id: 'toggle-zen', label: zenMode ? 'Disable Zen Mode' : 'Enable Zen Mode', detail: '⌘K Z', action: () => { toggleZen(); onClose() } },
       { id: 'terminal-fullscreen', label: 'Terminal Fullscreen', detail: '⌘⇧F', action: () => { toggleTerminalFullscreen(); onClose() } },
+      { id: 'settings', label: 'Open Settings', detail: 'API keys and global options', action: () => { openSettings(); onClose() } },
     )
   } else if (mode === 'file') {
     const viewable = allFiles.filter(f => getFileType(f.split('/').pop() || '') !== null)
@@ -1759,41 +1777,17 @@ export default function App() {
         selectTerminalTheme={selectTerminalTheme}
         toggleTerminalThemeFollow={() => setTerminalThemeFollow(prev => !prev)}
         openBrowser={openBrowser}
+        openSettings={() => setSettingsOpen(true)}
       />
 
-      {/* Left panel — File Tree (collapsible) */}
-      {leftCollapsed ? (
-        <div className={`flex flex-col items-center border-r shrink-0 zen-fadeable${panelsFaded ? ' zen-faded' : ''}`} style={{ width: 36, background: 'var(--sidebar)' }}>
-          <div className="drag-region h-10 w-full shrink-0" />
-          <button
-            onClick={() => setLeftCollapsed(false)}
-            className="no-drag p-1.5 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
-            title="Show sidebar (⌘B)"
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <rect x="3" y="3" width="18" height="18" rx="2" />
-              <line x1="9" y1="3" x2="9" y2="21" />
-            </svg>
-          </button>
-          <div className="flex-1" />
-          <button
-            onClick={() => setSettingsOpen(true)}
-            className="no-drag p-1.5 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors mb-2"
-            title="Settings"
-          >
-            <GearIcon />
-          </button>
-        </div>
-      ) : (
+      {/* Left panel — File Tree (collapsible). When collapsed the rail
+          disappears entirely; an Obsidian-style expand button floats over the
+          top-left of the center panel instead (see below). */}
+      {!leftCollapsed && (
         <>
           <div className={`flex flex-col border-r zen-fadeable${panelsFaded ? ' zen-faded' : ''}`} style={{ width: leftWidth, background: 'var(--sidebar)' }}>
             <div className="drag-region h-10 flex items-center px-3 shrink-0 justify-between">
-              <button
-                onClick={() => openPalette('folder')}
-                className="no-drag text-xs font-medium text-muted-foreground hover:text-foreground truncate pl-16 transition-colors"
-              >
-                {rootDir ? rootDir.split('/').pop() : 'Proread'} ▾
-              </button>
+              <div className="pl-16" />
               <div className="no-drag flex items-center gap-0.5">
                 <button
                   onClick={() => rootDir && setUrlInputOpen(true)}
@@ -1845,6 +1839,13 @@ export default function App() {
                 >
                   <GearIcon />
                 </button>
+                <button
+                  onClick={() => setLeftCollapsed(true)}
+                  className="p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
+                  title="Hide sidebar (⌘B)"
+                >
+                  <SidebarToggleIcon open />
+                </button>
               </div>
             </div>
 
@@ -1884,7 +1885,7 @@ export default function App() {
           onMouseLeave={() => setCursorInCenter(false)}
         >
         <div
-          className="flex-1 flex flex-col min-w-0 relative"
+          className={`flex-1 flex flex-col min-w-0 relative${leftCollapsed ? ' left-rail-hidden' : ''}`}
           onMouseDown={() => splitView && setActivePanel(1)}
           style={splitView && activePanel === 1 ? { boxShadow: 'inset 0 2px 0 0 var(--primary)' } : undefined}
         >
@@ -1986,6 +1987,20 @@ export default function App() {
           <div ref={mainAreaRef} tabIndex={-1} className="flex-1 min-h-0 overflow-hidden" style={{ outline: 'none' }}>
             <ViewerPanel file={openFile} onAskAgent={handleAskAgent} onSetChatInput={handleSetChatInput} onFileSelect={handleFileSelect} currentPage={currentPage} onPageChange={setCurrentPage} onDocumentReady={handleDocumentReady} highlightBboxes={highlightBboxes} highlightPageNumber={highlightPageNumber} highlightRequestId={highlightRequestId} epubCitationTarget={epubCitationTarget} vimEnabled={vimEnabled} mdViewMode={mdViewMode} kmapViewMode={kmapViewMode} onCitationClick={handleCitationClick} onClose={() => setCenterCollapsed(true)} onGoBack={goBack} canGoBack={mruBuffers.length >= 2} rootDir={rootDir || undefined} onToggleNotes={handleToggleNotes} />
           </div>
+          {/* Obsidian-style sidebar toggle: floats after the traffic lights
+              when the rail is hidden. Rendered LAST in panel 1 because
+              Electron resolves app-region drag hit-testing by DOM order, not
+              z-index — earlier no-drag elements lose to later drag toolbars. */}
+          {leftCollapsed && (
+            <button
+              onClick={() => setLeftCollapsed(false)}
+              className={`no-drag absolute z-50 p-1.5 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors zen-fadeable${panelsFaded ? ' zen-faded' : ''}`}
+              style={{ top: 7, left: 78 }}
+              title="Show sidebar (⌘B)"
+            >
+              <SidebarToggleIcon open={false} />
+            </button>
+          )}
         </div>
         {splitView && (
           <>

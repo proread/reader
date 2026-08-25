@@ -158,6 +158,14 @@ body {
   -webkit-app-region: no-drag;
 }
 
+/* With the file-tree rail fully hidden, panel 1 starts at the window's left
+   edge, so its top-left corner holds the macOS traffic lights followed by the
+   floating expand button (Obsidian-style). Shift the panel's top toolbar right
+   past both so its leftmost controls stay clear. */
+.left-rail-hidden .drag-region {
+  padding-left: 112px !important;
+}
+
 /* Chat prose link styling */
 .prose a {
   color: oklch(0.7 0.15 250);

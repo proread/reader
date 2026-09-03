@@ -682,7 +682,12 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
     if (!file) return
     const quote = selected.trim()
     if (!quote) return
-    const needle = normalizeForMatch(quote)
+    // Anchor matching ignores everything but letters and digits: bullets,
+    // quotes, dashes and other glyphs routinely land in a different index
+    // block than the words beside them (a bullet column indexed apart from
+    // its items, say), and would otherwise sink every prefix match.
+    const scrub = (s: string) => normalizeForMatch(s).replace(/[^a-z0-9]/g, '')
+    const needle = scrub(quote)
     // Anchor to the block where the quote STARTS. A selection can span
     // several blocks (paragraphs, even pages), so no single block contains
     // the whole quote — match progressively shorter opening prefixes, in
@@ -691,7 +696,7 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
     for (const len of [80, 48, 24, 12]) {
       const prefix = needle.slice(0, len)
       if (!prefix) continue
-      block = annotationBlocks.find((b) => normalizeForMatch(b.text || '').includes(prefix))
+      block = annotationBlocks.find((b) => scrub(b.text || '').includes(prefix))
       if (block) break
     }
     if (!block) {
@@ -699,7 +704,7 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
       // start block is the one whose ending characters are a prefix of the
       // quote. Require a decent overlap so a stray word can't anchor it.
       for (const b of annotationBlocks) {
-        const t = normalizeForMatch(b.text || '')
+        const t = scrub(b.text || '')
         if (!t) continue
         const maxK = Math.min(t.length, needle.length, 80)
         for (let k = maxK; k >= 8; k--) {
@@ -715,9 +720,19 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
       // Last resort: a block wholly contained inside the selection — covers a
       // start block whose index text disagrees with the DOM at the edges.
       block = annotationBlocks.find((b) => {
-        const t = normalizeForMatch(b.text || '')
+        const t = scrub(b.text || '')
         return t.length > 12 && needle.includes(t)
       })
+    }
+    if (!block) {
+      // Some PDFs (multi-column layouts, decorated pages) index with scrambled
+      // block text that no selection can match. The painted highlight doesn't
+      // depend on this match — it's re-located in the page's text layer from
+      // the quote — so anchor loosely to a block on the visible page rather
+      // than refusing the highlight. Only the citation anchor loses precision.
+      if (file.type === 'pdf' && currentPage && currentPage > 0) {
+        block = annotationBlocks.find((b) => b.page === currentPage) || annotationBlocks[0]
+      }
     }
     if (!block) {
       window.alert('Could not locate that passage in the document index — try re-indexing.')
@@ -738,7 +753,7 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
     if (withNote && res.id && at) {
       setOpenAnnotation({ id: res.id, x: at.x, y: at.y })
     }
-  }, [file, annotationBlocks])
+  }, [file, annotationBlocks, currentPage])
 
   // Click a painted highlight → popover to edit note/colour/tags or delete.
   useEffect(() => {

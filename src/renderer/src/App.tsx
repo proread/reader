@@ -31,7 +31,9 @@ function SearchPanel({ rootDir, onHit, query, setQuery, focusKey }: {
 }) {
   const hits = useLibrarySearch(rootDir, query, true)
   const inputRef = useRef<HTMLInputElement>(null)
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
   useEffect(() => { inputRef.current?.focus(); inputRef.current?.select() }, [focusKey])
+  useEffect(() => { setCollapsed(new Set()) }, [query])
 
   const groups: { filePath: string; title: string; hits: SearchHit[] }[] = []
   for (const h of hits) {
@@ -39,41 +41,97 @@ function SearchPanel({ rootDir, onHit, query, setQuery, focusKey }: {
     if (g) g.hits.push(h)
     else groups.push({ filePath: h.filePath, title: h.title, hits: [h] })
   }
+  const toggleGroup = (fp: string) => setCollapsed(prev => {
+    const next = new Set(prev)
+    if (next.has(fp)) next.delete(fp)
+    else next.add(fp)
+    return next
+  })
+  const active = query.trim().length >= 2
 
   return (
     <div className="flex flex-col h-full min-h-0">
-      <div className="px-2 pt-1 pb-2 shrink-0">
-        <input
-          ref={inputRef}
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search in files…  (path:folder)"
-          className="w-full text-xs px-2 py-1.5 rounded-md outline-none"
-          style={{ background: 'var(--background)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
-        />
-      </div>
-      <div className="flex-1 overflow-auto px-1 pb-2">
-        {query.trim().length >= 2 && groups.length === 0 && (
-          <div className="text-xs text-muted-foreground text-center py-6">No results</div>
-        )}
-        {groups.map(g => (
-          <div key={g.filePath} className="mb-1.5">
-            <div className="px-2 py-1 text-xs font-medium flex items-center justify-between gap-2">
-              <span className="truncate text-foreground" title={g.filePath}>{g.title}</span>
-              <span className="text-muted-foreground shrink-0">{g.hits.length}</span>
-            </div>
-            {g.hits.map(h => (
-              <button
-                key={`${h.docHash}:${h.blockId}`}
-                onClick={() => onHit(h)}
-                className="w-full text-left px-2 py-1 text-[11px] leading-snug rounded-sm hover:bg-accent text-muted-foreground"
-              >
-                {h.page != null && <span className="text-[10px] mr-1 opacity-70">p.{h.page}</span>}
-                {renderSnippet(h.snippet)}
-              </button>
-            ))}
+      <div className="px-2 pt-1 pb-1 shrink-0">
+        <div className="relative">
+          <svg
+            width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"
+            className="absolute left-2 top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none"
+          >
+            <circle cx="11" cy="11" r="8" />
+            <line x1="21" y1="21" x2="16.65" y2="16.65" />
+          </svg>
+          <input
+            ref={inputRef}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Escape' && query) { e.preventDefault(); setQuery('') } }}
+            placeholder="Search in files…  (path:folder)"
+            className="w-full text-xs pl-7 pr-7 py-1.5 rounded-md outline-none"
+            style={{ background: 'var(--background)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
+          />
+          {query && (
+            <button
+              onClick={() => { setQuery(''); inputRef.current?.focus() }}
+              className="absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 rounded-full text-muted-foreground hover:text-foreground hover:bg-secondary"
+              title="Clear search"
+            >
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <line x1="18" y1="6" x2="6" y2="18" />
+                <line x1="6" y1="6" x2="18" y2="18" />
+              </svg>
+            </button>
+          )}
+        </div>
+        {active && (
+          <div className="px-1 pt-1.5 pb-0.5 text-[11px] text-muted-foreground">
+            {hits.length === 0 ? 'No results' : `${hits.length} result${hits.length === 1 ? '' : 's'} in ${groups.length} file${groups.length === 1 ? '' : 's'}`}
           </div>
-        ))}
+        )}
+      </div>
+      <div className="flex-1 overflow-auto px-2 pb-2">
+        {groups.map(g => {
+          const isCollapsed = collapsed.has(g.filePath)
+          return (
+            <div key={g.filePath} className="mb-1">
+              <div
+                className="w-full flex items-center gap-1 pl-0.5 pr-1.5 rounded-md hover:bg-accent"
+                style={{ background: 'var(--secondary)' }}
+              >
+                <button
+                  onClick={() => toggleGroup(g.filePath)}
+                  className="shrink-0 p-1 rounded hover:bg-secondary text-muted-foreground"
+                  title={isCollapsed ? 'Expand results' : 'Collapse results'}
+                >
+                  <svg
+                    width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"
+                    className={`transition-transform ${isCollapsed ? '-rotate-90' : ''}`}
+                  >
+                    <polyline points="6 9 12 15 18 9" />
+                  </svg>
+                </button>
+                <button
+                  onClick={() => onHit(g.hits[0])}
+                  className="flex-1 min-w-0 flex items-center gap-2 py-1 text-xs font-medium text-left"
+                  title={g.filePath}
+                >
+                  <span className="truncate text-foreground flex-1">{g.title}</span>
+                  <span className="text-muted-foreground shrink-0 text-[11px]">{g.hits.length}</span>
+                </button>
+              </div>
+              {!isCollapsed && g.hits.map(h => (
+                <button
+                  key={`${h.docHash}:${h.blockId}`}
+                  onClick={() => onHit(h)}
+                  className="w-full text-left px-2 py-1.5 mt-0.5 text-[11px] leading-snug rounded-md hover:bg-accent text-muted-foreground"
+                  style={{ background: 'var(--background)', border: '1px solid var(--border)' }}
+                >
+                  {h.page != null && <span className="text-[10px] mr-1 opacity-70">p.{h.page}</span>}
+                  {renderSnippet(h.snippet)}
+                </button>
+              ))}
+            </div>
+          )
+        })}
       </div>
     </div>
   )
@@ -485,7 +543,11 @@ function CommandPalette({
     )
   } else if (mode === 'file') {
     const viewable = allFiles.filter(f => getFileType(f.split('/').pop() || '') !== null)
-    for (const f of viewable.slice(0, 200)) {
+    // Filter on the full relative path BEFORE capping the list — slicing first
+    // made any file beyond the cap unfindable.
+    const fq = query.trim().toLowerCase()
+    const matches = fq ? viewable.filter(f => (rootDir ? f.slice(rootDir.length + 1) : f).toLowerCase().includes(fq)) : viewable
+    for (const f of matches.slice(0, 200)) {
       const rel = rootDir ? f.slice(rootDir.length + 1) : f
       const name = f.split('/').pop() || f
       items.push({
@@ -551,8 +613,8 @@ function CommandPalette({
   }
 
   const q = query.toLowerCase()
-  // Search results are already filtered server-side; don't re-filter them.
-  const filtered = mode === 'search' ? items : q ? items.filter(i => i.label.toLowerCase().includes(q) || (i.detail || '').toLowerCase().includes(q)) : items
+  // Search and file modes filter their own items; don't re-filter them.
+  const filtered = mode === 'search' || mode === 'file' ? items : q ? items.filter(i => i.label.toLowerCase().includes(q) || (i.detail || '').toLowerCase().includes(q)) : items
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Escape') {

@@ -278,8 +278,16 @@ function cmdDelete(args) {
   if (!fs.existsSync(file)) die('no annotations for this document')
   const content = fs.readFileSync(file, 'utf-8')
 
-  const metaRe = new RegExp(`<!--\\s*pr:\\{[^}]*"id"\\s*:\\s*"${id}"[^}]*\\}\\s*-->`)
-  const m = content.match(metaRe)
+  // Parse each pr:{...} comment instead of regexing the id inside it — region
+  // annotations nest an object in the meta, which [^}]* can never span.
+  const prRe = /<!--\s*pr:(\{.*?\})\s*-->/g
+  let m = null
+  let prMatch
+  while ((prMatch = prRe.exec(content))) {
+    try {
+      if (JSON.parse(prMatch[1]).id === id) { m = prMatch; break }
+    } catch {}
+  }
   if (!m) die(`annotation ${id} not found`)
 
   // Back up over the citation line and its blockquote, forward to the next

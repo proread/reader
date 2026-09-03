@@ -189,6 +189,19 @@ export function quoteOverlapForBlock(quote: string, blockText: string): string |
   return null
 }
 
+/** Does this block plausibly contain the start of the quote? */
+function blockAnchorsQuote(blockText: string, quote: string): boolean {
+  const t = normalizeForMatch(blockText)
+  if (!t || !quote) return false
+  if (t.includes(quote.slice(0, Math.min(16, quote.length)))) return true
+  // Quote may start in the block's tail and continue into the next block.
+  const maxK = Math.min(t.length, quote.length, 80)
+  for (let k = maxK; k >= 8; k--) {
+    if (quote.startsWith(t.slice(-k))) return true
+  }
+  return false
+}
+
 /**
  * Which blocks does this annotation cover? Starts at the cited block and walks
  * forward while the quote is still being consumed, so multi-block highlights
@@ -196,10 +209,19 @@ export function quoteOverlapForBlock(quote: string, blockText: string): string |
  */
 export function blocksForAnnotation(annotation: Annotation, blocks: IndexBlock[]): IndexBlock[] {
   if (!annotation.cite) return []
-  const startIdx = blocks.findIndex((b) => b.blockId === annotation.cite!.blockId)
-  if (startIdx === -1) return []
+  let startIdx = blocks.findIndex((b) => b.blockId === annotation.cite!.blockId)
 
   const quote = normalizeForMatch(annotation.quote)
+  // Re-indexing renumbers blocks (segmentation changes shift every id after
+  // them), so the recorded blockId can point at the wrong block — or at
+  // nothing. The quote is the durable anchor: when the id-resolved block
+  // doesn't actually hold the quote's start, re-locate it by content.
+  if (quote && (startIdx === -1 || !blockAnchorsQuote(blocks[startIdx].text || '', quote))) {
+    const relocated = blocks.findIndex((b) => blockAnchorsQuote(b.text || '', quote))
+    if (relocated !== -1) startIdx = relocated
+  }
+  if (startIdx === -1) return []
+
   if (!quote) return [blocks[startIdx]]
 
   const start = blocks[startIdx]

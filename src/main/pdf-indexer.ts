@@ -262,6 +262,61 @@ function assembleLaparamsLine(input: Run[]): Line {
 }
 
 /**
+ * Re-merge same-baseline line fragments that `laparamsLines` split.
+ *
+ * pdfminer's charMargin (2 character widths) assumes per-character objects;
+ * pdf.js hands back word-level runs, so a *justified* line whose word gaps
+ * are stretched past that threshold shatters into one "line" per word. Those
+ * fragments then union into a block whose v-sorted text is word salad — the
+ * scrambled-index bug on designed layouts (dense newsletter footnotes and the like).
+ *
+ * A candidate joins a chain when it overlaps the chain vertically by more
+ * than half the smaller height and the horizontal gap is at most 1.5× the
+ * smaller font size (~4-6 spaces). A chain is only *committed* when it has
+ * at least four members: word-shatter produces many fragments per visual
+ * line, whereas a body line meeting a sidebar or a table cell meeting its
+ * neighbor produces two — merging those would glue unrelated columns
+ * together, so short chains are left exactly as they were.
+ */
+const FRAGMENT_MERGE_MIN_CHAIN = 4
+
+function mergeLineFragments(lines: Line[]): Line[] {
+  if (lines.length < FRAGMENT_MERGE_MIN_CHAIN) return lines
+  const sorted = [...lines].sort((a, b) => a.v0 - b.v0 || a.u0 - b.u0)
+  const used = new Array(sorted.length).fill(false)
+  const out: Line[] = []
+  for (let i = 0; i < sorted.length; i++) {
+    if (used[i]) continue
+    used[i] = true
+    const chain: Line[] = [sorted[i]]
+    for (;;) {
+      const cur = chain[chain.length - 1]
+      let best = -1
+      let bestGap = Infinity
+      for (let j = 0; j < sorted.length; j++) {
+        if (used[j]) continue
+        const o = sorted[j]
+        const voverlap = overlapAmount(cur.v0, cur.v1, o.v0, o.v1)
+        if (voverlap <= Math.min(cur.v1 - cur.v0, o.v1 - o.v0) * 0.5) continue
+        if (o.u0 < cur.u1 - 1) continue // rightward only (tiny overlap tolerated)
+        const gap = o.u0 - cur.u1
+        if (gap > Math.min(cur.size, o.size) * 1.5) continue
+        if (gap < bestGap) { bestGap = gap; best = j }
+      }
+      if (best < 0) break
+      used[best] = true
+      chain.push(sorted[best])
+    }
+    if (chain.length >= FRAGMENT_MERGE_MIN_CHAIN) {
+      out.push(assembleLaparamsLine(chain.flatMap((l) => l.runs)))
+    } else {
+      out.push(...chain)
+    }
+  }
+  return out
+}
+
+/**
  * Lines to paragraphs, following `group_textlines`. A line joins another when
  * they are within `lineMargin` line-heights, are the same height, and share a
  * left, right, or centre edge. Requiring an aligned edge is what keeps two
@@ -508,6 +563,35 @@ function boxFor(lines: Line[]): {
     width: 0,
   }
 }
+/** Test/debug hook: the pipeline's intermediate stages for one page. */
+export async function debugExtractPage(pdfPath: string, pageNum: number): Promise<{
+  runs: Run[]
+  stages: Array<{ rot: number; lines: Line[]; blocks: Line[][]; ordered: Line[][] }>
+}> {
+  const pdfjs = await loadPdfjs()
+  const doc = await pdfjs.getDocument({
+    data: new Uint8Array(await fsp.readFile(pdfPath)),
+    useSystemFonts: true,
+    disableFontFace: true,
+    isEvalSupported: false,
+  }).promise
+  const page = await doc.getPage(pageNum)
+  const { runs } = await pageRuns(page, pdfjs)
+  const byRotation = new Map<number, Run[]>()
+  for (const run of runs) {
+    if (!byRotation.has(run.rot)) byRotation.set(run.rot, [])
+    byRotation.get(run.rot)!.push(run)
+  }
+  const stages: Array<{ rot: number; lines: Line[]; blocks: Line[][]; ordered: Line[][] }> = []
+  for (const [rot, rs] of byRotation) {
+    const lines = mergeLineFragments(laparamsLines(rs))
+    const blocks = laparamsBlocks(lines)
+    stages.push({ rot, lines, blocks, ordered: laparamsOrder(blocks) })
+  }
+  try { await doc.destroy() } catch {}
+  return { runs, stages }
+}
+
 export async function extractPdfBlocks(
   pdfPath: string,
   onProgress?: (status: string) => void,
@@ -574,7 +658,7 @@ export async function extractPdfBlocks(
         }> = []
 
         for (const rot of rotations) {
-          const lines = laparamsLines(byRotation.get(rot)!)
+          const lines = mergeLineFragments(laparamsLines(byRotation.get(rot)!))
           for (const group of laparamsOrder(laparamsBlocks(lines))) {
             positioned.push(boxFor(group))
           }
@@ -639,7 +723,7 @@ function buildSearchableIndex(blocks: PdfBlock[]): string {
 // stale. Indexes written by the PyMuPDF era carry no version, so they are
 // rebuilt on first sight — their block ids and boxes come from a different
 // algorithm and would disagree with anything indexed since.
-export const INDEXER_VERSION = 2
+export const INDEXER_VERSION = 3
 
 /**
  * Whether an existing index was written by the current extractor. The status

@@ -132,8 +132,18 @@ export function addAnnotation(input: AnnotationInput): { id: string; file: strin
 
 /** Locate one annotation's block in the file by its id. */
 function findBlock(content: string, id: string): { start: number; end: number } | null {
-  const metaRe = new RegExp(`<!--\\s*pr:\\{[^}]*"id"\\s*:\\s*"${id}"[^}]*\\}\\s*-->`)
-  const m = content.match(metaRe)
+  // Parse each pr:{...} comment rather than regex-matching the id inside it:
+  // region annotations nest an object in the meta ({"r":{"p":…,"b":[…]}}),
+  // which a [^}]* character class can never span — that made regions
+  // undeletable and uneditable.
+  const re = /<!--\s*pr:(\{.*?\})\s*-->/g
+  let m: RegExpExecArray | null = null
+  let match: RegExpExecArray | null
+  while ((match = re.exec(content))) {
+    try {
+      if (JSON.parse(match[1]).id === id) { m = match; break }
+    } catch {}
+  }
   if (!m || m.index === undefined) return null
 
   // Back up over the citation line and the blockquote above it

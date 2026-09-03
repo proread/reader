@@ -4,7 +4,7 @@ export type IndexStatus = 'none' | 'indexing' | 'indexed'
 
 interface FileTreeProps {
   rootDir: string
-  onFileSelect: (path: string, name: string) => void
+  onFileSelect: (path: string, name: string, opts?: { newTab?: boolean }) => void
   indexStatus?: Map<string, IndexStatus>
   refreshKey?: number
   onCreateKmap?: (docPath: string) => void
@@ -453,7 +453,7 @@ function DirectoryNode({
   onCreateKmap,
 }: {
   node: TreeNode
-  onFileSelect: (path: string, name: string) => void
+  onFileSelect: (path: string, name: string, opts?: { newTab?: boolean }) => void
   depth: number
   indexStatus?: Map<string, IndexStatus>
   refreshKey?: number
@@ -727,6 +727,10 @@ function DirectoryNode({
                 key={child.path}
                 data-tree-path={child.path}
                 onClick={(e) => handleItemClick(e, child, false)}
+                onAuxClick={(e) => {
+                  // Middle-click: open in a new tab (browser convention)
+                  if (e.button === 1) { e.preventDefault(); onFileSelect(child.path, child.name, { newTab: true }) }
+                }}
                 onContextMenu={(e) => handleContextMenu(e, child)}
                 {...makeDraggable(child.path)}
                 className={`flex items-center gap-1.5 w-full text-left px-2 py-0.5 text-sm rounded-sm ${

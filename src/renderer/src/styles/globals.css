@@ -158,14 +158,6 @@ body {
   -webkit-app-region: no-drag;
 }
 
-/* With the file-tree rail fully hidden, panel 1 starts at the window's left
-   edge, so its top-left corner holds the macOS traffic lights followed by the
-   floating expand button (Obsidian-style). Shift the panel's top toolbar right
-   past both so its leftmost controls stay clear. */
-.left-rail-hidden .drag-region {
-  padding-left: 112px !important;
-}
-
 /* Chat prose link styling */
 .prose a {
   color: oklch(0.7 0.15 250);
@@ -208,6 +200,16 @@ body {
   text-underline-offset: 3px;
   text-decoration-color: color-mix(in oklch, var(--primary) 45%, transparent);
   cursor: pointer;
+}
+
+/* ⌘F in-document find matches (CSS Custom Highlight API, like read-aloud) */
+::highlight(proread-find) {
+  background: color-mix(in srgb, var(--primary) 22%, transparent);
+  color: inherit;
+}
+::highlight(proread-find-active) {
+  background: color-mix(in srgb, var(--primary) 55%, transparent);
+  color: inherit;
 }
 
 /* Zen mode: fade left/right panels when cursor is idle in center */

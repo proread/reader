@@ -57,6 +57,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('agents:regenerate', rootDir),
   getIndexStatus: (rootDir: string, filePaths: string[]): Promise<Record<string, string>> =>
     ipcRenderer.invoke('index:status', rootDir, filePaths),
+  searchLibrary: (rootDir: string, query: string, options?: { limit?: number; doc?: string }): Promise<{ hits: any[]; error?: string }> =>
+    ipcRenderer.invoke('index:search', rootDir, query, options),
   onIndexProgress: (callback: (data: { filePath: string; status: string }) => void) => {
     const listener = (_event: any, data: any) => callback(data)
     ipcRenderer.on('index:progress', listener)

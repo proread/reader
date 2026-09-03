@@ -120,6 +120,17 @@ export function indexDocument(
   }
 }
 
+/** When a document was last (re)indexed, or null if unknown to the index. */
+export function docIndexedAt(rootDir: string, docHash: string): number | null {
+  const db = open(rootDir, false)
+  if (!db) return null
+  try {
+    const row = db.prepare('SELECT indexed FROM docs WHERE doc_hash = ?').get(docHash) as { indexed: number } | undefined
+    return row ? row.indexed : null
+  } catch { return null }
+  finally { db.close() }
+}
+
 export function removeDocument(rootDir: string, docHash: string): void {
   const db = open(rootDir, false)
   if (!db) return

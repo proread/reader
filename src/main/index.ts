@@ -700,6 +700,16 @@ ipcMain.handle('fs:unwatch', async () => {
 
 // --- Indexing IPC ---
 
+// Full-text search over the library's FTS index (same one the agent CLI uses).
+ipcMain.handle('index:search', async (_event, rootDir: string, query: string, options?: { limit?: number; doc?: string }) => {
+  const { search } = await import('./search-index')
+  try {
+    return { hits: search(rootDir, query, options || {}) }
+  } catch (err: any) {
+    return { hits: [], error: String(err?.message || err) }
+  }
+})
+
 ipcMain.handle('index:status', async (_event, rootDir: string, filePaths: string[]) => {
   return await getIndexStatusBatch(rootDir, filePaths)
 })

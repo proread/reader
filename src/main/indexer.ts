@@ -4,7 +4,7 @@ import * as path from 'path'
 import * as crypto from 'crypto'
 import { spawn } from 'child_process'
 import { getCachedStatus, getCachedExtractor, loadIndexState, recordIndexed, recordFailed } from './index_state'
-import { backfill as backfillSearchIndex } from './search-index'
+import { backfill as backfillSearchIndex, docIndexedAt, indexDocument as indexSearchDocument } from './search-index'
 import { indexEpub, epubIndexIsCurrent, INDEXER_VERSION as EPUB_INDEXER_VERSION } from './epub-indexer'
 import { indexPdf, pdfIndexIsCurrent, PdfUnreadableError, INDEXER_VERSION as PDF_INDEXER_VERSION } from './pdf-indexer'
 
@@ -81,6 +81,44 @@ const WALK_SKIP_NAMES = new Set([
   'target', 'dist', 'build', '.next',
   'Library', 'Pictures', 'Movies', // pathological if user opens $HOME
 ])
+
+// Plain-text formats that go straight into the search index without a
+// per-format extractor. Viewed markdown/org/txt files are readable as-is.
+const PLAIN_TEXT_SEARCH_EXTENSIONS = new Set(['md', 'markdown', 'org', 'txt'])
+const PLAIN_TEXT_SEARCH_MAX_BYTES = 2 * 1024 * 1024
+
+/**
+ * Index plain-text files into the FTS database. Identity is path-based
+ * ("txt-" + hash of path) so a file edit re-indexes in place; unchanged files
+ * (mtime older than their last indexing) are skipped, so re-runs are cheap.
+ */
+export async function indexPlainTextFiles(rootDir: string, allFiles: string[]): Promise<number> {
+  const files = allFiles.filter(f => PLAIN_TEXT_SEARCH_EXTENSIONS.has(getFileExtension(f)))
+  let added = 0
+  for (const filePath of files) {
+    try {
+      if (isCloudPlaceholder(filePath)) continue
+      const stat = await fsp.stat(filePath)
+      if (stat.size > PLAIN_TEXT_SEARCH_MAX_BYTES) continue
+      const docHash = 'txt-' + crypto.createHash('sha256').update(filePath).digest('hex').slice(0, 12)
+      const indexedAt = docIndexedAt(rootDir, docHash)
+      if (indexedAt !== null && indexedAt >= stat.mtimeMs) continue
+
+      const content = await fsp.readFile(filePath, 'utf-8')
+      // Paragraph blocks: coarse enough for useful snippets, fine enough that
+      // a hit points at a specific passage.
+      const blocks = content
+        .split(/\n\s*\n/)
+        .map(t => t.trim())
+        .filter(Boolean)
+        .map((text, i) => ({ blockId: `txt-${i}`, text: text.slice(0, 4000) }))
+      indexSearchDocument(rootDir, docHash, filePath, path.basename(filePath), blocks)
+      added++
+      await yieldToEventLoop()
+    } catch {}
+  }
+  return added
+}
 
 /** Recursively list all files under a directory (async, non-blocking, bounded). */
 export async function listFilesRecursive(dir: string): Promise<string[]> {
@@ -197,6 +235,15 @@ export async function backgroundIndexAll(
     const added = backfillSearchIndex(rootDir, existing)
     if (added) console.log(`[search] backfilled ${added} documents into the search index`)
   } catch {}
+
+  // Plain-text files (markdown, org, txt) never go through the heavyweight
+  // per-format indexers, but they belong in full-text search all the same.
+  try {
+    const added = await indexPlainTextFiles(rootDir, allFiles)
+    if (added) console.log(`[search] indexed ${added} plain-text files`)
+  } catch (err: any) {
+    console.error('[search] plain-text indexing failed:', err?.message)
+  }
 
   let i = 0
   const next = () => {

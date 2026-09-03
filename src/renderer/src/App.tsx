@@ -19,6 +19,229 @@ function applyTheme(theme: Theme) {
   if (theme !== 'light') el.classList.add(theme)
 }
 
+// Obsidian-style persistent search panel living in the left sidebar. Same
+// backend and query language as the palette's search mode (useLibrarySearch);
+// results grouped by document with per-file counts.
+function SearchPanel({ rootDir, onHit, query, setQuery, focusKey }: {
+  rootDir: string | null
+  onHit: (hit: SearchHit) => void
+  query: string
+  setQuery: (q: string) => void
+  focusKey: number
+}) {
+  const hits = useLibrarySearch(rootDir, query, true)
+  const inputRef = useRef<HTMLInputElement>(null)
+  useEffect(() => { inputRef.current?.focus(); inputRef.current?.select() }, [focusKey])
+
+  const groups: { filePath: string; title: string; hits: SearchHit[] }[] = []
+  for (const h of hits) {
+    const g = groups.find(g => g.filePath === h.filePath)
+    if (g) g.hits.push(h)
+    else groups.push({ filePath: h.filePath, title: h.title, hits: [h] })
+  }
+
+  return (
+    <div className="flex flex-col h-full min-h-0">
+      <div className="px-2 pt-1 pb-2 shrink-0">
+        <input
+          ref={inputRef}
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Search in files…  (path:folder)"
+          className="w-full text-xs px-2 py-1.5 rounded-md outline-none"
+          style={{ background: 'var(--background)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
+        />
+      </div>
+      <div className="flex-1 overflow-auto px-1 pb-2">
+        {query.trim().length >= 2 && groups.length === 0 && (
+          <div className="text-xs text-muted-foreground text-center py-6">No results</div>
+        )}
+        {groups.map(g => (
+          <div key={g.filePath} className="mb-1.5">
+            <div className="px-2 py-1 text-xs font-medium flex items-center justify-between gap-2">
+              <span className="truncate text-foreground" title={g.filePath}>{g.title}</span>
+              <span className="text-muted-foreground shrink-0">{g.hits.length}</span>
+            </div>
+            {g.hits.map(h => (
+              <button
+                key={`${h.docHash}:${h.blockId}`}
+                onClick={() => onHit(h)}
+                className="w-full text-left px-2 py-1 text-[11px] leading-snug rounded-sm hover:bg-accent text-muted-foreground"
+              >
+                {h.page != null && <span className="text-[10px] mr-1 opacity-70">p.{h.page}</span>}
+                {renderSnippet(h.snippet)}
+              </button>
+            ))}
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+// ⌘F in-document find over a DOM container (markdown preview, the current
+// EPUB chapter, html/text views). Matches are painted with the CSS Custom
+// Highlight API — the same mechanism the read-aloud word highlighter uses —
+// so no DOM mutation happens. PDFs don't use this (their pages are
+// virtualized out of the DOM); ⌘F there routes to a doc-scoped library search.
+function FindBar({ containerRef, onClose }: {
+  containerRef: React.RefObject<HTMLDivElement | null>
+  onClose: () => void
+}) {
+  const [q, setQ] = useState('')
+  const [idx, setIdx] = useState(0)
+  const [count, setCount] = useState(0)
+  const rangesRef = useRef<Range[]>([])
+  const inputRef = useRef<HTMLInputElement>(null)
+  useEffect(() => { inputRef.current?.focus() }, [])
+
+  const highlights: Map<string, unknown> | undefined = (CSS as any).highlights
+  const clearHighlights = () => {
+    highlights?.delete('proread-find')
+    highlights?.delete('proread-find-active')
+  }
+
+  useEffect(() => {
+    clearHighlights()
+    rangesRef.current = []
+    const root = containerRef.current
+    if (!root || q.length < 2 || !highlights) { setCount(0); setIdx(0); return }
+    const needle = q.toLowerCase()
+    const ranges: Range[] = []
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+    let node: Node | null
+    while ((node = walker.nextNode()) && ranges.length < 1000) {
+      const lower = (node.textContent || '').toLowerCase()
+      let i = 0
+      while ((i = lower.indexOf(needle, i)) !== -1 && ranges.length < 1000) {
+        const r = new Range()
+        r.setStart(node, i)
+        r.setEnd(node, i + needle.length)
+        ranges.push(r)
+        i += needle.length
+      }
+    }
+    rangesRef.current = ranges
+    setCount(ranges.length)
+    setIdx(0)
+    if (ranges.length) highlights.set('proread-find', new (window as any).Highlight(...ranges))
+  }, [q])
+
+  useEffect(() => {
+    if (!highlights) return
+    const ranges = rangesRef.current
+    if (!ranges.length) { highlights.delete('proread-find-active'); return }
+    const r = ranges[Math.min(idx, ranges.length - 1)]
+    highlights.set('proread-find-active', new (window as any).Highlight(r))
+    ;(r.startContainer.parentElement as HTMLElement | null)?.scrollIntoView({ block: 'center' })
+  }, [idx, count])
+
+  useEffect(() => () => clearHighlights(), [])
+
+  const step = (d: number) => setIdx(i => (count ? (i + d + count) % count : 0))
+
+  return (
+    <div
+      className="no-drag absolute right-4 z-40 flex items-center gap-1.5 px-2 py-1 rounded-md shadow-lg"
+      style={{ top: 48, background: 'var(--card)', color: 'var(--card-foreground)', border: '1px solid var(--border)' }}
+    >
+      <input
+        ref={inputRef}
+        value={q}
+        onChange={(e) => setQ(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') { e.preventDefault(); onClose() }
+          else if (e.key === 'Enter') { e.preventDefault(); step(e.shiftKey ? -1 : 1) }
+        }}
+        placeholder="Find in document…"
+        className="bg-transparent outline-none text-xs w-44"
+        style={{ color: 'var(--foreground)' }}
+      />
+      <span className="text-[10px] tabular-nums" style={{ color: 'var(--muted-foreground)' }}>
+        {count ? `${Math.min(idx + 1, count)}/${count}` : q.length >= 2 ? '0/0' : ''}
+      </span>
+      <button onClick={() => step(-1)} className="p-0.5 rounded hover:bg-secondary" title="Previous (⇧↩)">
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="18 15 12 9 6 15" /></svg>
+      </button>
+      <button onClick={() => step(1)} className="p-0.5 rounded hover:bg-secondary" title="Next (↩)">
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="6 9 12 15 18 9" /></svg>
+      </button>
+      <button onClick={onClose} className="p-0.5 rounded hover:bg-secondary" title="Close (Esc)">
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg>
+      </button>
+    </div>
+  )
+}
+
+// Obsidian-style tab strip for one split panel. Always visible so the + button
+// is reachable even with a single tab.
+function TabStrip({ tabs, active, onSelect, onClose, onNew, padLeft }: {
+  tabs: (OpenFile | null)[]
+  active: number
+  onSelect: (i: number) => void
+  onClose: (i: number) => void
+  onNew: () => void
+  padLeft?: number
+}) {
+  return (
+    <div
+      className="drag-region h-10 flex items-end px-2 pt-1 shrink-0"
+      style={{
+        background: 'var(--sidebar)',
+        boxShadow: 'inset 0 -1px 0 0 var(--border)',
+        ...(padLeft ? { paddingLeft: padLeft } : {}),
+      }}
+    >
+      {tabs.map((t, i) => (
+        <div
+          key={i}
+          onClick={() => onSelect(i)}
+          title={t?.path}
+          className={`no-drag group relative flex items-center gap-1 pl-3 pr-1.5 h-8 rounded-t-lg text-xs cursor-default min-w-0 max-w-[180px] ${
+            i === active ? 'text-foreground' : 'text-muted-foreground hover:text-foreground'
+          }`}
+          style={
+            i === active
+              ? {
+                  background: 'var(--background)',
+                  border: '1px solid var(--border)',
+                  borderBottom: 'none',
+                }
+              : undefined
+          }
+        >
+          {/* Inactive tabs get a divider on their right, Obsidian-style, unless
+              they sit next to the active tab. */}
+          {i !== active && i + 1 !== active && i + 1 < tabs.length && (
+            <span className="absolute right-0 top-2 bottom-2 w-px" style={{ background: 'var(--border)' }} />
+          )}
+          <span className="truncate">{t ? t.name : 'New tab'}</span>
+          <button
+            onClick={(e) => { e.stopPropagation(); onClose(i) }}
+            className={`p-0.5 rounded hover:bg-secondary shrink-0 transition-opacity ${i === active ? '' : 'opacity-0 group-hover:opacity-100'}`}
+            title="Close tab"
+          >
+            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
+            </svg>
+          </button>
+        </div>
+      ))}
+      <button
+        onClick={onNew}
+        className="no-drag p-1 mb-1 ml-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors shrink-0"
+        title="New tab"
+      >
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <line x1="12" y1="5" x2="12" y2="19" />
+          <line x1="5" y1="12" x2="19" y2="12" />
+        </svg>
+      </button>
+    </div>
+  )
+}
+
 // Sidebar toggle glyph (Obsidian-style): panel outline with the left pane
 // filled — deliberately distinct from the split-view icon's plain center line.
 function SidebarToggleIcon({ open }: { open: boolean }) {
@@ -103,7 +326,55 @@ async function addRecentFolder(path: string) {
 }
 
 // --- Command Palette ---
-type PaletteMode = 'root' | 'theme' | 'terminal-theme' | 'folder' | 'file'
+type PaletteMode = 'root' | 'theme' | 'terminal-theme' | 'folder' | 'file' | 'search'
+
+type SearchHit = {
+  docHash: string
+  title: string
+  filePath: string
+  blockId: string
+  page?: number
+  snippet: string
+  text: string
+  score: number
+}
+
+/**
+ * Shared full-text search backend for every search UI (palette mode and the
+ * sidebar panel): debounced FTS queries, a `path:foo` token that restricts
+ * hits to files whose path contains "foo", and a quoted-terms retry when the
+ * raw query is malformed FTS syntax.
+ */
+function useLibrarySearch(rootDir: string | null, rawQuery: string, active: boolean): SearchHit[] {
+  const [hits, setHits] = useState<SearchHit[]>([])
+  useEffect(() => {
+    if (!active || !rootDir) { setHits([]); return }
+    const parts = rawQuery.trim().split(/\s+/).filter(Boolean)
+    const pathTok = parts.find(p => p.toLowerCase().startsWith('path:'))?.slice(5)
+    const fts = parts.filter(p => !p.toLowerCase().startsWith('path:')).join(' ')
+    if (fts.length < 2) { setHits([]); return }
+    let cancelled = false
+    const t = setTimeout(async () => {
+      const opts = { limit: 50, ...(pathTok ? { doc: pathTok } : {}) }
+      let res = await window.electronAPI.searchLibrary(rootDir, fts, opts)
+      if (res.error) {
+        const sanitized = fts.split(/\s+/).map(w => `"${w.replace(/"/g, '')}"`).join(' ')
+        res = await window.electronAPI.searchLibrary(rootDir, sanitized, opts)
+      }
+      if (!cancelled) setHits(res.hits || [])
+    }, 200)
+    return () => { cancelled = true; clearTimeout(t) }
+  }, [rootDir, rawQuery, active])
+  return hits
+}
+
+/** Bold the «marked» fragments FTS snippets use for the matched terms. */
+function renderSnippet(snippet: string): React.ReactNode {
+  const parts = snippet.split(/«([^»]*)»/)
+  return parts.map((p, i) =>
+    i % 2 ? <span key={i} style={{ fontWeight: 600, color: 'var(--foreground)' }}>{p}</span> : p
+  )
+}
 
 interface PaletteItem {
   id: string
@@ -137,6 +408,8 @@ function CommandPalette({
   toggleTerminalThemeFollow,
   openBrowser,
   openSettings,
+  openNewTab,
+  onSearchHit,
 }: {
   open: boolean
   onClose: () => void
@@ -162,6 +435,8 @@ function CommandPalette({
   toggleTerminalThemeFollow: () => void
   openBrowser: (url?: string) => void
   openSettings: () => void
+  openNewTab: () => void
+  onSearchHit: (hit: SearchHit) => void
 }) {
   const [query, setQuery] = useState('')
   const [selectedIndex, setSelectedIndex] = useState(0)
@@ -175,6 +450,10 @@ function CommandPalette({
     }
   }, [open, mode])
 
+  // Full-text search mode shares its backend with the sidebar SearchPanel.
+  const searchHits = useLibrarySearch(rootDir, query, open && mode === 'search')
+  useEffect(() => { if (mode === 'search') setSelectedIndex(0) }, [searchHits, mode])
+
   if (!open) return null
 
   const items: PaletteItem[] = []
@@ -182,6 +461,7 @@ function CommandPalette({
   if (mode === 'root') {
     items.push(
       { id: 'open-file', label: 'Open File', detail: '⌘P', action: () => { setMode('file'); setQuery('') } },
+      { id: 'search', label: 'Search in Files', detail: 'Full-text (⌘⇧F opens the sidebar panel)', action: () => { setMode('search'); setQuery('') } },
       { id: 'open-browser', label: 'Open Browser', detail: 'Browse the web (logins persist)', action: () => { openBrowser(); onClose() } },
       { id: 'theme', label: 'Change Theme', detail: `Current: ${theme}`, action: () => { setMode('theme'); setQuery('') } },
       { id: 'terminal-theme', label: 'Change Terminal Theme', detail: `Current: ${terminalThemeId}${terminalThemeFollow ? ' (auto)' : ''}`, action: () => { setMode('terminal-theme'); setQuery('') } },
@@ -199,8 +479,9 @@ function CommandPalette({
       { id: 'toggle-sidebar', label: leftCollapsed ? 'Show File Tree' : 'Hide File Tree', detail: '⌘B', action: () => { toggleLeft(); onClose() } },
       { id: 'toggle-agent', label: rightCollapsed ? 'Show Agent Panel' : 'Hide Agent Panel', detail: '⌘L', action: () => { toggleRight(); onClose() } },
       { id: 'toggle-zen', label: zenMode ? 'Disable Zen Mode' : 'Enable Zen Mode', detail: '⌘K Z', action: () => { toggleZen(); onClose() } },
-      { id: 'terminal-fullscreen', label: 'Terminal Fullscreen', detail: '⌘⇧F', action: () => { toggleTerminalFullscreen(); onClose() } },
+      { id: 'terminal-fullscreen', label: 'Terminal Fullscreen', detail: '⌘⇧J', action: () => { toggleTerminalFullscreen(); onClose() } },
       { id: 'settings', label: 'Open Settings', detail: 'API keys and global options', action: () => { openSettings(); onClose() } },
+      { id: 'new-tab', label: 'New Tab', detail: 'In the active panel (middle-click a file opens it in a new tab)', action: () => { openNewTab(); onClose() } },
     )
   } else if (mode === 'file') {
     const viewable = allFiles.filter(f => getFileType(f.split('/').pop() || '') !== null)
@@ -257,10 +538,21 @@ function CommandPalette({
       })
     }
     items.push({ id: 'open-new', label: 'Open New Folder...', action: () => { onClose(); openNewFolder() } })
+  } else if (mode === 'search') {
+    for (const hit of searchHits) {
+      const rel = rootDir && hit.filePath.startsWith(rootDir) ? hit.filePath.slice(rootDir.length + 1) : hit.filePath
+      items.push({
+        id: `${hit.docHash}:${hit.blockId}`,
+        label: `${hit.title}${hit.page ? ` · p.${hit.page}` : ''}`,
+        detail: `${hit.snippet}  —  ${rel}`,
+        action: () => { onSearchHit(hit); onClose() },
+      })
+    }
   }
 
   const q = query.toLowerCase()
-  const filtered = q ? items.filter(i => i.label.toLowerCase().includes(q) || (i.detail || '').toLowerCase().includes(q)) : items
+  // Search results are already filtered server-side; don't re-filter them.
+  const filtered = mode === 'search' ? items : q ? items.filter(i => i.label.toLowerCase().includes(q) || (i.detail || '').toLowerCase().includes(q)) : items
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Escape') {
@@ -283,7 +575,7 @@ function CommandPalette({
     setSelectedIndex(0)
   }
 
-  const title = mode === 'root' ? '' : mode === 'file' ? '' : mode === 'theme' ? 'Theme' : mode === 'terminal-theme' ? 'Terminal Theme' : 'Switch Folder'
+  const title = mode === 'root' ? '' : mode === 'file' ? '' : mode === 'search' ? 'Search' : mode === 'theme' ? 'Theme' : mode === 'terminal-theme' ? 'Terminal Theme' : 'Switch Folder'
 
   // Use inline styles with CSS vars so it works in all themes
   return (
@@ -331,7 +623,7 @@ function CommandPalette({
             value={query}
             onChange={handleQueryChange}
             onKeyDown={handleKeyDown}
-            placeholder={mode === 'root' ? 'Type a command...' : mode === 'file' ? 'Search files by name...' : 'Filter...'}
+            placeholder={mode === 'root' ? 'Type a command...' : mode === 'file' ? 'Search files by name...' : mode === 'search' ? 'Search in files…  (path:folder restricts)' : 'Filter...'}
             style={{
               flex: 1, background: 'transparent', fontSize: 13,
               color: 'var(--foreground)',
@@ -940,10 +1232,77 @@ export default function App() {
   const [pendingCitationTarget, setPendingCitationTarget] = useState<PendingCitationTarget | null>(null)
   const [epubCitationTarget, setEpubCitationTarget] = useState<EpubCitationTarget | undefined>(undefined)
 
+  // Obsidian-style tabs, one list per split panel. openFile/openFile2 remain
+  // the single source of truth for what's showing — a tab list just remembers
+  // the other buffers, and sync effects below mirror the active file into the
+  // active tab slot. Opening a file therefore replaces the active tab unless
+  // a new tab was appended first (⌘-click in the tree, palette, + button).
+  const [tabs1, setTabs1] = useState<(OpenFile | null)[]>([null])
+  const [activeTab1, setActiveTab1] = useState(0)
+  const [tabs2, setTabs2] = useState<(OpenFile | null)[]>([null])
+  const [activeTab2, setActiveTab2] = useState(0)
+
+  // Left sidebar: file tree or the persistent search panel
+  const [sidebarView, setSidebarView] = useState<'files' | 'search'>('files')
+  const [sidebarSearchQuery, setSidebarSearchQuery] = useState('')
+  const [sidebarSearchFocusKey, setSidebarSearchFocusKey] = useState(0)
+  const openSidebarSearch = useCallback((prefill?: string) => {
+    setLeftCollapsed(false)
+    setSidebarView('search')
+    if (prefill !== undefined) setSidebarSearchQuery(prefill)
+    setSidebarSearchFocusKey(k => k + 1)
+  }, [])
+
+  // In-document find bar (⌘F) over panel 1's viewer content
+  const [findOpen, setFindOpen] = useState(false)
+  useEffect(() => { setFindOpen(false) }, [openFile?.path])
+
   // MRU buffer list (most recently used first)
   const [mruBuffers, setMruBuffers] = useState<OpenFile[]>([])
   const [bufferSwitcherOpen, setBufferSwitcherOpen] = useState(false)
   const [bufferSwitcherIndex, setBufferSwitcherIndex] = useState(0)
+
+  // Mirror the active file into the active tab slot (see tab state above).
+  useEffect(() => {
+    setTabs1(prev => (prev[activeTab1] === openFile ? prev : prev.map((t, i) => (i === activeTab1 ? openFile : t))))
+  }, [openFile, activeTab1])
+  useEffect(() => {
+    setTabs2(prev => (prev[activeTab2] === openFile2 ? prev : prev.map((t, i) => (i === activeTab2 ? openFile2 : t))))
+  }, [openFile2, activeTab2])
+
+  const selectTab = useCallback((panel: 1 | 2, i: number) => {
+    if (panel === 2) { setActiveTab2(i); setOpenFile2(tabs2[i] ?? null) }
+    else { setActiveTab1(i); setOpenFile(tabs1[i] ?? null) }
+  }, [tabs1, tabs2])
+
+  /** Append an empty tab to a panel (defaults to the active one) and focus it. */
+  const newTab = useCallback((panel?: 1 | 2) => {
+    const p = panel ?? (splitView && activePanel === 2 ? 2 : 1)
+    if (p === 2) { setActiveTab2(tabs2.length); setTabs2(t => [...t, null]); setOpenFile2(null) }
+    else { setActiveTab1(tabs1.length); setTabs1(t => [...t, null]); setOpenFile(null) }
+    return p
+  }, [splitView, activePanel, tabs1.length, tabs2.length])
+
+  const closeTab = useCallback((panel: 1 | 2, i: number) => {
+    const tabs = panel === 2 ? tabs2 : tabs1
+    const active = panel === 2 ? activeTab2 : activeTab1
+    const setTabs = panel === 2 ? setTabs2 : setTabs1
+    const setActive = panel === 2 ? setActiveTab2 : setActiveTab1
+    const setFile = panel === 2 ? setOpenFile2 : setOpenFile
+    const next = tabs.filter((_, j) => j !== i)
+    if (next.length === 0) { setTabs([null]); setActive(0); setFile(null); return }
+    let a = active
+    if (i < a) a -= 1
+    else if (i === a) a = Math.min(i, next.length - 1)
+    setTabs(next)
+    setActive(a)
+    if (i === active) setFile(next[a] ?? null)
+  }, [tabs1, tabs2, activeTab1, activeTab2])
+
+  const resetTabs = useCallback(() => {
+    setTabs1([null]); setActiveTab1(0)
+    setTabs2([null]); setActiveTab2(0)
+  }, [])
 
   // Theme state
   const [theme, setTheme] = useState<Theme>(() => {
@@ -1122,8 +1481,28 @@ export default function App() {
         setRightCollapsed(prev => !prev)
       } else if (mod && e.shiftKey && e.key.toLowerCase() === 'f') {
         e.preventDefault()
+        openSidebarSearch()
+      } else if (mod && !e.shiftKey && e.key.toLowerCase() === 'f') {
+        // ⌘F: in-document find. CodeMirror and xterm own their focused ⌘F.
+        const el = document.activeElement as HTMLElement | null
+        if (el?.closest('.cm-editor') || el?.closest('.xterm')) return
+        e.preventDefault()
+        const f = splitView && activePanel === 2 ? openFile2 : openFile
+        if (!f) return
+        if (f.type === 'pdf') {
+          // Virtualized pages make DOM find unreliable; a doc-scoped library
+          // search deep-links to the exact block instead.
+          openSidebarSearch(`path:${f.name} `)
+        } else {
+          setFindOpen(true)
+        }
+      } else if (mod && e.shiftKey && e.key.toLowerCase() === 'j') {
+        e.preventDefault()
         toggleTerminalFullscreen()
       } else if (mod && !e.shiftKey && e.key.toLowerCase() === 't') {
+        e.preventDefault()
+        newTab()
+      } else if (mod && !e.shiftKey && e.key.toLowerCase() === 'j') {
         e.preventDefault()
         const terminalFocused = !!(document.activeElement as HTMLElement | null)?.closest('.xterm')
         if (terminalFocused) {
@@ -1150,7 +1529,7 @@ export default function App() {
       window.removeEventListener('keydown', handleKeyDown)
       window.removeEventListener('keyup', handleKeyUp)
     }
-  }, [paletteOpen, openPalette, closePalette, bufferSwitcherOpen, bufferSwitcherIndex, mruBuffers, selectBuffer, toggleTerminalFullscreen])
+  }, [paletteOpen, openPalette, closePalette, bufferSwitcherOpen, bufferSwitcherIndex, mruBuffers, selectBuffer, toggleTerminalFullscreen, newTab, openSidebarSearch, splitView, activePanel, openFile, openFile2])
 
   // Panel widths
   const [leftWidth, setLeftWidth] = useState(240)
@@ -1272,17 +1651,21 @@ export default function App() {
     if (path) {
       setRootDir(path)
       setOpenFile(null)
+      setOpenFile2(null)
+      resetTabs()
       addRecentFolder(path)
     }
-  }, [])
+  }, [resetTabs])
 
   const switchToFolder = useCallback((path: string) => {
     setRootDir(path)
     setOpenFile(null)
+    setOpenFile2(null)
+    resetTabs()
     addRecentFolder(path)
-  }, [])
+  }, [resetTabs])
 
-  const handleFileSelect = useCallback(async (path: string, name: string) => {
+  const handleFileSelect = useCallback(async (path: string, name: string, opts?: { newTab?: boolean }) => {
     const type = getFileType(name)
     if (!type) return
 
@@ -1298,6 +1681,7 @@ export default function App() {
         const data = JSON.parse(json)
         const weblinkType = data.type === 'youtube' ? 'youtube' : 'web-article'
         const file = { path, name: data.title || name, type: weblinkType, weblinkData: data }
+        if (opts?.newTab) newTab()
         if (splitView && activePanel === 2) {
           setOpenFile2(file as any)
         } else {
@@ -1313,6 +1697,7 @@ export default function App() {
     }
 
     const file = { path, name, type }
+    if (opts?.newTab) newTab()
     if (splitView && activePanel === 2) {
       setOpenFile2(file)
     } else {
@@ -1323,7 +1708,7 @@ export default function App() {
       const filtered = prev.filter(f => f.path !== path)
       return [file, ...filtered].slice(0, 20)
     })
-  }, [splitView, activePanel])
+  }, [splitView, activePanel, newTab])
 
   // The embedded browser's WebContentsView draws above the renderer DOM, so
   // hide it while any overlay (palette, buffer switcher, settings) is open.
@@ -1612,6 +1997,17 @@ export default function App() {
     })
   }, [applyCitationTarget, rootDir, openFile, openFileRecordingHistory])
 
+  // A search hit on an indexed document (pdf/epub/url) can deep-link to the
+  // exact block via the citation machinery; plain-text hits just open the file.
+  const handleSearchHit = useCallback((hit: SearchHit) => {
+    const name = hit.filePath.split('/').pop() || hit.filePath
+    if (hit.docHash.startsWith('txt-')) {
+      handleFileSelect(hit.filePath, name)
+    } else {
+      handleCitationClick(hit.docHash, hit.blockId)
+    }
+  }, [handleFileSelect, handleCitationClick])
+
   // --- Resize logic ---
   const handleLeftResize = useCallback((e: React.MouseEvent) => {
     e.preventDefault()
@@ -1640,7 +2036,7 @@ export default function App() {
     const startWidth = rightWidth
 
     const onMove = (ev: MouseEvent) => {
-      const newWidth = Math.max(300, Math.min(900, startWidth - (ev.clientX - startX)))
+      const newWidth = Math.max(300, Math.min(window.innerWidth - 200, startWidth - (ev.clientX - startX)))
       setRightWidth(newWidth)
     }
     const onUp = () => {
@@ -1778,6 +2174,8 @@ export default function App() {
         toggleTerminalThemeFollow={() => setTerminalThemeFollow(prev => !prev)}
         openBrowser={openBrowser}
         openSettings={() => setSettingsOpen(true)}
+        openNewTab={() => newTab()}
+        onSearchHit={handleSearchHit}
       />
 
       {/* Left panel — File Tree (collapsible). When collapsed the rail
@@ -1785,10 +2183,23 @@ export default function App() {
           top-left of the center panel instead (see below). */}
       {!leftCollapsed && (
         <>
-          <div className={`flex flex-col border-r zen-fadeable${panelsFaded ? ' zen-faded' : ''}`} style={{ width: leftWidth, background: 'var(--sidebar)' }}>
+          <div className={`flex flex-col zen-fadeable${panelsFaded ? ' zen-faded' : ''}`} style={{ width: leftWidth, background: 'var(--sidebar)' }}>
             <div className="drag-region h-10 flex items-center px-3 shrink-0 justify-between">
               <div className="pl-16" />
               <div className="no-drag flex items-center gap-0.5">
+                <button
+                  onClick={() => {
+                    if (sidebarView === 'search') setSidebarView('files')
+                    else openSidebarSearch()
+                  }}
+                  className={`p-1 rounded hover:bg-secondary transition-colors ${sidebarView === 'search' ? 'bg-secondary text-foreground' : 'text-muted-foreground hover:text-foreground'}`}
+                  title="Search in files (⌘⇧F)"
+                >
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <circle cx="11" cy="11" r="8" />
+                    <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                  </svg>
+                </button>
                 <button
                   onClick={() => rootDir && setUrlInputOpen(true)}
                   className="p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
@@ -1849,8 +2260,16 @@ export default function App() {
               </div>
             </div>
 
-            <div className="flex-1 overflow-auto">
-              {rootDir ? (
+            <div className="flex-1 overflow-auto border-r">
+              {rootDir && sidebarView === 'search' ? (
+                <SearchPanel
+                  rootDir={rootDir}
+                  onHit={handleSearchHit}
+                  query={sidebarSearchQuery}
+                  setQuery={setSidebarSearchQuery}
+                  focusKey={sidebarSearchFocusKey}
+                />
+              ) : rootDir ? (
                 <FileTree rootDir={rootDir} onFileSelect={handleFileSelect} indexStatus={indexStatus} refreshKey={treeRefreshKey} onCreateKmap={handleCreateKmapFromDoc} />
               ) : (
                 <div className="flex flex-col items-center justify-center h-full gap-3 p-4">
@@ -1869,11 +2288,14 @@ export default function App() {
 
           </div>
 
-          {/* Left resize handle */}
+          {/* Left resize handle. Top 40px painted sidebar-color so the tab-bar
+              row runs unbroken across the panel seams. */}
           <div
             className={`w-1 cursor-col-resize hover:bg-primary/20 transition-colors shrink-0 zen-fadeable${panelsFaded ? ' zen-faded' : ''}`}
             onMouseDown={handleLeftResize}
-          />
+          >
+            <div className="h-10 pointer-events-none" style={{ background: 'var(--sidebar)' }} />
+          </div>
         </>
       )}
 
@@ -1885,10 +2307,20 @@ export default function App() {
           onMouseLeave={() => setCursorInCenter(false)}
         >
         <div
-          className={`flex-1 flex flex-col min-w-0 relative${leftCollapsed ? ' left-rail-hidden' : ''}`}
+          className="flex-1 flex flex-col min-w-0 relative"
           onMouseDown={() => splitView && setActivePanel(1)}
           style={splitView && activePanel === 1 ? { boxShadow: 'inset 0 2px 0 0 var(--primary)' } : undefined}
         >
+          {(
+            <TabStrip
+              tabs={tabs1}
+              active={activeTab1}
+              onSelect={(i) => selectTab(1, i)}
+              onClose={(i) => closeTab(1, i)}
+              onNew={() => newTab(1)}
+              padLeft={leftCollapsed ? 112 : undefined}
+            />
+          )}
           {/* Drag region for files without their own toolbar (PDF and EPUB have their own) */}
           {(!openFile || (openFile.type !== 'pdf' && openFile.type !== 'epub' && openFile.type !== 'web-article' && openFile.type !== 'youtube')) && (
             <div className="drag-region h-10 flex items-center justify-between px-4 shrink-0">
@@ -1991,6 +2423,7 @@ export default function App() {
               when the rail is hidden. Rendered LAST in panel 1 because
               Electron resolves app-region drag hit-testing by DOM order, not
               z-index — earlier no-drag elements lose to later drag toolbars. */}
+          {findOpen && <FindBar containerRef={mainAreaRef} onClose={() => setFindOpen(false)} />}
           {leftCollapsed && (
             <button
               onClick={() => setLeftCollapsed(false)}
@@ -2010,6 +2443,15 @@ export default function App() {
               onMouseDown={() => setActivePanel(2)}
               style={activePanel === 2 ? { boxShadow: 'inset 0 2px 0 0 var(--primary)' } : undefined}
             >
+              {(
+                <TabStrip
+                  tabs={tabs2}
+                  active={activeTab2}
+                  onSelect={(i) => selectTab(2, i)}
+                  onClose={(i) => closeTab(2, i)}
+                  onNew={() => newTab(2)}
+                />
+              )}
               {(!openFile2 || (openFile2.type !== 'pdf' && openFile2.type !== 'epub' && openFile2.type !== 'web-article' && openFile2.type !== 'youtube')) && (
                 <div className="drag-region h-10 flex items-center justify-between px-4 shrink-0">
                   <span className="no-drag text-sm font-medium truncate">
@@ -2037,7 +2479,7 @@ export default function App() {
                     </div>
                   )}
                   <button
-                    onClick={() => { setSplitView(false); setOpenFile2(null); setActivePanel(1) }}
+                    onClick={() => { setSplitView(false); setOpenFile2(null); setTabs2([null]); setActiveTab2(0); setActivePanel(1) }}
                     className="no-drag p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
                     title="Close panel 2"
                   >
@@ -2061,7 +2503,7 @@ export default function App() {
                   mdViewMode={mdViewMode}
                   kmapViewMode={kmapViewMode}
                   onCitationClick={handleCitationClick}
-                  onClose={() => { setSplitView(false); setOpenFile2(null); setActivePanel(1) }}
+                  onClose={() => { setSplitView(false); setOpenFile2(null); setTabs2([null]); setActiveTab2(0); setActivePanel(1) }}
                   rootDir={rootDir || undefined}
                 />
               </div>
@@ -2075,18 +2517,20 @@ export default function App() {
           The panel is always mounted (hidden via CSS when collapsed) so the
           terminal PTY and chat state survive collapsing with ⌘L. */}
       {rightCollapsed && (
-        <div className={`flex flex-col items-center border-l shrink-0 zen-fadeable${panelsFaded ? ' zen-faded' : ''}`} style={{ width: 36, background: 'var(--sidebar)' }}>
+        <div className={`flex flex-col shrink-0 zen-fadeable${panelsFaded ? ' zen-faded' : ''}`} style={{ width: 36, background: 'var(--sidebar)' }}>
           <div className="drag-region h-10 w-full shrink-0" />
-          <button
-            onClick={() => setRightCollapsed(false)}
-            className="no-drag p-1.5 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
-            title="Show agent panel (⌘L)"
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <rect x="3" y="3" width="18" height="18" rx="2" />
-              <line x1="15" y1="3" x2="15" y2="21" />
-            </svg>
-          </button>
+          <div className="flex-1 w-full flex flex-col items-center border-l">
+            <button
+              onClick={() => setRightCollapsed(false)}
+              className="no-drag p-1.5 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
+              title="Show agent panel (⌘L)"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <rect x="3" y="3" width="18" height="18" rx="2" />
+                <line x1="15" y1="3" x2="15" y2="21" />
+              </svg>
+            </button>
+          </div>
         </div>
       )}
       {/* Right resize handle (hidden when center is collapsed since right fills the space) */}
@@ -2094,11 +2538,13 @@ export default function App() {
         <div
           className={`w-1 cursor-col-resize hover:bg-primary/20 transition-colors shrink-0 zen-fadeable${panelsFaded ? ' zen-faded' : ''}`}
           onMouseDown={handleRightResize}
-        />
+        >
+          <div className="h-10 pointer-events-none" style={{ background: 'var(--sidebar)' }} />
+        </div>
       )}
 
           <div
-            className={`flex flex-col border-l h-full zen-fadeable${panelsFaded ? ' zen-faded' : ''}`}
+            className={`flex flex-col h-full zen-fadeable${panelsFaded ? ' zen-faded' : ''}`}
             style={{
               background: 'var(--sidebar)',
               display: rightCollapsed && !terminalFullscreen ? 'none' : 'flex',
@@ -2127,7 +2573,7 @@ export default function App() {
               </div>
 
             </div>
-            <div style={{ flex: 1, minHeight: 0, overflow: 'hidden', display: 'flex', justifyContent: 'center' }}>
+            <div style={{ flex: 1, minHeight: 0, overflow: 'hidden', display: 'flex', justifyContent: 'center', borderLeft: '1px solid var(--border)' }}>
               <div style={{ width: '100%', maxWidth: centerCollapsed ? 768 : undefined, height: '100%', display: 'flex', flexDirection: 'column' }}>
               <div style={terminalFullscreen ? {
                 display: 'block',

@@ -41,6 +41,23 @@ interface ElectronAPI {
   listAllFiles: (rootDir: string) => Promise<string[]>
   regenerateAgentFiles: (rootDir: string) => Promise<{ ok: boolean }>
   getIndexStatus: (rootDir: string, filePaths: string[]) => Promise<Record<string, string>>
+  searchLibrary: (
+    rootDir: string,
+    query: string,
+    options?: { limit?: number; doc?: string }
+  ) => Promise<{
+    hits: Array<{
+      docHash: string
+      title: string
+      filePath: string
+      blockId: string
+      page?: number
+      snippet: string
+      text: string
+      score: number
+    }>
+    error?: string
+  }>
   onIndexProgress: (callback: (data: { filePath: string; status: string }) => void) => () => void
   onIndexComplete: (callback: (data: { filePath: string }) => void) => () => void
   getFileHash: (filePath: string) => Promise<string | null>

@@ -699,7 +699,7 @@ export function EpubViewer({ filePath, fileName, rootDir, onClose, sendAgentMess
   return (
     <div className="h-full flex flex-col">
       {/* Toolbar */}
-      <div className="drag-region h-10 flex items-center justify-between px-4 bg-card shrink-0">
+      <div className="drag-region h-8 flex items-center justify-between px-4 bg-card shrink-0">
         <div className="no-drag flex items-center gap-2 min-w-0">
           {/* Same place as the PDF viewer's: books opened from a note need a
               way back, and this toolbar replaces the panel header that

@@ -19,7 +19,8 @@ interface TreeNode {
 }
 
 // All file icons are monochrome line glyphs drawn in currentColor — the tree
-// stays quiet and file identity comes from the glyph shape, not hue.
+// stays quiet and file identity comes from the glyph shape, not hue. The one
+// exception is the PDF icon's Acrobat-red tint (see PdfIcon).
 const iconStyle: CSSProperties = { display: 'inline-block', verticalAlign: 'middle', position: 'relative', top: '-1px' }
 
 function YouTubeIcon() {
@@ -31,11 +32,24 @@ function YouTubeIcon() {
   )
 }
 
+// Acrobat-style: file with a bold PDF label, tinted toward Acrobat red — the
+// one deliberate color exception in the pack, because PDFs dominate a reading
+// library and deserve at-a-glance identity.
 function PdfIcon() {
   return (
-    <svg viewBox="0 0 24 24" width="13" height="13" style={iconStyle} fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+    <svg viewBox="0 0 24 24" width="15" height="15" style={{ ...iconStyle, color: 'color-mix(in srgb, #e5484d 72%, var(--muted-foreground))' }} fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
       <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
       <polyline points="14 2 14 8 20 8" />
+      <text x="12" y="19.5" textAnchor="middle" fontSize="9" fontWeight="900" fill="currentColor" stroke="none" style={{ letterSpacing: '-0.4px' }} fontFamily="ui-sans-serif, system-ui, sans-serif">PDF</text>
+    </svg>
+  )
+}
+
+function CodeIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="13" height="13" style={iconStyle} fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+      <polyline points="8 6 3 12 8 18" />
+      <polyline points="16 6 21 12 16 18" />
     </svg>
   )
 }
@@ -110,7 +124,9 @@ function LinkIcon() {
   )
 }
 
-type FileIconResult = { component: 'pdf' | 'youtube' | 'epub' | 'markdown' | 'graph' | 'globe' | 'doc' | 'folder' | 'link' }
+type FileIconResult = { component: 'pdf' | 'youtube' | 'epub' | 'markdown' | 'graph' | 'globe' | 'doc' | 'folder' | 'link' | 'code' }
+
+const CODE_EXTENSIONS = new Set(['py', 'js', 'ts', 'tsx', 'jsx', 'json', 'jsonc', 'yaml', 'yml', 'toml', 'sh', 'zsh', 'bash', 'rb', 'go', 'rs', 'c', 'h', 'cpp', 'java', 'css', 'sql', 'r'])
 
 function getFileIcon(name: string, isProread: boolean, weblinkType?: string): FileIconResult {
   if (isProread) return { component: 'folder' }
@@ -122,7 +138,9 @@ function getFileIcon(name: string, isProread: boolean, weblinkType?: string): Fi
     case 'md': case 'markdown': return { component: 'markdown' }
     case 'kmap': return { component: 'graph' }
     case 'weblink': return weblinkType === 'youtube' ? { component: 'youtube' } : { component: 'link' }
-    default: return { component: 'doc' }
+    default:
+      if (ext && CODE_EXTENSIONS.has(ext)) return { component: 'code' }
+      return { component: 'doc' }
   }
 }
 
@@ -137,6 +155,7 @@ function FileIcon({ icon }: { icon: FileIconResult }) {
       case 'globe': return <GlobeIcon />
       case 'folder': return <FolderIcon />
       case 'link': return <LinkIcon />
+      case 'code': return <CodeIcon />
       default: return <DocIcon />
     }
   })()
@@ -541,10 +560,26 @@ function DirectoryNode({
   const handleRename = async (targetNode: TreeNode, newName: string | null) => {
     setRenamingPath(null)
     if (!newName) return
+    // A weblink's extension is what makes it openable — re-attach it when the
+    // typed name drops it (renaming a YouTube video shouldn't require knowing
+    // about .weblink).
+    let finalName = newName
+    if (/\.weblink$/i.test(targetNode.name) && !/\.weblink$/i.test(newName)) {
+      finalName = `${newName}.weblink`
+    }
     const dir = targetNode.path.substring(0, targetNode.path.lastIndexOf('/'))
-    const newPath = dir + '/' + newName
+    const newPath = dir + '/' + finalName
     const result = await window.electronAPI.rename(targetNode.path, newPath)
     if (result.ok) {
+      // The viewer and tabs show a weblink's JSON `title`, not its filename —
+      // keep it in sync so the rename is visible everywhere.
+      if (/\.weblink$/i.test(finalName)) {
+        try {
+          const data = JSON.parse(await window.electronAPI.readTextFile(newPath))
+          data.title = finalName.replace(/\.weblink$/i, '')
+          await window.electronAPI.writeTextFile(newPath, JSON.stringify(data, null, 2))
+        } catch {}
+      }
       loadChildren()
     }
   }

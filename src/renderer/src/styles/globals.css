@@ -212,6 +212,12 @@ body {
   color: inherit;
 }
 
+/* Auto-hidden top bar sliding in on hover, Chrome-fullscreen style */
+@keyframes proread-bar-slide {
+  from { transform: translateY(-100%); opacity: 0.5; }
+  to { transform: translateY(0); opacity: 1; }
+}
+
 /* Zen mode: fade left/right panels when cursor is idle in center */
 .zen-fadeable {
   transition: opacity 300ms ease;

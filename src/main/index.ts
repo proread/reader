@@ -19,6 +19,15 @@ import { addAnnotation, updateAnnotation, deleteAnnotation, type AnnotationInput
 // hunt the leak that causes OOM ~5min after launch on big libraries.
 app.commandLine.appendSwitch('js-flags', '--max-old-space-size=4096')
 
+// Test runs get their own userData (settings.json, settings.db, localStorage):
+// sharing the real profile made tests config-dependent and let them touch real
+// API keys and preferences. A test can pre-seed the dir to exercise a config.
+if (process.env.LOCAL_READER_E2E === '1') {
+  const dir = process.env.LOCAL_READER_E2E_USER_DATA
+    || fs.mkdtempSync(join(require('os').tmpdir(), 'proread-e2e-userdata-'))
+  app.setPath('userData', dir)
+}
+
 // Local-only crash dumps (no upload). Saves to ~/Library/Application Support/
 // Proread/Crashpad/ — gives us a symbolicated minidump for the next SIGTRAP
 // instead of the nearest-symbol guesswork we get from macOS's bundled report.

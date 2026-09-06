@@ -61,11 +61,19 @@ interface PDFViewerProps {
   onToggleSpeech?: () => void
   /** A region was drawn on a page (bbox normalized to the rendered page). */
   onRegionSelected?: (page: number, bbox: { x: number; y: number; width: number; height: number }) => void
+  /** Open this document at a page in a new tab (⌘-click on an internal link). */
+  onOpenPageInNewTab?: (page: number) => void
+  /** Open at this page instead of the remembered position (new-tab links). */
+  initialPage?: number
   highlightPageNumber?: number
   highlightRequestId?: number
   onClose?: () => void
   onGoBack?: () => void
   canGoBack?: boolean
+  onGoForward?: () => void
+  canGoForward?: boolean
+  /** An in-document jump (link/outline/page-entry) is about to happen; reports the source page. */
+  onJump?: (fromPage: number) => void
 }
 
 const PAGE_BUFFER = 3
@@ -237,7 +245,7 @@ function MenuItem({ label, checked, onClick, testId }: { label: string; checked?
   )
 }
 
-export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, highlightBboxes, highlightPageNumber, highlightRequestId, annotationHighlights, onAnnotationClick, onToggleNotes, onToggleSpeech, onRegionSelected, onClose, onGoBack, canGoBack }: PDFViewerProps) {
+export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, highlightBboxes, highlightPageNumber, highlightRequestId, annotationHighlights, onAnnotationClick, onToggleNotes, onToggleSpeech, onRegionSelected, onClose, onGoBack, canGoBack, onGoForward, canGoForward, onJump, onOpenPageInNewTab, initialPage }: PDFViewerProps) {
   // Region capture: figures, tables and equations can't be highlighted as
   // text, so they're marked by drawing a rectangle over the rendered page.
   const [regionMode, setRegionMode] = useState(false)
@@ -273,7 +281,10 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
   // means "looked, couldn't find it" — falls back to the block bbox.
   const [tightRects, setTightRects] = useState<Map<string, BboxHighlight[] | null>>(new Map())
 
-  const fileUrl = `file://${filePath}`
+  // Encode each path segment: a raw `#` in a filename would otherwise start
+  // the URL fragment and truncate the path ("#333 Red Bull….pdf" loaded the
+  // Downloads directory). encodeURIComponent also covers `?` and `%`.
+  const fileUrl = `file://${filePath.split('/').map(encodeURIComponent).join('/')}`
 
   // Cloud-only file? Then "loading" is really the provider downloading it,
   // which can take a while — say so instead of a generic message.
@@ -437,7 +448,9 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
       setOutline(null)
       pdf.getOutline?.().then((o: OutlineNode[] | null) => setOutline(o || [])).catch(() => setOutline([]))
       const saved = loadPosition(filePath)
-      const startPage = saved?.page && saved.page >= 1 && saved.page <= total ? saved.page : 1
+      const startPage = initialPage && initialPage >= 1 && initialPage <= total
+        ? initialPage
+        : saved?.page && saved.page >= 1 && saved.page <= total ? saved.page : 1
       setCurrentPage(startPage)
       setPageInput(String(startPage))
       onPageChange?.(startPage, total)
@@ -467,7 +480,7 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
         setTimeout(tryScroll, 50)
       }
     },
-    [onPageChange, onDocumentReady]
+    [onPageChange, onDocumentReady, initialPage]
   )
 
   const onFirstPageLoad = useCallback(({ width, height }: { width: number; height: number }) => {
@@ -555,8 +568,11 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
     return () => clearTimeout(retry)
   }, [annotationHighlights, resolveTightRectsForPage])
 
-  const goToPage = useCallback((page: number) => {
+  const goToPage = useCallback((page: number, opts?: { record?: boolean }) => {
     const target = Math.max(1, Math.min(numPages, page))
+    // Deliberate jumps (links, outline, typed page numbers) record the source
+    // page for per-tab back history; ±1 stepping doesn't.
+    if (opts?.record && onJump && target !== currentPageRef.current) onJump(currentPageRef.current)
     setCurrentPage(target)
     setPageInput(String(target))
     onPageChange?.(target, numPages)
@@ -594,12 +610,12 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
       }
     }
     setTimeout(settle, 50)
-  }, [numPages, onPageChange])
+  }, [numPages, onPageChange, onJump])
 
   const handlePageInputSubmit = (e: React.FormEvent) => {
     e.preventDefault()
     const page = parseInt(pageInput, 10)
-    if (!isNaN(page)) goToPage(page)
+    if (!isNaN(page)) goToPage(page, { record: true })
   }
 
   // Resolve an outline entry's `dest` (same shape as an in-PDF link target —
@@ -611,7 +627,7 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
       const resolved = typeof dest === 'string' ? await pdfDocRef.current.getDestination(dest) : dest
       if (!resolved) return
       const pageIndex = await pdfDocRef.current.getPageIndex(resolved[0])
-      goToPage(pageIndex + 1)
+      goToPage(pageIndex + 1, { record: true })
     } catch {}
   }, [goToPage])
 
@@ -722,13 +738,30 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
                 </svg>
               </button>
             )}
-            {canGoBack && onGoBack && (
+            {onGoBack && (
               <button
                 onClick={onGoBack}
-                className="p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors shrink-0"
-                title="Go back (previous file)"
+                disabled={!canGoBack}
+                className={`p-1 rounded transition-colors shrink-0 ${canGoBack ? 'hover:bg-secondary text-muted-foreground hover:text-foreground' : 'text-muted-foreground/30 cursor-default'}`}
+                title="Back (⌘[)"
               >
-                <ChevronLeft className="w-4 h-4" />
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                  <line x1="19" y1="12" x2="5" y2="12" />
+                  <polyline points="12 19 5 12 12 5" />
+                </svg>
+              </button>
+            )}
+            {onGoForward && (
+              <button
+                onClick={onGoForward}
+                disabled={!canGoForward}
+                className={`p-1 rounded transition-colors shrink-0 ${canGoForward ? 'hover:bg-secondary text-muted-foreground hover:text-foreground' : 'text-muted-foreground/30 cursor-default'}`}
+                title="Forward (⌘])"
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                  <line x1="5" y1="12" x2="19" y2="12" />
+                  <polyline points="12 5 19 12 12 19" />
+                </svg>
               </button>
             )}
             {outline && outline.length > 0 && !isCompactToolbar && (
@@ -977,6 +1010,11 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
 
           const href = anchor.getAttribute('href') || ''
           const dest = anchor.getAttribute('data-dest') || (anchor as any).dataset?.dest
+          // ⌘-click opens the destination in a new tab (of the same document).
+          const nav = (p: number) => {
+            if (e.metaKey && onOpenPageInNewTab) onOpenPageInNewTab(p)
+            else goToPage(p, { record: true })
+          }
 
           // Internal page link: #page=N or #nameddest=X
           if (href.startsWith('#')) {
@@ -984,7 +1022,7 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
             e.stopPropagation()
             const pageMatch = href.match(/#page=(\d+)/)
             if (pageMatch) {
-              goToPage(parseInt(pageMatch[1], 10))
+              nav(parseInt(pageMatch[1], 10))
               return
             }
             // Named destination — resolve via pdfjs
@@ -994,11 +1032,33 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
                 const dest = await pdfDocRef.current.getDestination(destName)
                 if (dest) {
                   const pageIndex = await pdfDocRef.current.getPageIndex(dest[0])
-                  goToPage(pageIndex + 1)
+                  nav(pageIndex + 1)
                   return
                 }
               } catch {}
             }
+            // Bare annotation link (href="#", only a data-element-id): pdf.js
+            // put no destination in the DOM, so resolve it from the PDF's own
+            // annotation record. This is how most ToC pages come out.
+            const elementId = (anchor as any).dataset?.elementId
+            const pageEl = target.closest('[data-page]')
+            const onPage = pageEl ? parseInt(pageEl.getAttribute('data-page') || '0', 10) : 0
+            if (elementId && onPage && pdfDocRef.current) {
+              try {
+                const pdfPage = await pdfDocRef.current.getPage(onPage)
+                const annots = await pdfPage.getAnnotations()
+                const annot = annots.find((a: any) => a.id === elementId)
+                if (annot?.dest) {
+                  const resolved = typeof annot.dest === 'string' ? await pdfDocRef.current.getDestination(annot.dest) : annot.dest
+                  if (resolved) {
+                    nav((await pdfDocRef.current.getPageIndex(resolved[0])) + 1)
+                    return
+                  }
+                }
+                if (annot?.url) window.open(annot.url)
+              } catch {}
+            }
+            return
           }
 
           // Named destination via data attribute
@@ -1010,7 +1070,7 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
                 const resolved = typeof dest === 'string' ? await pdfDocRef.current.getDestination(dest) : dest
                 if (resolved) {
                   const pageIndex = await pdfDocRef.current.getPageIndex(resolved[0])
-                  goToPage(pageIndex + 1)
+                  nav(pageIndex + 1)
                   return
                 }
               } catch {}

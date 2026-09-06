@@ -1,6 +1,6 @@
 {
   "name": "proread",
-  "version": "0.2.0-alpha.28",
+  "version": "0.2.0-alpha.29",
   "description": "Local-first reading app with embedded Claude Code",
   "main": "./out/main/index.js",
   "scripts": {

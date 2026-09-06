@@ -18,6 +18,8 @@ interface OpenFile {
   path: string
   name: string
   type: string
+  /** Open a PDF at this page instead of the remembered position (new-tab links). */
+  initialPage?: number
   weblinkData?: { url: string; type: string; title: string; indexHash: string; videoId?: string }
 }
 
@@ -49,6 +51,12 @@ interface ViewerPanelProps {
   onGoBack?: () => void
   canGoBack?: boolean
   onToggleNotes?: (docPath: string) => void
+  /** ⌘-click on an internal PDF link: open the document at that page in a new tab. */
+  onOpenPageInNewTab?: (file: OpenFile, page: number) => void
+  onGoForward?: () => void
+  canGoForward?: boolean
+  /** An in-document jump is about to happen (link/outline/page-entry): record the source page. */
+  onJump?: (file: OpenFile, fromPage: number) => void
 }
 
 // --- Find Bar (Cmd+F) ---
@@ -213,7 +221,7 @@ function YouTubeLayout({ videoId, file, rootDir, onClose, onAskAgent, citationTa
   )
 }
 
-export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, currentPage, onPageChange, onDocumentReady, highlightBboxes, highlightPageNumber, highlightRequestId, epubCitationTarget, vimEnabled, mdViewMode, kmapViewMode, onCitationClick, onClose, onGoBack, canGoBack, rootDir, onToggleNotes }: ViewerPanelProps) {
+export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, currentPage, onPageChange, onDocumentReady, highlightBboxes, highlightPageNumber, highlightRequestId, epubCitationTarget, vimEnabled, mdViewMode, kmapViewMode, onCitationClick, onClose, onGoBack, canGoBack, rootDir, onToggleNotes, onOpenPageInNewTab, onGoForward, canGoForward, onJump }: ViewerPanelProps) {
   const [content, setContent] = useState<string>('')
   const [contentError, setContentError] = useState<string | null>(null)
   const [kmapContent, setKmapContent] = useState<string>('')
@@ -774,6 +782,10 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
     if (!container || !file) return
     const onClick = (e: MouseEvent) => {
       const target = e.target as HTMLElement
+      // pdf.js's own annotation layer ALSO tags elements with
+      // data-annotation-id (link sections etc.). Those belong to the PDF —
+      // matching them here swallowed every internal-link click.
+      if (target.closest('.react-pdf__Page__annotations')) return
       const hit = target.closest('[data-annotation-id]') as HTMLElement | null
       if (!hit) return
       e.stopPropagation()
@@ -1071,8 +1083,10 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
       {findBarOpen && <FindBar onClose={() => setFindBarOpen(false)} scopeRef={containerRef} />}
       {file.type === 'pdf' && (
         <PDFViewer
-          key={file.path}
+          key={`${file.path}#${file.initialPage ?? ''}`}
           filePath={file.path}
+          initialPage={file.initialPage}
+          onOpenPageInNewTab={onOpenPageInNewTab ? (page) => onOpenPageInNewTab(file, page) : undefined}
           fileName={file.name}
           onPageChange={(page, _total) => onPageChange?.(page)}
           onDocumentReady={onDocumentReady}
@@ -1087,6 +1101,9 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
           onClose={onClose}
           onGoBack={onGoBack}
           canGoBack={canGoBack}
+          onGoForward={onGoForward}
+          canGoForward={canGoForward}
+          onJump={onJump ? (fromPage) => onJump(file, fromPage) : undefined}
         />
       )}
       {file.type === 'markdown' && (

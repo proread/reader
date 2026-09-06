@@ -3,6 +3,7 @@ import { FileTree, IndexStatus } from './components/FileTree'
 import { ViewerPanel } from './components/ViewerPanel'
 import { TerminalPanel } from './components/TerminalPanel'
 import { TERMINAL_THEMES, RECOMMENDED_TERMINAL_THEME, getTerminalTheme } from './lib/terminal-themes'
+import { savePosition, loadPosition } from './lib/scroll-memory'
 
 type Theme = 'dark' | 'light' | 'solarized-light' | 'soft-dark' | 'soft-light' | 'ghostty'
 
@@ -151,14 +152,29 @@ function SearchPanel({ rootDir, onHit, query, setQuery, focusKey, onClose }: {
 // invisibly over the toolbar underneath and swallow clicks.
 function HoverRevealTabs({ children }: { children: React.ReactNode }) {
   const [shown, setShown] = useState(false)
+  // Fallback trigger: mousemove near the top also reveals. The sliver alone
+  // can lose the pointer to native chrome (macOS fullscreen title-bar reveal)
+  // or to window-drag regions, which swallow events at the OS level.
+  useEffect(() => {
+    const onMove = (e: MouseEvent) => {
+      if (e.clientY <= 10) setShown(true)
+      else if (e.clientY > 72) setShown(false)
+    }
+    window.addEventListener('mousemove', onMove)
+    return () => window.removeEventListener('mousemove', onMove)
+  }, [])
   return (
     <div
-      className="absolute top-0 left-0 right-0 z-40"
+      className="no-drag absolute top-0 left-0 right-0 z-40"
       onMouseEnter={() => setShown(true)}
       onMouseLeave={() => setShown(false)}
       style={shown ? undefined : { height: 6 }}
     >
-      {shown && <div className="shadow-lg">{children}</div>}
+      {shown && (
+        <div className="shadow-lg" style={{ animation: 'proread-bar-slide 160ms ease-out' }}>
+          {children}
+        </div>
+      )}
     </div>
   )
 }
@@ -260,7 +276,7 @@ function FindBar({ containerRef, onClose }: {
 // Obsidian-style tab strip for one split panel. Always visible so the + button
 // is reachable even with a single tab.
 function TabStrip({ tabs, active, onSelect, onClose, onNew, padLeft }: {
-  tabs: (OpenFile | null)[]
+  tabs: Tab[]
   active: number
   onSelect: (i: number) => void
   onClose: (i: number) => void
@@ -280,7 +296,7 @@ function TabStrip({ tabs, active, onSelect, onClose, onNew, padLeft }: {
         <div
           key={i}
           onClick={() => onSelect(i)}
-          title={t?.path}
+          title={t.file?.path}
           className={`no-drag group relative flex items-center gap-1 pl-2.5 pr-1 h-[26px] rounded-t-md text-[11px] cursor-default min-w-0 max-w-[170px] ${
             i === active ? 'text-foreground' : 'text-muted-foreground hover:text-foreground'
           }`}
@@ -299,7 +315,7 @@ function TabStrip({ tabs, active, onSelect, onClose, onNew, padLeft }: {
           {i !== active && i + 1 !== active && i + 1 < tabs.length && (
             <span className="absolute right-0 top-2 bottom-2 w-px" style={{ background: 'var(--border)' }} />
           )}
-          <span className="truncate">{t ? t.name : 'New tab'}</span>
+          <span className="truncate">{t.file ? t.file.name : 'New tab'}</span>
           <button
             onClick={(e) => { e.stopPropagation(); onClose(i) }}
             className={`p-0.5 rounded hover:bg-secondary shrink-0 transition-opacity ${i === active ? '' : 'opacity-0 group-hover:opacity-100'}`}
@@ -323,6 +339,35 @@ function TabStrip({ tabs, active, onSelect, onClose, onNew, padLeft }: {
         </svg>
       </button>
     </div>
+  )
+}
+
+// Chrome-style back/forward arrows — always visible, greyed when their stack
+// is empty.
+function NavArrows({ canBack, canForward, onBack, onForward }: {
+  canBack: boolean
+  canForward: boolean
+  onBack: () => void
+  onForward: () => void
+}) {
+  const base = 'no-drag p-1 rounded transition-colors'
+  const on = 'hover:bg-secondary text-muted-foreground hover:text-foreground'
+  const off = 'text-muted-foreground/30 cursor-default'
+  return (
+    <>
+      <button onClick={onBack} disabled={!canBack} title="Back (⌘[)" className={`${base} ${canBack ? on : off}`}>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <line x1="19" y1="12" x2="5" y2="12" />
+          <polyline points="12 19 5 12 12 5" />
+        </svg>
+      </button>
+      <button onClick={onForward} disabled={!canForward} title="Forward (⌘])" className={`${base} ${canForward ? on : off}`}>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <line x1="5" y1="12" x2="19" y2="12" />
+          <polyline points="12 5 19 12 12 19" />
+        </svg>
+      </button>
+    </>
   )
 }
 
@@ -369,6 +414,10 @@ interface OpenFile {
   path: string
   name: string
   type: string
+  /** Open a PDF at this page instead of the remembered position (new-tab links). */
+  initialPage?: number
+  /** Bumped on history restores so a same-file PDF remounts at the target page. */
+  navSeq?: number
   weblinkData?: { url: string; type: string; title: string; indexHash: string; videoId?: string }
 }
 
@@ -411,6 +460,12 @@ async function addRecentFolder(path: string) {
 
 // --- Command Palette ---
 type PaletteMode = 'root' | 'theme' | 'terminal-theme' | 'folder' | 'file' | 'search'
+
+/** One retraceable location: a file plus where in it the reader was. */
+type HistoryLoc = { file: OpenFile; page?: number; scrollTop?: number }
+/** A pane tab: its buffer plus Chrome-style back/forward location stacks. */
+type Tab = { file: OpenFile | null; back: HistoryLoc[]; forward: HistoryLoc[] }
+const emptyTab = (): Tab => ({ file: null, back: [], forward: [] })
 
 type SearchHit = {
   docHash: string
@@ -494,6 +549,7 @@ function CommandPalette({
   openSettings,
   openNewTab,
   onSearchHit,
+  openAddUrl,
 }: {
   open: boolean
   onClose: () => void
@@ -521,6 +577,7 @@ function CommandPalette({
   openSettings: () => void
   openNewTab: () => void
   onSearchHit: (hit: SearchHit) => void
+  openAddUrl: () => void
 }) {
   const [query, setQuery] = useState('')
   const [selectedIndex, setSelectedIndex] = useState(0)
@@ -547,6 +604,7 @@ function CommandPalette({
       { id: 'open-file', label: 'Open File', detail: '⌘P', action: () => { setMode('file'); setQuery('') } },
       { id: 'search', label: 'Search in Files', detail: 'Full-text (⌘⇧F opens the sidebar panel)', action: () => { setMode('search'); setQuery('') } },
       { id: 'open-browser', label: 'Open Browser', detail: 'Browse the web (logins persist)', action: () => { openBrowser(); onClose() } },
+      { id: 'add-url', label: 'Add Web Article or YouTube Video', detail: 'Save a URL into the library and index it', action: () => { openAddUrl(); onClose() } },
       { id: 'theme', label: 'Change Theme', detail: `Current: ${theme}`, action: () => { setMode('theme'); setQuery('') } },
       { id: 'terminal-theme', label: 'Change Terminal Theme', detail: `Current: ${terminalThemeId}${terminalThemeFollow ? ' (auto)' : ''}`, action: () => { setMode('terminal-theme'); setQuery('') } },
       { id: 'folder', label: 'Switch Folder', detail: rootDir ? rootDir.split('/').pop() : 'None', action: () => { setMode('folder'); setQuery('') } },
@@ -1379,9 +1437,9 @@ export default function App() {
   // the other buffers, and sync effects below mirror the active file into the
   // active tab slot. Opening a file therefore replaces the active tab unless
   // a new tab was appended first (⌘-click in the tree, palette, + button).
-  const [tabs1, setTabs1] = useState<(OpenFile | null)[]>([null])
+  const [tabs1, setTabs1] = useState<Tab[]>([emptyTab()])
   const [activeTab1, setActiveTab1] = useState(0)
-  const [tabs2, setTabs2] = useState<(OpenFile | null)[]>([null])
+  const [tabs2, setTabs2] = useState<Tab[]>([emptyTab()])
   const [activeTab2, setActiveTab2] = useState(0)
 
   // User config from settings.json (main process watches the file; hand-edits
@@ -1448,22 +1506,22 @@ export default function App() {
 
   // Mirror the active file into the active tab slot (see tab state above).
   useEffect(() => {
-    setTabs1(prev => (prev[activeTab1] === openFile ? prev : prev.map((t, i) => (i === activeTab1 ? openFile : t))))
+    setTabs1(prev => (prev[activeTab1]?.file === openFile ? prev : prev.map((t, i) => (i === activeTab1 ? { ...t, file: openFile } : t))))
   }, [openFile, activeTab1])
   useEffect(() => {
-    setTabs2(prev => (prev[activeTab2] === openFile2 ? prev : prev.map((t, i) => (i === activeTab2 ? openFile2 : t))))
+    setTabs2(prev => (prev[activeTab2]?.file === openFile2 ? prev : prev.map((t, i) => (i === activeTab2 ? { ...t, file: openFile2 } : t))))
   }, [openFile2, activeTab2])
 
   const selectTab = useCallback((panel: 1 | 2, i: number) => {
-    if (panel === 2) { setActiveTab2(i); setOpenFile2(tabs2[i] ?? null) }
-    else { setActiveTab1(i); setOpenFile(tabs1[i] ?? null) }
+    if (panel === 2) { setActiveTab2(i); setOpenFile2(tabs2[i]?.file ?? null) }
+    else { setActiveTab1(i); setOpenFile(tabs1[i]?.file ?? null) }
   }, [tabs1, tabs2])
 
   /** Append an empty tab to a panel (defaults to the active one) and focus it. */
   const newTab = useCallback((panel?: 1 | 2) => {
     const p = panel ?? (splitView && activePanel === 2 ? 2 : 1)
-    if (p === 2) { setActiveTab2(tabs2.length); setTabs2(t => [...t, null]); setOpenFile2(null) }
-    else { setActiveTab1(tabs1.length); setTabs1(t => [...t, null]); setOpenFile(null) }
+    if (p === 2) { setActiveTab2(tabs2.length); setTabs2(t => [...t, emptyTab()]); setOpenFile2(null) }
+    else { setActiveTab1(tabs1.length); setTabs1(t => [...t, emptyTab()]); setOpenFile(null) }
     return p
   }, [splitView, activePanel, tabs1.length, tabs2.length])
 
@@ -1474,19 +1532,61 @@ export default function App() {
     const setActive = panel === 2 ? setActiveTab2 : setActiveTab1
     const setFile = panel === 2 ? setOpenFile2 : setOpenFile
     const next = tabs.filter((_, j) => j !== i)
-    if (next.length === 0) { setTabs([null]); setActive(0); setFile(null); return }
+    if (next.length === 0) { setTabs([emptyTab()]); setActive(0); setFile(null); return }
     let a = active
     if (i < a) a -= 1
     else if (i === a) a = Math.min(i, next.length - 1)
     setTabs(next)
     setActive(a)
-    if (i === active) setFile(next[a] ?? null)
+    if (i === active) setFile(next[a]?.file ?? null)
   }, [tabs1, tabs2, activeTab1, activeTab2])
 
   const resetTabs = useCallback(() => {
-    setTabs1([null]); setActiveTab1(0)
-    setTabs2([null]); setActiveTab2(0)
+    setTabs1([emptyTab()]); setActiveTab1(0)
+    setTabs2([emptyTab()]); setActiveTab2(0)
   }, [])
+
+  // --- Per-tab navigation history (Chrome semantics: jumps push, scrolling
+  // and tab switches don't; back/forward restore file + position). ---
+  const currentLoc = useCallback((panel: 1 | 2): HistoryLoc | null => {
+    const f = panel === 2 ? openFile2 : openFile
+    if (!f) return null
+    const pos = loadPosition(f.path)
+    return { file: f, page: pos?.page, scrollTop: pos?.scrollTop }
+  }, [openFile, openFile2])
+
+  const pushHistory = useCallback((panel: 1 | 2, loc: HistoryLoc | null) => {
+    if (!loc) return
+    const setTabs = panel === 2 ? setTabs2 : setTabs1
+    const active = panel === 2 ? activeTab2 : activeTab1
+    setTabs(prev => prev.map((t, i) => (i === active ? { ...t, back: [...t.back, loc].slice(-50), forward: [] } : t)))
+  }, [activeTab1, activeTab2])
+
+  const historyGo = useCallback((panel: 1 | 2, dir: -1 | 1) => {
+    const tabs = panel === 2 ? tabs2 : tabs1
+    const active = panel === 2 ? activeTab2 : activeTab1
+    const tab = tabs[active]
+    if (!tab) return
+    const stack = dir === -1 ? tab.back : tab.forward
+    if (!stack.length) return
+    const loc = stack[stack.length - 1]
+    const cur = currentLoc(panel)
+    const setTabs = panel === 2 ? setTabs2 : setTabs1
+    setTabs(prev => prev.map((t, i) => {
+      if (i !== active) return t
+      return dir === -1
+        ? { ...t, back: t.back.slice(0, -1), forward: cur ? [...t.forward, cur] : t.forward }
+        : { ...t, back: cur ? [...t.back, cur] : t.back, forward: t.forward.slice(0, -1) }
+    }))
+    // Restore: seed scroll-memory with the recorded position, then reopen with
+    // a nonce so a same-file PDF remounts at the target page.
+    if (loc.page !== undefined || loc.scrollTop !== undefined) {
+      savePosition(loc.file.path, { page: loc.page, scrollTop: loc.scrollTop })
+    }
+    const restored: OpenFile = { ...loc.file, initialPage: loc.page, navSeq: Date.now() }
+    ;(panel === 2 ? setOpenFile2 : setOpenFile)(restored)
+    setCenterCollapsed(false)
+  }, [tabs1, tabs2, activeTab1, activeTab2, currentLoc])
 
   // Theme state. localStorage seeds the very first paint; settings.json is
   // the durable store (the UI setter persists there, the config watcher
@@ -1585,23 +1685,10 @@ export default function App() {
 
 
   // Navigate back in buffer history
-  const goBack = useCallback(() => {
-    if (mruBuffers.length < 2) return
-    const prev = mruBuffers[1]
-    // Move index 1 to front
-    setMruBuffers(bufs => {
-      const next = [prev, ...bufs.filter(f => f.path !== prev.path)]
-      return next
-    })
-    setOpenFile(prev)
-    setCenterCollapsed(false)
-    setHighlightBboxes([])
-    setHighlightPageNumber(undefined)
-  }, [mruBuffers])
-
   // Buffer switcher: select and close
   const selectBuffer = useCallback((file: OpenFile) => {
     setBufferSwitcherOpen(false)
+    if (openFile && openFile.path !== file.path) pushHistory(1, currentLoc(1))
     setOpenFile(file)
     setCenterCollapsed(false)
     setHighlightBboxes([])
@@ -1610,7 +1697,18 @@ export default function App() {
       const filtered = prev.filter(f => f.path !== file.path)
       return [file, ...filtered]
     })
-  }, [])
+  }, [openFile, pushHistory, currentLoc])
+
+  // Mouse buttons 4/5 (browser back/forward)
+  useEffect(() => {
+    const onMouseUp = (e: MouseEvent) => {
+      if (e.button !== 3 && e.button !== 4) return
+      e.preventDefault()
+      historyGo(splitView && activePanel === 2 ? 2 : 1, e.button === 3 ? -1 : 1)
+    }
+    window.addEventListener('mouseup', onMouseUp)
+    return () => window.removeEventListener('mouseup', onMouseUp)
+  }, [historyGo, splitView, activePanel])
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -1692,6 +1790,12 @@ export default function App() {
         } else {
           setFindOpen(true)
         }
+      } else if (mod && !e.shiftKey && e.key === '[') {
+        e.preventDefault()
+        historyGo(splitView && activePanel === 2 ? 2 : 1, -1)
+      } else if (mod && !e.shiftKey && e.key === ']') {
+        e.preventDefault()
+        historyGo(splitView && activePanel === 2 ? 2 : 1, 1)
       } else if (mod && e.shiftKey && e.key.toLowerCase() === 'j') {
         e.preventDefault()
         toggleTerminalFullscreen()
@@ -1725,7 +1829,7 @@ export default function App() {
       window.removeEventListener('keydown', handleKeyDown)
       window.removeEventListener('keyup', handleKeyUp)
     }
-  }, [paletteOpen, openPalette, closePalette, bufferSwitcherOpen, bufferSwitcherIndex, mruBuffers, selectBuffer, toggleTerminalFullscreen, newTab, openSidebarSearch, splitView, activePanel, openFile, openFile2])
+  }, [paletteOpen, openPalette, closePalette, bufferSwitcherOpen, bufferSwitcherIndex, mruBuffers, selectBuffer, toggleTerminalFullscreen, newTab, openSidebarSearch, splitView, activePanel, openFile, openFile2, historyGo])
 
   // Panel widths
   const [leftWidth, setLeftWidth] = useState(240)
@@ -1896,6 +2000,13 @@ export default function App() {
     setHighlightPageNumber(undefined)
     setEpubCitationTarget(undefined)
 
+    // Opening a different file in a tab is a navigation: record where we were.
+    {
+      const targetPanel: 1 | 2 = splitView && activePanel === 2 ? 2 : 1
+      const curF = targetPanel === 2 ? openFile2 : openFile
+      if (!opts?.newTab && curF && curF.path !== path) pushHistory(targetPanel, currentLoc(targetPanel))
+    }
+
     // For .weblink files, read JSON and open as web-article or youtube
     if (type === 'weblink') {
       try {
@@ -1932,7 +2043,7 @@ export default function App() {
       return [file, ...filtered].slice(0, 20)
     })
     if (!(splitView && activePanel === 2)) focusReader()
-  }, [splitView, activePanel, newTab, focusReader])
+  }, [splitView, activePanel, newTab, focusReader, openFile, openFile2, pushHistory, currentLoc])
 
   // The embedded browser's WebContentsView draws above the renderer DOM, so
   // hide it while any overlay (palette, buffer switcher, settings) is open.
@@ -2180,6 +2291,9 @@ export default function App() {
     const result = await window.electronAPI.resolveCitation(rootDir, hash, blockId)
     if (!result) return
 
+    // A citation jump is a navigation discontinuity — record the source.
+    pushHistory(1, currentLoc(1))
+
     const target: PendingCitationTarget =
       result.documentType === 'epub' || result.documentType === 'html' || result.documentType === 'youtube'
         ? { kind: 'epub', filePath: result.filePath, chunkFile: result.chunkFile, divId: result.divId }
@@ -2219,7 +2333,7 @@ export default function App() {
     requestAnimationFrame(() => {
       applyCitationTarget(target)
     })
-  }, [applyCitationTarget, rootDir, openFile, openFileRecordingHistory])
+  }, [applyCitationTarget, rootDir, openFile, openFileRecordingHistory, pushHistory, currentLoc])
 
   // A search hit on an indexed document (pdf/epub/url) can deep-link to the
   // exact block via the citation machinery; plain-text hits just open the file.
@@ -2275,14 +2389,7 @@ export default function App() {
     document.body.style.userSelect = 'none'
   }, [rightWidth])
 
-  return (
-    <div className="relative flex flex-col h-screen w-screen overflow-hidden">
-    {/* THE top bar: one full-width row whose segments are width-synced to the
-        columns below (sidebar | tabs | terminal). Columns render no header
-        rows of their own, so the band can never misalign. Auto-hide removes
-        the whole bar from the flow and reveals it as an overlay on hover. */}
-    {(() => {
-      const bar = (
+  const renderTopBar = () => (
         <div className="drag-region h-8 flex shrink-0" style={{ background: 'var(--sidebar)', boxShadow: 'inset 0 -1px 0 0 var(--border)' }}>
           {!leftCollapsed ? (
             <div className={`h-full flex items-center px-3 justify-between shrink-0 zen-fadeable${panelsFaded ? ' zen-faded' : ''}`} style={{ width: leftWidth + 4 }}>
@@ -2304,7 +2411,7 @@ export default function App() {
                 <button
                   onClick={() => rootDir && setUrlInputOpen(true)}
                   className="p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
-                  title="Add URL (article or YouTube)"
+                  title="Add web article or YouTube video (paste a URL)"
                 >
                   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                     <line x1="12" y1="5" x2="12" y2="19" />
@@ -2421,9 +2528,15 @@ export default function App() {
             </div>
           )}
         </div>
-      )
-      return tabsAutoHide ? <HoverRevealTabs>{bar}</HoverRevealTabs> : bar
-    })()}
+  )
+
+  return (
+    <div className="relative flex flex-col h-screen w-screen overflow-hidden">
+    {/* THE top bar: one full-width row whose segments are width-synced to the
+        columns below (sidebar | tabs | terminal). Columns render no header
+        rows of their own, so the band can never misalign. Auto-hide removes
+        the whole bar from the flow and reveals it as an overlay on hover. */}
+    {!tabsAutoHide && renderTopBar()}
     <div className="flex flex-1 min-h-0 overflow-hidden">
       {/* Settings Modal */}
       <SettingsModal
@@ -2554,6 +2667,7 @@ export default function App() {
         openSettings={() => setSettingsOpen(true)}
         openNewTab={() => newTab()}
         onSearchHit={handleSearchHit}
+        openAddUrl={() => rootDir && setUrlInputOpen(true)}
       />
 
       {/* Left panel — File Tree (collapsible). When collapsed the rail
@@ -2616,17 +2730,12 @@ export default function App() {
           {(!openFile || (openFile.type !== 'pdf' && openFile.type !== 'epub' && openFile.type !== 'web-article' && openFile.type !== 'youtube')) && (
             <div className="drag-region h-8 flex items-center justify-between px-4 shrink-0">
               <div className="no-drag flex items-center gap-1.5 min-w-0">
-                {mruBuffers.length >= 2 && (
-                  <button
-                    onClick={goBack}
-                    className="p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors shrink-0"
-                    title="Go back (previous file)"
-                  >
-                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                      <polyline points="15 18 9 12 15 6" />
-                    </svg>
-                  </button>
-                )}
+                <NavArrows
+                  canBack={(tabs1[activeTab1]?.back.length ?? 0) > 0}
+                  canForward={(tabs1[activeTab1]?.forward.length ?? 0) > 0}
+                  onBack={() => historyGo(1, -1)}
+                  onForward={() => historyGo(1, 1)}
+                />
                 {notesReturnTo && openFile?.path === `${notesReturnTo.path}.md` ? (
                   <button
                     data-testid="notes-back"
@@ -2708,7 +2817,7 @@ export default function App() {
             </div>
           )}
           <div ref={mainAreaRef} tabIndex={-1} className="flex-1 min-h-0 overflow-hidden" style={{ outline: 'none' }}>
-            <ViewerPanel file={openFile} onAskAgent={handleAskAgent} onSetChatInput={handleSetChatInput} onFileSelect={handleFileSelect} currentPage={currentPage} onPageChange={setCurrentPage} onDocumentReady={handleDocumentReady} highlightBboxes={highlightBboxes} highlightPageNumber={highlightPageNumber} highlightRequestId={highlightRequestId} epubCitationTarget={epubCitationTarget} vimEnabled={vimEnabled} mdViewMode={mdViewMode} kmapViewMode={kmapViewMode} onCitationClick={handleCitationClick} onClose={() => setCenterCollapsed(true)} onGoBack={goBack} canGoBack={mruBuffers.length >= 2} rootDir={rootDir || undefined} onToggleNotes={handleToggleNotes} />
+            <ViewerPanel file={openFile} onAskAgent={handleAskAgent} onSetChatInput={handleSetChatInput} onFileSelect={handleFileSelect} currentPage={currentPage} onPageChange={setCurrentPage} onDocumentReady={handleDocumentReady} highlightBboxes={highlightBboxes} highlightPageNumber={highlightPageNumber} highlightRequestId={highlightRequestId} epubCitationTarget={epubCitationTarget} vimEnabled={vimEnabled} mdViewMode={mdViewMode} kmapViewMode={kmapViewMode} onCitationClick={handleCitationClick} onClose={() => setCenterCollapsed(true)} onGoBack={() => historyGo(1, -1)} canGoBack={(tabs1[activeTab1]?.back.length ?? 0) > 0} onGoForward={() => historyGo(1, 1)} canGoForward={(tabs1[activeTab1]?.forward.length ?? 0) > 0} onJump={(f, fromPage) => pushHistory(1, { file: f, page: fromPage })} rootDir={rootDir || undefined} onToggleNotes={handleToggleNotes} onOpenPageInNewTab={(f, page) => { newTab(1); setOpenFile({ ...f, initialPage: page }) }} />
           </div>
           {findOpen && <FindBar containerRef={mainAreaRef} onClose={() => setFindOpen(false)} />}
                   </div>
@@ -2722,9 +2831,17 @@ export default function App() {
             >
                             {(!openFile2 || (openFile2.type !== 'pdf' && openFile2.type !== 'epub' && openFile2.type !== 'web-article' && openFile2.type !== 'youtube')) && (
                 <div className="drag-region h-8 flex items-center justify-between px-4 shrink-0">
-                  <span className="no-drag text-sm font-medium truncate">
-                    {openFile2 ? openFile2.name : 'Select a file (panel 2)'}
-                  </span>
+                  <div className="no-drag flex items-center gap-1.5 min-w-0">
+                    <NavArrows
+                      canBack={(tabs2[activeTab2]?.back.length ?? 0) > 0}
+                      canForward={(tabs2[activeTab2]?.forward.length ?? 0) > 0}
+                      onBack={() => historyGo(2, -1)}
+                      onForward={() => historyGo(2, 1)}
+                    />
+                    <span className="text-sm font-medium truncate">
+                      {openFile2 ? openFile2.name : 'Select a file (panel 2)'}
+                    </span>
+                  </div>
                   <div className="no-drag flex items-center gap-1">
                   {openFile2?.type === 'markdown' && (
                     <div className="flex items-center gap-1 text-xs mr-1">
@@ -2747,7 +2864,7 @@ export default function App() {
                     </div>
                   )}
                   <button
-                    onClick={() => { setSplitView(false); setOpenFile2(null); setTabs2([null]); setActiveTab2(0); setActivePanel(1) }}
+                    onClick={() => { setSplitView(false); setOpenFile2(null); setTabs2([emptyTab()]); setActiveTab2(0); setActivePanel(1) }}
                     className="no-drag p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
                     title="Close panel 2"
                   >
@@ -2771,8 +2888,14 @@ export default function App() {
                   mdViewMode={mdViewMode}
                   kmapViewMode={kmapViewMode}
                   onCitationClick={handleCitationClick}
-                  onClose={() => { setSplitView(false); setOpenFile2(null); setTabs2([null]); setActiveTab2(0); setActivePanel(1) }}
+                  onClose={() => { setSplitView(false); setOpenFile2(null); setTabs2([emptyTab()]); setActiveTab2(0); setActivePanel(1) }}
                   rootDir={rootDir || undefined}
+                  onOpenPageInNewTab={(f, page) => { newTab(2); setOpenFile2({ ...f, initialPage: page }) }}
+                  onGoBack={() => historyGo(2, -1)}
+                  canGoBack={(tabs2[activeTab2]?.back.length ?? 0) > 0}
+                  onGoForward={() => historyGo(2, 1)}
+                  canGoForward={(tabs2[activeTab2]?.forward.length ?? 0) > 0}
+                  onJump={(f, fromPage) => pushHistory(2, { file: f, page: fromPage })}
                 />
               </div>
             </div>
@@ -2877,6 +3000,10 @@ export default function App() {
         }
       }}
     />
+    {/* Auto-hidden top bar overlay. Rendered LAST: Electron resolves window-
+        drag hit-testing by DOM order, so the hover sliver must come after the
+        content toolbars' drag regions or they swallow its mouse events. */}
+    {tabsAutoHide && <HoverRevealTabs>{renderTopBar()}</HoverRevealTabs>}
     </div>
   )
 }

@@ -10,6 +10,7 @@ import { indexUrl } from './url-indexer'
 import { readSummary, getSummaryPath, deleteSummary, buildSummarizePrompt } from './summarizer'
 import { execSync } from 'child_process'
 import * as db from './db'
+import { readConfig, writeConfigKey, ensureConfigFile, configPath } from './config'
 import { installFileLogger, getLogFilePath } from './file_logger'
 import { registerBrowserHandlers } from './browser'
 import { addAnnotation, updateAnnotation, deleteAnnotation, type AnnotationInput } from './annotations'
@@ -282,6 +283,7 @@ function createWindow(): void {
   // focus instead, so it still lays out and renders normally.
   const testRun = process.env.LOCAL_READER_E2E === '1'
   if (testRun) app.dock?.hide()
+  startConfigWatch()
 
   mainWindow = new BrowserWindow({
     width: 1400,
@@ -697,6 +699,41 @@ ipcMain.handle('fs:unwatch', async () => {
   }
   return { ok: true }
 })
+
+// --- User config (settings.json) IPC ---
+
+ipcMain.handle('config:get', () => readConfig())
+ipcMain.handle('config:set', (_e, key: string, value: unknown) => {
+  const res = writeConfigKey(key, value)
+  // The file watcher below also fires, but broadcast immediately so the UI
+  // doesn't wait on fs latency.
+  if (res.ok && mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('config:changed', readConfig())
+  }
+  return res
+})
+// Ensures the file exists (seeding the documented template) and returns its
+// path; the renderer opens it in Proread's own editor.
+ipcMain.handle('config:open', () => ensureConfigFile())
+
+// Hand-edits to settings.json apply live, VS Code-style.
+let configWatchStarted = false
+let configWatchDebounce: NodeJS.Timeout | null = null
+function startConfigWatch(): void {
+  if (configWatchStarted) return
+  configWatchStarted = true
+  try {
+    fs.watch(join(configPath(), '..'), (_event, name) => {
+      if (name !== 'settings.json') return
+      if (configWatchDebounce) clearTimeout(configWatchDebounce)
+      configWatchDebounce = setTimeout(() => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('config:changed', readConfig())
+        }
+      }, 150)
+    })
+  } catch {}
+}
 
 // --- Indexing IPC ---
 

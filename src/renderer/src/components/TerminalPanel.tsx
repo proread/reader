@@ -222,7 +222,7 @@ export function TerminalPanel({ cwd, onWriteRef, onFocusRef, autoLaunchClaude = 
               pointerEvents: 'auto',
             }}
           >
-            <div className="text-xs font-medium mb-1">Start an agent to unlock the reading features</div>
+            <div className="text-xs font-medium mb-1">Start your agent</div>
             <div className="text-[11px] mb-2.5" style={{ color: 'var(--muted-foreground)' }}>
               Asking from documents and maps, summaries, and map building all run through an
               agent in this terminal.

@@ -755,6 +755,19 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
     }
   }, [file, annotationBlocks, currentPage])
 
+  // Debounced autosave for plain code/text files. The timer closes over the
+  // path and value, so a pending save still writes the right file after a
+  // buffer switch.
+  const codeSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const handleCodeChange = useCallback((value: string) => {
+    if (!file) return
+    const p = file.path
+    if (codeSaveTimer.current) clearTimeout(codeSaveTimer.current)
+    codeSaveTimer.current = setTimeout(() => {
+      void window.electronAPI.writeTextFile(p, value)
+    }, 750)
+  }, [file])
+
   // Click a painted highlight → popover to edit note/colour/tags or delete.
   useEffect(() => {
     const container = containerRef.current
@@ -1108,6 +1121,8 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
       ) : file.type === 'kmap' ? (
         <KmapViewer filePath={file.path} onAskAgent={onAskAgent} onFileSelect={onFileSelect} onCitationClick={onCitationClick} />
       ) : null}
+      {/* Generic code/text files are editable with the same debounced
+          autosave markdown uses — settings.json in particular relies on it. */}
       {file.type === 'code' && (
         contentError ? (
           <div className="h-full flex items-center justify-center">
@@ -1117,7 +1132,7 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
             </div>
           </div>
         ) : (
-          <CodeEditor value={content} filePath={file.path} language="auto" readOnly />
+          <CodeEditor value={content} filePath={file.path} language="auto" vimEnabled={vimEnabled} onChange={handleCodeChange} />
         )
       )}
       {file.type === 'epub' && rootDir && (

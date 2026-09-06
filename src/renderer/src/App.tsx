@@ -22,12 +22,13 @@ function applyTheme(theme: Theme) {
 // Obsidian-style persistent search panel living in the left sidebar. Same
 // backend and query language as the palette's search mode (useLibrarySearch);
 // results grouped by document with per-file counts.
-function SearchPanel({ rootDir, onHit, query, setQuery, focusKey }: {
+function SearchPanel({ rootDir, onHit, query, setQuery, focusKey, onClose }: {
   rootDir: string | null
   onHit: (hit: SearchHit) => void
   query: string
   setQuery: (q: string) => void
   focusKey: number
+  onClose: () => void
 }) {
   const hits = useLibrarySearch(rootDir, query, true)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -64,23 +65,29 @@ function SearchPanel({ rootDir, onHit, query, setQuery, focusKey }: {
             ref={inputRef}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Escape' && query) { e.preventDefault(); setQuery('') } }}
+            onKeyDown={(e) => {
+              if (e.key !== 'Escape') return
+              e.preventDefault()
+              if (query) setQuery('')
+              else onClose()
+            }}
             placeholder="Search in files…  (path:folder)"
             className="w-full text-xs pl-7 pr-7 py-1.5 rounded-md outline-none"
             style={{ background: 'var(--background)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
           />
-          {query && (
-            <button
-              onClick={() => { setQuery(''); inputRef.current?.focus() }}
-              className="absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 rounded-full text-muted-foreground hover:text-foreground hover:bg-secondary"
-              title="Clear search"
-            >
-              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <line x1="18" y1="6" x2="6" y2="18" />
-                <line x1="6" y1="6" x2="18" y2="18" />
-              </svg>
-            </button>
-          )}
+          <button
+            onClick={() => {
+              if (query) { setQuery(''); inputRef.current?.focus() }
+              else onClose()
+            }}
+            className="absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 rounded-full text-muted-foreground hover:text-foreground hover:bg-secondary"
+            title={query ? 'Clear search' : 'Close search'}
+          >
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
+            </svg>
+          </button>
         </div>
         {active && (
           <div className="px-1 pt-1.5 pb-0.5 text-[11px] text-muted-foreground">
@@ -133,6 +140,25 @@ function SearchPanel({ rootDir, onHit, query, setQuery, focusKey }: {
           )
         })}
       </div>
+    </div>
+  )
+}
+
+// Chrome-style auto-hide for a TabStrip: the row leaves the layout entirely
+// (the document gets the space) and a thin sliver at the pane's top edge
+// reveals the strip as an overlay on hover. The hidden strip is NOT rendered
+// at all (not merely opacity-0): its window-drag region would otherwise sit
+// invisibly over the toolbar underneath and swallow clicks.
+function HoverRevealTabs({ children }: { children: React.ReactNode }) {
+  const [shown, setShown] = useState(false)
+  return (
+    <div
+      className="absolute top-0 left-0 right-0 z-40"
+      onMouseEnter={() => setShown(true)}
+      onMouseLeave={() => setShown(false)}
+      style={shown ? undefined : { height: 6 }}
+    >
+      {shown && <div className="shadow-lg">{children}</div>}
     </div>
   )
 }
@@ -201,7 +227,7 @@ function FindBar({ containerRef, onClose }: {
   return (
     <div
       className="no-drag absolute right-4 z-40 flex items-center gap-1.5 px-2 py-1 rounded-md shadow-lg"
-      style={{ top: 48, background: 'var(--card)', color: 'var(--card-foreground)', border: '1px solid var(--border)' }}
+      style={{ top: 36, background: 'var(--card)', color: 'var(--card-foreground)', border: '1px solid var(--border)' }}
     >
       <input
         ref={inputRef}
@@ -243,7 +269,7 @@ function TabStrip({ tabs, active, onSelect, onClose, onNew, padLeft }: {
 }) {
   return (
     <div
-      className="drag-region h-10 flex items-end px-2 pt-1 shrink-0"
+      className="drag-region h-8 flex items-end px-2 pt-0.5 shrink-0"
       style={{
         background: 'var(--sidebar)',
         boxShadow: 'inset 0 -1px 0 0 var(--border)',
@@ -255,7 +281,7 @@ function TabStrip({ tabs, active, onSelect, onClose, onNew, padLeft }: {
           key={i}
           onClick={() => onSelect(i)}
           title={t?.path}
-          className={`no-drag group relative flex items-center gap-1 pl-3 pr-1.5 h-8 rounded-t-lg text-xs cursor-default min-w-0 max-w-[180px] ${
+          className={`no-drag group relative flex items-center gap-1 pl-2.5 pr-1 h-[26px] rounded-t-md text-[11px] cursor-default min-w-0 max-w-[170px] ${
             i === active ? 'text-foreground' : 'text-muted-foreground hover:text-foreground'
           }`}
           style={
@@ -288,10 +314,10 @@ function TabStrip({ tabs, active, onSelect, onClose, onNew, padLeft }: {
       ))}
       <button
         onClick={onNew}
-        className="no-drag p-1 mb-1 ml-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors shrink-0"
+        className="no-drag p-1 mb-0.5 ml-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors shrink-0"
         title="New tab"
       >
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
           <line x1="12" y1="5" x2="12" y2="19" />
           <line x1="5" y1="12" x2="19" y2="12" />
         </svg>
@@ -539,6 +565,7 @@ function CommandPalette({
       { id: 'toggle-zen', label: zenMode ? 'Disable Zen Mode' : 'Enable Zen Mode', detail: '⌘K Z', action: () => { toggleZen(); onClose() } },
       { id: 'terminal-fullscreen', label: 'Terminal Fullscreen', detail: '⌘⇧J', action: () => { toggleTerminalFullscreen(); onClose() } },
       { id: 'settings', label: 'Open Settings', detail: 'API keys and global options', action: () => { openSettings(); onClose() } },
+      { id: 'settings-json', label: 'Open settings.json', detail: 'Hand-editable config; changes apply live', action: async () => { const p = await window.electronAPI.openConfigFile(); onFileSelect(p, 'settings.json'); onClose() } },
       { id: 'new-tab', label: 'New Tab', detail: 'In the active panel (middle-click a file opens it in a new tab)', action: () => { openNewTab(); onClose() } },
     )
   } else if (mode === 'file') {
@@ -725,7 +752,7 @@ function CommandPalette({
 }
 
 // --- Settings Modal (API keys, theme) ---
-function SettingsModal({ open, onClose, theme, setTheme, vimEnabled, setVimEnabled, terminalThemeId, terminalThemeFollow, onSelectTerminalTheme, onToggleTerminalThemeFollow }: {
+function SettingsModal({ open, onClose, theme, setTheme, vimEnabled, setVimEnabled, terminalThemeId, terminalThemeFollow, onSelectTerminalTheme, onToggleTerminalThemeFollow, tabsAutoHide, configError, onOpenConfigFile }: {
   open: boolean
   onClose: () => void
   theme: Theme
@@ -736,6 +763,9 @@ function SettingsModal({ open, onClose, theme, setTheme, vimEnabled, setVimEnabl
   terminalThemeFollow: boolean
   onSelectTerminalTheme: (id: string) => void
   onToggleTerminalThemeFollow: () => void
+  tabsAutoHide: boolean
+  configError: string | null
+  onOpenConfigFile: () => void
 }) {
   const [keys, setKeys] = useState<Record<string, string>>({})
   const [editing, setEditing] = useState<string | null>(null)
@@ -792,8 +822,25 @@ function SettingsModal({ open, onClose, theme, setTheme, vimEnabled, setVimEnabl
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '12px 16px', borderBottom: '1px solid var(--border)' }}>
           <span style={{ fontSize: 14, fontWeight: 600 }}>Settings</span>
-          <button onClick={onClose} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--muted-foreground)', fontSize: 16 }}>×</button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <button
+              onClick={onOpenConfigFile}
+              style={{
+                padding: '3px 10px', fontSize: 11, borderRadius: 4, cursor: 'pointer',
+                border: '1px solid var(--border)', background: 'var(--secondary)', color: 'var(--secondary-foreground)',
+              }}
+              title="Every setting, documented, in a hand-editable file. Edits apply live; a syntax error falls back to defaults and is never overwritten."
+            >
+              Open settings.json
+            </button>
+            <button onClick={onClose} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--muted-foreground)', fontSize: 16 }}>×</button>
+          </div>
         </div>
+        {configError && (
+          <div style={{ padding: '8px 16px', fontSize: 11, color: 'var(--destructive, #c0392b)', borderBottom: '1px solid var(--border)' }}>
+            settings.json has an error and defaults are in use: {configError}
+          </div>
+        )}
 
         <div style={{ padding: '16px', overflowY: 'auto' }}>
           {/* Theme */}
@@ -880,6 +927,30 @@ function SettingsModal({ open, onClose, theme, setTheme, vimEnabled, setVimEnabl
                   width: 16, height: 16, borderRadius: '50%',
                   background: vimEnabled ? 'var(--primary-foreground)' : 'var(--muted-foreground)',
                   transition: 'left 0.2s',
+                }} />
+              </button>
+            </div>
+          </div>
+
+          {/* Interface (backed by settings.json) */}
+          <div style={{ marginBottom: 20 }}>
+            <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--muted-foreground)', marginBottom: 8, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Interface</div>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
+              <span style={{ fontSize: 12 }}>Auto-hide tabs (show on hover)</span>
+              <button
+                onClick={async () => {
+                  const res = await window.electronAPI.setConfigKey('tabs.autoHide', !tabsAutoHide)
+                  if (!res.ok && res.error) window.alert(res.error)
+                }}
+                style={{
+                  width: 36, height: 20, borderRadius: 10, border: 'none', cursor: 'pointer',
+                  background: tabsAutoHide ? 'var(--primary)' : 'var(--muted)',
+                  position: 'relative', transition: 'background 0.2s',
+                }}
+              >
+                <span style={{
+                  position: 'absolute', top: 2, left: tabsAutoHide ? 18 : 2,
+                  width: 16, height: 16, borderRadius: 8, background: 'white', transition: 'left 0.2s',
                 }} />
               </button>
             </div>
@@ -1253,6 +1324,15 @@ export default function App() {
   const selectTerminalTheme = useCallback((id: string) => {
     setTerminalThemeId(id)
     setTerminalThemeFollow(false)
+    void window.electronAPI.setConfigKey('terminal.theme', id)
+    void window.electronAPI.setConfigKey('terminal.matchAppTheme', false)
+  }, [])
+  const toggleTerminalThemeFollow = useCallback(() => {
+    setTerminalThemeFollow(prev => {
+      const next = !prev
+      void window.electronAPI.setConfigKey('terminal.matchAppTheme', next)
+      return next
+    })
   }, [])
 
   const [zenMode, setZenMode] = useState<boolean>(() => {
@@ -1303,6 +1383,48 @@ export default function App() {
   const [activeTab1, setActiveTab1] = useState(0)
   const [tabs2, setTabs2] = useState<(OpenFile | null)[]>([null])
   const [activeTab2, setActiveTab2] = useState(0)
+
+  // User config from settings.json (main process watches the file; hand-edits
+  // apply live). On a broken file, defaults apply and the error is surfaced.
+  //
+  // The file is the source of truth for the preferences it names; preferences
+  // it doesn't name yet keep their localStorage value and are migrated INTO
+  // the file once, so settings.json always lists everything configurable.
+  const [configError, setConfigError] = useState<string | null>(null)
+  const [tabsAutoHide, setTabsAutoHide] = useState(false)
+  useEffect(() => {
+    let migrated = false
+    const apply = (data: { config: Record<string, unknown>; raw: Record<string, unknown>; error: string | null }) => {
+      const c = data.config
+      const raw = data.raw || {}
+      setConfigError(data.error)
+      setTabsAutoHide(!!c['tabs.autoHide'])
+      if ('theme' in raw && ['light', 'dark', 'solarized-light', 'soft-dark', 'soft-light', 'ghostty'].includes(c['theme'] as string)) {
+        setThemeState(c['theme'] as Theme)
+      }
+      if ('editor.vimKeybindings' in raw) setVimEnabledState(!!c['editor.vimKeybindings'])
+      if ('terminal.theme' in raw) setTerminalThemeId(String(c['terminal.theme']))
+      if ('terminal.matchAppTheme' in raw) setTerminalThemeFollow(!!c['terminal.matchAppTheme'])
+      if (!data.error && !migrated) {
+        migrated = true
+        // Closure holds first-render values, i.e. exactly the pre-file
+        // (localStorage-derived) preferences worth migrating.
+        const seeds: Array<[string, unknown]> = [
+          ['theme', theme],
+          ['editor.vimKeybindings', vimEnabled],
+          ['terminal.theme', terminalThemeId],
+          ['terminal.matchAppTheme', terminalThemeFollow],
+          ['tabs.autoHide', false],
+        ]
+        for (const [k, v] of seeds) {
+          if (!(k in raw)) void window.electronAPI.setConfigKey(k, v)
+        }
+      }
+    }
+    window.electronAPI.getConfig().then(apply)
+    return window.electronAPI.onConfigChanged(apply)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   // Left sidebar: file tree or the persistent search panel
   const [sidebarView, setSidebarView] = useState<'files' | 'search'>('files')
@@ -1366,8 +1488,10 @@ export default function App() {
     setTabs2([null]); setActiveTab2(0)
   }, [])
 
-  // Theme state
-  const [theme, setTheme] = useState<Theme>(() => {
+  // Theme state. localStorage seeds the very first paint; settings.json is
+  // the durable store (the UI setter persists there, the config watcher
+  // applies hand-edits).
+  const [theme, setThemeState] = useState<Theme>(() => {
     const saved = localStorage.getItem(THEME_STORAGE_KEY)
     if (
       saved === 'light' || saved === 'dark' || saved === 'solarized-light' ||
@@ -1375,6 +1499,10 @@ export default function App() {
     ) return saved
     return 'soft-light'
   })
+  const setTheme = useCallback((t: Theme) => {
+    setThemeState(t)
+    void window.electronAPI.setConfigKey('theme', t)
+  }, [])
 
   // Resolved terminal theme (follow → recommended per app theme)
   const effectiveTerminalThemeId = terminalThemeFollow
@@ -1382,11 +1510,15 @@ export default function App() {
     : terminalThemeId
   const effectiveTerminalTheme = getTerminalTheme(effectiveTerminalThemeId)
 
-  // Vim mode state (global setting)
-  const [vimEnabled, setVimEnabled] = useState(() => {
+  // Vim mode state (global setting; persisted to settings.json)
+  const [vimEnabled, setVimEnabledState] = useState(() => {
     const saved = localStorage.getItem(VIM_MODE_KEY)
     return saved === null ? true : saved === 'true'
   })
+  const setVimEnabled = useCallback((v: boolean) => {
+    setVimEnabledState(v)
+    void window.electronAPI.setConfigKey('editor.vimKeybindings', v)
+  }, [])
 
   useEffect(() => {
     localStorage.setItem(VIM_MODE_KEY, String(vimEnabled))
@@ -1489,7 +1621,9 @@ export default function App() {
       if (cmdKTimer) { clearTimeout(cmdKTimer); cmdKTimer = null }
     }
     const handleKeyDown = (e: KeyboardEvent) => {
-      const mod = e.metaKey || e.ctrlKey
+      // Exactly one of ⌘/Ctrl. Both together is never one of our bindings —
+      // notably ⌃⌘F is macOS toggle-fullscreen, which a greedy check stole.
+      const mod = (e.metaKey || e.ctrlKey) && !(e.metaKey && e.ctrlKey)
 
       // ⌘K Z chord — toggle zen mode (matches Cursor IDE)
       if (cmdKAwaiting) {
@@ -1727,6 +1861,32 @@ export default function App() {
     addRecentFolder(path)
   }, [resetTabs])
 
+  // After opening a file, hand keyboard focus to the document so arrow keys
+  // scroll the reading pane rather than whatever was focused (the file tree).
+  // Viewers mount their focusable scroll container only once content loads
+  // (a PDF takes hundreds of ms), so poll briefly until it exists.
+  const focusReaderGeneration = useRef(0)
+  const focusReader = useCallback(() => {
+    const generation = ++focusReaderGeneration.current
+    const tryFocus = (attempt: number) => {
+      if (generation !== focusReaderGeneration.current) return
+      const root = mainAreaRef.current
+      // The editor's contenteditable beats generic tabindex wrappers: a
+      // querySelector with a comma list returns document order, which found
+      // an inert wrapper ahead of CodeMirror.
+      const target =
+        root?.querySelector<HTMLElement>('.cm-content') ??
+        root?.querySelector<HTMLElement>('.overflow-auto[tabindex="0"]') ??
+        root?.querySelector<HTMLElement>('[tabindex]:not([tabindex="-1"])')
+      if (target) {
+        target.focus()
+        return
+      }
+      if (attempt < 20) setTimeout(() => tryFocus(attempt + 1), 150)
+    }
+    setTimeout(() => tryFocus(0), 100)
+  }, [])
+
   const handleFileSelect = useCallback(async (path: string, name: string, opts?: { newTab?: boolean }) => {
     const type = getFileType(name)
     if (!type) return
@@ -1754,6 +1914,7 @@ export default function App() {
           const filtered = prev.filter(f => f.path !== path)
           return [file as OpenFile, ...filtered].slice(0, 20)
         })
+        if (!(splitView && activePanel === 2)) focusReader()
       } catch {}
       return
     }
@@ -1770,7 +1931,8 @@ export default function App() {
       const filtered = prev.filter(f => f.path !== path)
       return [file, ...filtered].slice(0, 20)
     })
-  }, [splitView, activePanel, newTab])
+    if (!(splitView && activePanel === 2)) focusReader()
+  }, [splitView, activePanel, newTab, focusReader])
 
   // The embedded browser's WebContentsView draws above the renderer DOM, so
   // hide it while any overlay (palette, buffer switcher, settings) is open.
@@ -2114,7 +2276,154 @@ export default function App() {
   }, [rightWidth])
 
   return (
-    <div className="flex flex-col h-screen w-screen overflow-hidden">
+    <div className="relative flex flex-col h-screen w-screen overflow-hidden">
+    {/* THE top bar: one full-width row whose segments are width-synced to the
+        columns below (sidebar | tabs | terminal). Columns render no header
+        rows of their own, so the band can never misalign. Auto-hide removes
+        the whole bar from the flow and reveals it as an overlay on hover. */}
+    {(() => {
+      const bar = (
+        <div className="drag-region h-8 flex shrink-0" style={{ background: 'var(--sidebar)', boxShadow: 'inset 0 -1px 0 0 var(--border)' }}>
+          {!leftCollapsed ? (
+            <div className={`h-full flex items-center px-3 justify-between shrink-0 zen-fadeable${panelsFaded ? ' zen-faded' : ''}`} style={{ width: leftWidth + 4 }}>
+              <div className="pl-16" />
+              <div className="no-drag flex items-center gap-0.5">
+                <button
+                  onClick={() => {
+                    if (sidebarView === 'search') setSidebarView('files')
+                    else openSidebarSearch()
+                  }}
+                  className={`p-1 rounded hover:bg-secondary transition-colors ${sidebarView === 'search' ? 'bg-secondary text-foreground' : 'text-muted-foreground hover:text-foreground'}`}
+                  title="Search in files (⌘⇧F)"
+                >
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <circle cx="11" cy="11" r="8" />
+                    <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                  </svg>
+                </button>
+                <button
+                  onClick={() => rootDir && setUrlInputOpen(true)}
+                  className="p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
+                  title="Add URL (article or YouTube)"
+                >
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <line x1="12" y1="5" x2="12" y2="19" />
+                    <line x1="5" y1="12" x2="19" y2="12" />
+                  </svg>
+                </button>
+                <button
+                  onClick={() => {
+                    setSplitView(prev => {
+                      const next = !prev
+                      if (next) {
+                        // Entering split: seed second panel with current file, focus it
+                        setOpenFile2(openFile)
+                        setActivePanel(2)
+                      } else {
+                        setOpenFile2(null)
+                        setActivePanel(1)
+                      }
+                      return next
+                    })
+                  }}
+                  className={`p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors ${splitView ? 'bg-secondary text-foreground' : ''}`}
+                  title={splitView ? 'Single panel view' : 'Split view (two panels)'}
+                >
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <rect x="3" y="3" width="18" height="18" rx="2" />
+                    <line x1="12" y1="3" x2="12" y2="21" />
+                  </svg>
+                </button>
+                <button
+                  onClick={() => setTreeRefreshKey(k => k + 1)}
+                  className="p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
+                  title="Refresh files"
+                >
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <polyline points="23 4 23 10 17 10" />
+                    <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
+                  </svg>
+                </button>
+                <button
+                  onClick={() => setSettingsOpen(true)}
+                  className="p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
+                  title="Settings"
+                >
+                  <GearIcon />
+                </button>
+                <button
+                  onClick={() => setLeftCollapsed(true)}
+                  className="p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
+                  title="Hide sidebar (⌘B)"
+                >
+                  <SidebarToggleIcon open />
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="h-full flex items-center shrink-0" style={{ paddingLeft: 78 }}>
+              <button
+                onClick={() => setLeftCollapsed(false)}
+                className="no-drag p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
+                title="Show sidebar (⌘B)"
+              >
+                <SidebarToggleIcon open={false} />
+              </button>
+            </div>
+          )}
+          {!centerCollapsed && (
+            <div className="h-full flex-1 min-w-0 flex">
+              <div className="flex-1 min-w-0">
+                <TabStrip
+                  tabs={tabs1}
+                  active={activeTab1}
+                  onSelect={(i) => selectTab(1, i)}
+                  onClose={(i) => closeTab(1, i)}
+                  onNew={() => newTab(1)}
+                />
+              </div>
+              {splitView && (
+                <>
+                  <div className="w-px self-stretch bg-border" />
+                  <div className="flex-1 min-w-0">
+                    <TabStrip
+                      tabs={tabs2}
+                      active={activeTab2}
+                      onSelect={(i) => selectTab(2, i)}
+                      onClose={(i) => closeTab(2, i)}
+                      onNew={() => newTab(2)}
+                    />
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+          {rightCollapsed ? (
+            <div className="shrink-0" style={{ width: 36 }} />
+          ) : (
+            <div
+              className={`h-full flex items-center justify-between px-4 shrink-0 zen-fadeable${panelsFaded ? ' zen-faded' : ''}`}
+              style={centerCollapsed ? { flex: 1 } : { width: rightWidth + 4 }}
+            >
+              <div className="no-drag text-[11px] font-medium text-muted-foreground">Terminal</div>
+              <button
+                onClick={toggleTerminalFullscreen}
+                className="no-drag p-1 rounded text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors"
+                title="Terminal fullscreen (⌘⇧F)"
+              >
+                <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M8 3H5a2 2 0 0 0-2 2v3" />
+                  <path d="M21 8V5a2 2 0 0 0-2-2h-3" />
+                  <path d="M3 16v3a2 2 0 0 0 2 2h3" />
+                  <path d="M16 21h3a2 2 0 0 0 2-2v-3" />
+                </svg>
+              </button>
+            </div>
+          )}
+        </div>
+      )
+      return tabsAutoHide ? <HoverRevealTabs>{bar}</HoverRevealTabs> : bar
+    })()}
     <div className="flex flex-1 min-h-0 overflow-hidden">
       {/* Settings Modal */}
       <SettingsModal
@@ -2127,7 +2436,14 @@ export default function App() {
         terminalThemeId={effectiveTerminalThemeId}
         terminalThemeFollow={terminalThemeFollow}
         onSelectTerminalTheme={selectTerminalTheme}
-        onToggleTerminalThemeFollow={() => setTerminalThemeFollow(prev => !prev)}
+        onToggleTerminalThemeFollow={toggleTerminalThemeFollow}
+        tabsAutoHide={tabsAutoHide}
+        configError={configError}
+        onOpenConfigFile={async () => {
+          const p = await window.electronAPI.openConfigFile()
+          setSettingsOpen(false)
+          handleFileSelect(p, 'settings.json')
+        }}
       />
 
       {/* Transient notice toast */}
@@ -2233,7 +2549,7 @@ export default function App() {
         terminalThemeId={effectiveTerminalThemeId}
         terminalThemeFollow={terminalThemeFollow}
         selectTerminalTheme={selectTerminalTheme}
-        toggleTerminalThemeFollow={() => setTerminalThemeFollow(prev => !prev)}
+        toggleTerminalThemeFollow={toggleTerminalThemeFollow}
         openBrowser={openBrowser}
         openSettings={() => setSettingsOpen(true)}
         openNewTab={() => newTab()}
@@ -2246,82 +2562,6 @@ export default function App() {
       {!leftCollapsed && (
         <>
           <div className={`flex flex-col zen-fadeable${panelsFaded ? ' zen-faded' : ''}`} style={{ width: leftWidth, background: 'var(--sidebar)' }}>
-            <div className="drag-region h-10 flex items-center px-3 shrink-0 justify-between">
-              <div className="pl-16" />
-              <div className="no-drag flex items-center gap-0.5">
-                <button
-                  onClick={() => {
-                    if (sidebarView === 'search') setSidebarView('files')
-                    else openSidebarSearch()
-                  }}
-                  className={`p-1 rounded hover:bg-secondary transition-colors ${sidebarView === 'search' ? 'bg-secondary text-foreground' : 'text-muted-foreground hover:text-foreground'}`}
-                  title="Search in files (⌘⇧F)"
-                >
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <circle cx="11" cy="11" r="8" />
-                    <line x1="21" y1="21" x2="16.65" y2="16.65" />
-                  </svg>
-                </button>
-                <button
-                  onClick={() => rootDir && setUrlInputOpen(true)}
-                  className="p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
-                  title="Add URL (article or YouTube)"
-                >
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <line x1="12" y1="5" x2="12" y2="19" />
-                    <line x1="5" y1="12" x2="19" y2="12" />
-                  </svg>
-                </button>
-                <button
-                  onClick={() => {
-                    setSplitView(prev => {
-                      const next = !prev
-                      if (next) {
-                        // Entering split: seed second panel with current file, focus it
-                        setOpenFile2(openFile)
-                        setActivePanel(2)
-                      } else {
-                        setOpenFile2(null)
-                        setActivePanel(1)
-                      }
-                      return next
-                    })
-                  }}
-                  className={`p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors ${splitView ? 'bg-secondary text-foreground' : ''}`}
-                  title={splitView ? 'Single panel view' : 'Split view (two panels)'}
-                >
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <rect x="3" y="3" width="18" height="18" rx="2" />
-                    <line x1="12" y1="3" x2="12" y2="21" />
-                  </svg>
-                </button>
-                <button
-                  onClick={() => setTreeRefreshKey(k => k + 1)}
-                  className="p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
-                  title="Refresh files"
-                >
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <polyline points="23 4 23 10 17 10" />
-                    <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
-                  </svg>
-                </button>
-                <button
-                  onClick={() => setSettingsOpen(true)}
-                  className="p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
-                  title="Settings"
-                >
-                  <GearIcon />
-                </button>
-                <button
-                  onClick={() => setLeftCollapsed(true)}
-                  className="p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
-                  title="Hide sidebar (⌘B)"
-                >
-                  <SidebarToggleIcon open />
-                </button>
-              </div>
-            </div>
-
             <div className="flex-1 overflow-auto border-r">
               {rootDir && sidebarView === 'search' ? (
                 <SearchPanel
@@ -2330,6 +2570,7 @@ export default function App() {
                   query={sidebarSearchQuery}
                   setQuery={setSidebarSearchQuery}
                   focusKey={sidebarSearchFocusKey}
+                  onClose={() => setSidebarView('files')}
                 />
               ) : rootDir ? (
                 <FileTree rootDir={rootDir} onFileSelect={handleFileSelect} indexStatus={indexStatus} refreshKey={treeRefreshKey} onCreateKmap={handleCreateKmapFromDoc} />
@@ -2355,9 +2596,7 @@ export default function App() {
           <div
             className={`w-1 cursor-col-resize hover:bg-primary/20 transition-colors shrink-0 zen-fadeable${panelsFaded ? ' zen-faded' : ''}`}
             onMouseDown={handleLeftResize}
-          >
-            <div className="h-10 pointer-events-none" style={{ background: 'var(--sidebar)' }} />
-          </div>
+          />
         </>
       )}
 
@@ -2373,19 +2612,9 @@ export default function App() {
           onMouseDown={() => splitView && setActivePanel(1)}
           style={splitView && activePanel === 1 ? { boxShadow: 'inset 0 2px 0 0 var(--primary)' } : undefined}
         >
-          {(
-            <TabStrip
-              tabs={tabs1}
-              active={activeTab1}
-              onSelect={(i) => selectTab(1, i)}
-              onClose={(i) => closeTab(1, i)}
-              onNew={() => newTab(1)}
-              padLeft={leftCollapsed ? 112 : undefined}
-            />
-          )}
-          {/* Drag region for files without their own toolbar (PDF and EPUB have their own) */}
+                    {/* Drag region for files without their own toolbar (PDF and EPUB have their own) */}
           {(!openFile || (openFile.type !== 'pdf' && openFile.type !== 'epub' && openFile.type !== 'web-article' && openFile.type !== 'youtube')) && (
-            <div className="drag-region h-10 flex items-center justify-between px-4 shrink-0">
+            <div className="drag-region h-8 flex items-center justify-between px-4 shrink-0">
               <div className="no-drag flex items-center gap-1.5 min-w-0">
                 {mruBuffers.length >= 2 && (
                   <button
@@ -2481,22 +2710,8 @@ export default function App() {
           <div ref={mainAreaRef} tabIndex={-1} className="flex-1 min-h-0 overflow-hidden" style={{ outline: 'none' }}>
             <ViewerPanel file={openFile} onAskAgent={handleAskAgent} onSetChatInput={handleSetChatInput} onFileSelect={handleFileSelect} currentPage={currentPage} onPageChange={setCurrentPage} onDocumentReady={handleDocumentReady} highlightBboxes={highlightBboxes} highlightPageNumber={highlightPageNumber} highlightRequestId={highlightRequestId} epubCitationTarget={epubCitationTarget} vimEnabled={vimEnabled} mdViewMode={mdViewMode} kmapViewMode={kmapViewMode} onCitationClick={handleCitationClick} onClose={() => setCenterCollapsed(true)} onGoBack={goBack} canGoBack={mruBuffers.length >= 2} rootDir={rootDir || undefined} onToggleNotes={handleToggleNotes} />
           </div>
-          {/* Obsidian-style sidebar toggle: floats after the traffic lights
-              when the rail is hidden. Rendered LAST in panel 1 because
-              Electron resolves app-region drag hit-testing by DOM order, not
-              z-index — earlier no-drag elements lose to later drag toolbars. */}
           {findOpen && <FindBar containerRef={mainAreaRef} onClose={() => setFindOpen(false)} />}
-          {leftCollapsed && (
-            <button
-              onClick={() => setLeftCollapsed(false)}
-              className={`no-drag absolute z-50 p-1.5 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors zen-fadeable${panelsFaded ? ' zen-faded' : ''}`}
-              style={{ top: 7, left: 78 }}
-              title="Show sidebar (⌘B)"
-            >
-              <SidebarToggleIcon open={false} />
-            </button>
-          )}
-        </div>
+                  </div>
         {splitView && (
           <>
             <div className="w-px bg-border shrink-0" />
@@ -2505,17 +2720,8 @@ export default function App() {
               onMouseDown={() => setActivePanel(2)}
               style={activePanel === 2 ? { boxShadow: 'inset 0 2px 0 0 var(--primary)' } : undefined}
             >
-              {(
-                <TabStrip
-                  tabs={tabs2}
-                  active={activeTab2}
-                  onSelect={(i) => selectTab(2, i)}
-                  onClose={(i) => closeTab(2, i)}
-                  onNew={() => newTab(2)}
-                />
-              )}
-              {(!openFile2 || (openFile2.type !== 'pdf' && openFile2.type !== 'epub' && openFile2.type !== 'web-article' && openFile2.type !== 'youtube')) && (
-                <div className="drag-region h-10 flex items-center justify-between px-4 shrink-0">
+                            {(!openFile2 || (openFile2.type !== 'pdf' && openFile2.type !== 'epub' && openFile2.type !== 'web-article' && openFile2.type !== 'youtube')) && (
+                <div className="drag-region h-8 flex items-center justify-between px-4 shrink-0">
                   <span className="no-drag text-sm font-medium truncate">
                     {openFile2 ? openFile2.name : 'Select a file (panel 2)'}
                   </span>
@@ -2580,7 +2786,6 @@ export default function App() {
           terminal PTY and chat state survive collapsing with ⌘L. */}
       {rightCollapsed && (
         <div className={`flex flex-col shrink-0 zen-fadeable${panelsFaded ? ' zen-faded' : ''}`} style={{ width: 36, background: 'var(--sidebar)' }}>
-          <div className="drag-region h-10 w-full shrink-0" />
           <div className="flex-1 w-full flex flex-col items-center border-l">
             <button
               onClick={() => setRightCollapsed(false)}
@@ -2600,9 +2805,7 @@ export default function App() {
         <div
           className={`w-1 cursor-col-resize hover:bg-primary/20 transition-colors shrink-0 zen-fadeable${panelsFaded ? ' zen-faded' : ''}`}
           onMouseDown={handleRightResize}
-        >
-          <div className="h-10 pointer-events-none" style={{ background: 'var(--sidebar)' }} />
-        </div>
+        />
       )}
 
           <div
@@ -2613,28 +2816,6 @@ export default function App() {
               ...(centerCollapsed ? { flex: 1, minHeight: 0 } : { width: rightWidth, minHeight: 0 }),
             }}
           >
-            <div className="drag-region h-10 flex items-center justify-between px-4 shrink-0">
-              <div className="no-drag text-[11px] font-medium text-muted-foreground">Terminal</div>
-              {/* Launching an agent lives in one place: the chooser inside the
-                  terminal, which lists every preset. A second, smaller copy up
-                  here drifted out of step with it — no Gemini, and a "Shell"
-                  that only sent Ctrl-C. */}
-              <div className="no-drag flex items-center gap-1">
-                <button
-                  onClick={toggleTerminalFullscreen}
-                  className="p-1 rounded text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors"
-                  title="Terminal fullscreen (⌘⇧F)"
-                >
-                  <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M8 3H5a2 2 0 0 0-2 2v3" />
-                    <path d="M21 8V5a2 2 0 0 0-2-2h-3" />
-                    <path d="M3 16v3a2 2 0 0 0 2 2h3" />
-                    <path d="M16 21h3a2 2 0 0 0 2-2v-3" />
-                  </svg>
-                </button>
-              </div>
-
-            </div>
             <div style={{ flex: 1, minHeight: 0, overflow: 'hidden', display: 'flex', justifyContent: 'center', borderLeft: '1px solid var(--border)' }}>
               <div style={{ width: '100%', maxWidth: centerCollapsed ? 768 : undefined, height: '100%', display: 'flex', flexDirection: 'column' }}>
               <div style={terminalFullscreen ? {

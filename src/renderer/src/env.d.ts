@@ -41,6 +41,12 @@ interface ElectronAPI {
   listAllFiles: (rootDir: string) => Promise<string[]>
   regenerateAgentFiles: (rootDir: string) => Promise<{ ok: boolean }>
   getIndexStatus: (rootDir: string, filePaths: string[]) => Promise<Record<string, string>>
+  getConfig: () => Promise<{ config: Record<string, unknown>; raw: Record<string, unknown>; error: string | null; path: string }>
+  setConfigKey: (key: string, value: unknown) => Promise<{ ok: boolean; error?: string }>
+  openConfigFile: () => Promise<string>
+  onConfigChanged: (
+    callback: (data: { config: Record<string, unknown>; raw: Record<string, unknown>; error: string | null; path: string }) => void
+  ) => () => void
   searchLibrary: (
     rootDir: string,
     query: string,

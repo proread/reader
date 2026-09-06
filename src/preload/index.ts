@@ -59,6 +59,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('index:status', rootDir, filePaths),
   searchLibrary: (rootDir: string, query: string, options?: { limit?: number; doc?: string }): Promise<{ hits: any[]; error?: string }> =>
     ipcRenderer.invoke('index:search', rootDir, query, options),
+  getConfig: (): Promise<{ config: Record<string, any>; error: string | null; path: string }> =>
+    ipcRenderer.invoke('config:get'),
+  setConfigKey: (key: string, value: any): Promise<{ ok: boolean; error?: string }> =>
+    ipcRenderer.invoke('config:set', key, value),
+  openConfigFile: (): Promise<string> => ipcRenderer.invoke('config:open'),
+  onConfigChanged: (callback: (data: { config: Record<string, any>; error: string | null; path: string }) => void) => {
+    const listener = (_event: any, data: any) => callback(data)
+    ipcRenderer.on('config:changed', listener)
+    return () => ipcRenderer.removeListener('config:changed', listener)
+  },
   onIndexProgress: (callback: (data: { filePath: string; status: string }) => void) => {
     const listener = (_event: any, data: any) => callback(data)
     ipcRenderer.on('index:progress', listener)

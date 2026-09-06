@@ -706,7 +706,7 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
     <div ref={containerRef} className="h-full flex flex-col">
       {/* Toolbar + drag region */}
       {numPages > 0 ? (
-        <div className="drag-region flex items-center justify-between px-3 h-10 bg-card shrink-0 gap-2">
+        <div className="drag-region flex items-center justify-between px-3 h-8 bg-card shrink-0 gap-2">
           <div className="no-drag flex items-center gap-3 min-w-0">
             {onRegionSelected && !isCompactToolbar && (
               <button
@@ -938,7 +938,7 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
           </div>
         </div>
       ) : (
-        <div className="drag-region h-10 bg-card shrink-0" />
+        <div className="drag-region h-8 bg-card shrink-0" />
       )}
 
       {/* PDF content */}
@@ -1047,13 +1047,19 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
                 ref={(el) => setPageRef(pageNum, el)}
                 data-testid="pdf-page"
                 data-page={pageNum}
-                className="flex justify-center py-2 relative"
+                // Centering via auto margins, NOT justify-center: a flex-centered
+                // child wider than the container overflows both edges, and the
+                // left overflow sits at negative scroll offsets the scrollbar
+                // can't reach — zoomed pages were unreachably clipped on the
+                // left. Auto margins collapse to zero when space runs out, so
+                // the page left-aligns and every pixel stays scrollable.
+                className="flex py-2 relative min-w-max w-full"
                 style={!isVisible ? { height: estimatedPageHeight } : undefined}
               >
                 {isVisible && (
                   <div
                     ref={(el) => setPageContentRef(pageNum, el)}
-                    className="relative"
+                    className="relative mx-auto"
                     onMouseDown={(e) => {
                       if (!regionMode || !onRegionSelected) return
                       e.preventDefault()

@@ -267,3 +267,9 @@ body {
   --reading-highlight: color-mix(in srgb, var(--primary) 16%, transparent);
   --reading-highlight-accent: color-mix(in srgb, var(--primary) 60%, transparent);
 }
+
+/* Auto-hide + collapsed sidebar: panel 1 starts at the window edge with no
+   bar row, so its top toolbar clears the macOS traffic lights. */
+.left-rail-hidden .drag-region {
+  padding-left: 78px !important;
+}

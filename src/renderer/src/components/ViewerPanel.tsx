@@ -206,17 +206,37 @@ function FindBar({ onClose, scopeRef }: { onClose: () => void; scopeRef: React.R
 function YouTubeLayout({ videoId, file, rootDir, onClose, onAskAgent, citationTarget }: { videoId: string; file: OpenFile; rootDir: string; onClose?: () => void; onAskAgent: (prompt: string) => void; citationTarget?: { chunkFile: string; divId?: string; requestId: number } }) {
   return (
     <div className="h-full flex flex-col">
-      <EpubViewer
-        key={file.path + '-transcript'}
-        filePath={file.path}
-        fileName={file.name}
-        rootDir={rootDir}
-        onClose={onClose}
-        sendAgentMessage={onAskAgent}
-        overrideHash={file.weblinkData!.indexHash}
-        openInBrowserUrl={`https://www.youtube.com/watch?v=${videoId}`}
-        citationTarget={citationTarget}
-      />
+      {/* A webview on the embedded browser's persist:browsing partition, not
+          an iframe: it shares the Google login made in Open Browser, so
+          YouTube Premium (no ads) applies here too. (youtube-nocookie.com
+          would ignore that login by design.) */}
+      <div className="shrink-0 flex justify-center" style={{ background: '#000' }}>
+        {/* @ts-expect-error Electron's webview tag isn't in react's JSX types */}
+        <webview
+          src={`https://www.youtube.com/embed/${videoId}`}
+          title="YouTube player"
+          partition="persist:browsing"
+          allowpopups="false"
+          style={{ aspectRatio: '16 / 9', width: '100%', maxWidth: 760, maxHeight: '38vh', display: 'flex' }}
+        />
+      </div>
+      {/* flex-1 min-h-0, NOT h-full: the transcript viewer at full pane
+          height makes the column overflow by the player's height, and its
+          scroll-restore then scrollIntoView-shoves the player off-screen
+          (scrollIntoView scrolls even overflow:hidden ancestors). */}
+      <div className="flex-1 min-h-0">
+        <EpubViewer
+          key={file.path + '-transcript'}
+          filePath={file.path}
+          fileName={file.name}
+          rootDir={rootDir}
+          onClose={onClose}
+          sendAgentMessage={onAskAgent}
+          overrideHash={file.weblinkData!.indexHash}
+          openInBrowserUrl={`https://www.youtube.com/watch?v=${videoId}`}
+          citationTarget={citationTarget}
+        />
+      </div>
     </div>
   )
 }

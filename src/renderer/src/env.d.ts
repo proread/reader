@@ -44,6 +44,8 @@ interface ElectronAPI {
   getConfig: () => Promise<{ config: Record<string, unknown>; raw: Record<string, unknown>; error: string | null; path: string }>
   setConfigKey: (key: string, value: unknown) => Promise<{ ok: boolean; error?: string }>
   openConfigFile: () => Promise<string>
+  getCursorInWindow: () => Promise<{ inWindow: boolean; x: number; y: number; fullscreen: boolean }>
+  onFullscreenChanged: (callback: (isFullscreen: boolean) => void) => () => void
   onConfigChanged: (
     callback: (data: { config: Record<string, unknown>; raw: Record<string, unknown>; error: string | null; path: string }) => void
   ) => () => void

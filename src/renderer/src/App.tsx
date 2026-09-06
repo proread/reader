@@ -152,26 +152,45 @@ function SearchPanel({ rootDir, onHit, query, setQuery, focusKey, onClose }: {
 // invisibly over the toolbar underneath and swallow clicks.
 function HoverRevealTabs({ children }: { children: React.ReactNode }) {
   const [shown, setShown] = useState(false)
-  // Fallback trigger: mousemove near the top also reveals. The sliver alone
-  // can lose the pointer to native chrome (macOS fullscreen title-bar reveal)
-  // or to window-drag regions, which swallow events at the OS level.
+  const rootRef = useRef<HTMLDivElement>(null)
+  // In macOS fullscreen the native title-bar reveal overlays the window top;
+  // shift the bar below it. Truth comes from the same poll as the cursor —
+  // event-based fullscreen state went stale across dev reloads and left the
+  // offset applied in windowed mode.
+  const [topOffset, setTopOffset] = useState(0)
+  // Poll the OS cursor position (via main) instead of DOM mouse events: the
+  // bar and the toolbars under it are window-drag regions, which swallow
+  // mouse events at the OS level, and macOS fullscreen chrome eats the rest.
+  // Every event-based version of this hid or failed to reveal unpredictably.
+  // Chrome semantics: reveal near the top edge, keep while the cursor is in
+  // the bar or a grace band under it, hide once clearly below or outside.
+  const shownRef = useRef(false)
+  shownRef.current = shown
   useEffect(() => {
-    const onMove = (e: MouseEvent) => {
-      if (e.clientY <= 10) setShown(true)
-      else if (e.clientY > 72) setShown(false)
+    let alive = true
+    const tick = async () => {
+      try {
+        const { inWindow, x, y, fullscreen } = await window.electronAPI.getCursorInWindow()
+        if (!alive) return
+        const offset = fullscreen ? 28 : 0
+        setTopOffset(offset)
+        // Horizontal scope: only the center panes reveal the strips — hovering
+        // the sidebar or terminal headers should not. The overlay's own rect
+        // IS the center region, so measure it instead of duplicating widths.
+        const rect = rootRef.current?.getBoundingClientRect()
+        const inX = !!rect && x >= rect.left - 8 && x <= rect.right + 8
+        if (!inWindow) setShown(false)
+        else if (y <= 10 && inX) setShown(true)
+        else if (shownRef.current && (y > offset + 76 || !inX)) setShown(false)
+      } catch {}
     }
-    window.addEventListener('mousemove', onMove)
-    return () => window.removeEventListener('mousemove', onMove)
+    const id = setInterval(tick, 120)
+    return () => { alive = false; clearInterval(id) }
   }, [])
   return (
-    <div
-      className="no-drag absolute top-0 left-0 right-0 z-40"
-      onMouseEnter={() => setShown(true)}
-      onMouseLeave={() => setShown(false)}
-      style={shown ? undefined : { height: 6 }}
-    >
+    <div ref={rootRef} className="no-drag absolute top-0 left-0 right-0 z-40" style={shown ? undefined : { height: 6 }}>
       {shown && (
-        <div className="shadow-lg" style={{ animation: 'proread-bar-slide 160ms ease-out' }}>
+        <div className="shadow-lg" style={{ animation: 'proread-bar-slide 160ms ease-out', marginTop: topOffset }}>
           {children}
         </div>
       )}
@@ -2076,7 +2095,8 @@ export default function App() {
       const result = await window.electronAPI.indexUrl(rootDir, url.trim())
       if (result.ok && result.weblinkPath) {
         setTreeRefreshKey(k => k + 1)
-        // Auto-open the new file
+        // Auto-open the new file — or, for a URL that was already in the
+        // library, jump to the existing one instead of silently doing nothing.
         const name = result.weblinkPath.split('/').pop() || ''
         handleFileSelect(result.weblinkPath, name)
       } else if (!result.ok) {
@@ -2389,145 +2409,165 @@ export default function App() {
     document.body.style.userSelect = 'none'
   }, [rightWidth])
 
+  // Top-bar ingredients. Normal mode composes them into one full-width bar;
+  // with tabs.autoHide the sidebar and terminal keep their header rows
+  // in-flow (buttons stay reachable, traffic lights stay cleared) and ONLY
+  // the center tab strips hide, revealing on hover — the center is the only
+  // place the reclaimed height benefits reading.
+  const sidebarHeaderInner = (
+    <>
+      <div className="pl-16" />
+      <div className="no-drag flex items-center gap-0.5">
+        <button
+          onClick={() => {
+            if (sidebarView === 'search') setSidebarView('files')
+            else openSidebarSearch()
+          }}
+          className={`p-1 rounded hover:bg-secondary transition-colors ${sidebarView === 'search' ? 'bg-secondary text-foreground' : 'text-muted-foreground hover:text-foreground'}`}
+          title="Search in files (⌘⇧F)"
+        >
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <circle cx="11" cy="11" r="8" />
+            <line x1="21" y1="21" x2="16.65" y2="16.65" />
+          </svg>
+        </button>
+        <button
+          onClick={() => rootDir && setUrlInputOpen(true)}
+          className="p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
+          title="Add web article or YouTube video (paste a URL)"
+        >
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <line x1="12" y1="5" x2="12" y2="19" />
+            <line x1="5" y1="12" x2="19" y2="12" />
+          </svg>
+        </button>
+        <button
+          onClick={() => {
+            setSplitView(prev => {
+              const next = !prev
+              if (next) {
+                // Entering split: seed second panel with current file, focus it
+                setOpenFile2(openFile)
+                setActivePanel(2)
+              } else {
+                setOpenFile2(null)
+                setActivePanel(1)
+              }
+              return next
+            })
+          }}
+          className={`p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors ${splitView ? 'bg-secondary text-foreground' : ''}`}
+          title={splitView ? 'Single panel view' : 'Split view (two panels)'}
+        >
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <rect x="3" y="3" width="18" height="18" rx="2" />
+            <line x1="12" y1="3" x2="12" y2="21" />
+          </svg>
+        </button>
+        <button
+          onClick={() => setTreeRefreshKey(k => k + 1)}
+          className="p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
+          title="Refresh files"
+        >
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <polyline points="23 4 23 10 17 10" />
+            <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
+          </svg>
+        </button>
+        <button
+          onClick={() => setSettingsOpen(true)}
+          className="p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
+          title="Settings"
+        >
+          <GearIcon />
+        </button>
+        <button
+          onClick={() => setLeftCollapsed(true)}
+          className="p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
+          title="Hide sidebar (⌘B)"
+        >
+          <SidebarToggleIcon open />
+        </button>
+      </div>
+    </>
+  )
+
+  const terminalHeaderInner = (
+    <>
+      <div className="no-drag text-[11px] font-medium text-muted-foreground">Terminal</div>
+      <button
+        onClick={toggleTerminalFullscreen}
+        className="no-drag p-1 rounded text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors"
+        title="Terminal fullscreen (⌘⇧F)"
+      >
+        <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M8 3H5a2 2 0 0 0-2 2v3" />
+          <path d="M21 8V5a2 2 0 0 0-2-2h-3" />
+          <path d="M3 16v3a2 2 0 0 0 2 2h3" />
+          <path d="M16 21h3a2 2 0 0 0 2-2v-3" />
+        </svg>
+      </button>
+    </>
+  )
+
+  const tabStrips = (
+    <div className="h-8 flex-1 min-w-0 flex">
+      <div className="flex-1 min-w-0">
+        <TabStrip
+          tabs={tabs1}
+          active={activeTab1}
+          onSelect={(i) => selectTab(1, i)}
+          onClose={(i) => closeTab(1, i)}
+          onNew={() => newTab(1)}
+          padLeft={tabsAutoHide && leftCollapsed ? 112 : undefined}
+        />
+      </div>
+      {splitView && (
+        <>
+          <div className="w-px self-stretch bg-border" />
+          <div className="flex-1 min-w-0">
+            <TabStrip
+              tabs={tabs2}
+              active={activeTab2}
+              onSelect={(i) => selectTab(2, i)}
+              onClose={(i) => closeTab(2, i)}
+              onNew={() => newTab(2)}
+            />
+          </div>
+        </>
+      )}
+    </div>
+  )
+
   const renderTopBar = () => (
-        <div className="drag-region h-8 flex shrink-0" style={{ background: 'var(--sidebar)', boxShadow: 'inset 0 -1px 0 0 var(--border)' }}>
-          {!leftCollapsed ? (
-            <div className={`h-full flex items-center px-3 justify-between shrink-0 zen-fadeable${panelsFaded ? ' zen-faded' : ''}`} style={{ width: leftWidth + 4 }}>
-              <div className="pl-16" />
-              <div className="no-drag flex items-center gap-0.5">
-                <button
-                  onClick={() => {
-                    if (sidebarView === 'search') setSidebarView('files')
-                    else openSidebarSearch()
-                  }}
-                  className={`p-1 rounded hover:bg-secondary transition-colors ${sidebarView === 'search' ? 'bg-secondary text-foreground' : 'text-muted-foreground hover:text-foreground'}`}
-                  title="Search in files (⌘⇧F)"
-                >
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <circle cx="11" cy="11" r="8" />
-                    <line x1="21" y1="21" x2="16.65" y2="16.65" />
-                  </svg>
-                </button>
-                <button
-                  onClick={() => rootDir && setUrlInputOpen(true)}
-                  className="p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
-                  title="Add web article or YouTube video (paste a URL)"
-                >
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <line x1="12" y1="5" x2="12" y2="19" />
-                    <line x1="5" y1="12" x2="19" y2="12" />
-                  </svg>
-                </button>
-                <button
-                  onClick={() => {
-                    setSplitView(prev => {
-                      const next = !prev
-                      if (next) {
-                        // Entering split: seed second panel with current file, focus it
-                        setOpenFile2(openFile)
-                        setActivePanel(2)
-                      } else {
-                        setOpenFile2(null)
-                        setActivePanel(1)
-                      }
-                      return next
-                    })
-                  }}
-                  className={`p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors ${splitView ? 'bg-secondary text-foreground' : ''}`}
-                  title={splitView ? 'Single panel view' : 'Split view (two panels)'}
-                >
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <rect x="3" y="3" width="18" height="18" rx="2" />
-                    <line x1="12" y1="3" x2="12" y2="21" />
-                  </svg>
-                </button>
-                <button
-                  onClick={() => setTreeRefreshKey(k => k + 1)}
-                  className="p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
-                  title="Refresh files"
-                >
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <polyline points="23 4 23 10 17 10" />
-                    <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
-                  </svg>
-                </button>
-                <button
-                  onClick={() => setSettingsOpen(true)}
-                  className="p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
-                  title="Settings"
-                >
-                  <GearIcon />
-                </button>
-                <button
-                  onClick={() => setLeftCollapsed(true)}
-                  className="p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
-                  title="Hide sidebar (⌘B)"
-                >
-                  <SidebarToggleIcon open />
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div className="h-full flex items-center shrink-0" style={{ paddingLeft: 78 }}>
-              <button
-                onClick={() => setLeftCollapsed(false)}
-                className="no-drag p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
-                title="Show sidebar (⌘B)"
-              >
-                <SidebarToggleIcon open={false} />
-              </button>
-            </div>
-          )}
-          {!centerCollapsed && (
-            <div className="h-full flex-1 min-w-0 flex">
-              <div className="flex-1 min-w-0">
-                <TabStrip
-                  tabs={tabs1}
-                  active={activeTab1}
-                  onSelect={(i) => selectTab(1, i)}
-                  onClose={(i) => closeTab(1, i)}
-                  onNew={() => newTab(1)}
-                />
-              </div>
-              {splitView && (
-                <>
-                  <div className="w-px self-stretch bg-border" />
-                  <div className="flex-1 min-w-0">
-                    <TabStrip
-                      tabs={tabs2}
-                      active={activeTab2}
-                      onSelect={(i) => selectTab(2, i)}
-                      onClose={(i) => closeTab(2, i)}
-                      onNew={() => newTab(2)}
-                    />
-                  </div>
-                </>
-              )}
-            </div>
-          )}
-          {rightCollapsed ? (
-            <div className="shrink-0" style={{ width: 36 }} />
-          ) : (
-            <div
-              className={`h-full flex items-center justify-between px-4 shrink-0 zen-fadeable${panelsFaded ? ' zen-faded' : ''}`}
-              style={centerCollapsed ? { flex: 1 } : { width: rightWidth + 4 }}
-            >
-              <div className="no-drag text-[11px] font-medium text-muted-foreground">Terminal</div>
-              <button
-                onClick={toggleTerminalFullscreen}
-                className="no-drag p-1 rounded text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors"
-                title="Terminal fullscreen (⌘⇧F)"
-              >
-                <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M8 3H5a2 2 0 0 0-2 2v3" />
-                  <path d="M21 8V5a2 2 0 0 0-2-2h-3" />
-                  <path d="M3 16v3a2 2 0 0 0 2 2h3" />
-                  <path d="M16 21h3a2 2 0 0 0 2-2v-3" />
-                </svg>
-              </button>
-            </div>
-          )}
+    <div className="drag-region h-8 flex shrink-0" style={{ background: 'var(--sidebar)', boxShadow: 'inset 0 -1px 0 0 var(--border)' }}>
+      {!leftCollapsed ? (
+        <div className={`h-full flex items-center px-3 justify-between shrink-0 zen-fadeable${panelsFaded ? ' zen-faded' : ''}`} style={{ width: leftWidth + 4 }}>
+          {sidebarHeaderInner}
         </div>
+      ) : (
+        <div className="h-full flex items-center shrink-0" style={{ paddingLeft: 78 }}>
+          <button
+            onClick={() => setLeftCollapsed(false)}
+            className="no-drag p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
+            title="Show sidebar (⌘B)"
+          >
+            <SidebarToggleIcon open={false} />
+          </button>
+        </div>
+      )}
+      {!centerCollapsed && tabStrips}
+      {rightCollapsed ? (
+        <div className="shrink-0" style={{ width: 36 }} />
+      ) : (
+        <div
+          className={`h-full flex items-center justify-between px-4 shrink-0 zen-fadeable${panelsFaded ? ' zen-faded' : ''}`}
+          style={centerCollapsed ? { flex: 1 } : { width: rightWidth + 4 }}
+        >
+          {terminalHeaderInner}
+        </div>
+      )}
+    </div>
   )
 
   return (
@@ -2676,6 +2716,11 @@ export default function App() {
       {!leftCollapsed && (
         <>
           <div className={`flex flex-col zen-fadeable${panelsFaded ? ' zen-faded' : ''}`} style={{ width: leftWidth, background: 'var(--sidebar)' }}>
+            {tabsAutoHide && (
+              <div className="drag-region h-8 flex items-center px-3 shrink-0 justify-between" style={{ boxShadow: 'inset 0 -1px 0 0 var(--border)' }}>
+                {sidebarHeaderInner}
+              </div>
+            )}
             <div className="flex-1 overflow-auto border-r">
               {rootDir && sidebarView === 'search' ? (
                 <SearchPanel
@@ -2687,7 +2732,7 @@ export default function App() {
                   onClose={() => setSidebarView('files')}
                 />
               ) : rootDir ? (
-                <FileTree rootDir={rootDir} onFileSelect={handleFileSelect} indexStatus={indexStatus} refreshKey={treeRefreshKey} onCreateKmap={handleCreateKmapFromDoc} />
+                <FileTree rootDir={rootDir} onFileSelect={handleFileSelect} indexStatus={indexStatus} refreshKey={treeRefreshKey} onCreateKmap={handleCreateKmapFromDoc} activePath={(splitView && activePanel === 2 ? openFile2 : openFile)?.path} />
               ) : (
                 <div className="flex flex-col items-center justify-center h-full gap-3 p-4">
                   <p className="text-sm text-muted-foreground text-center">
@@ -2722,7 +2767,7 @@ export default function App() {
           onMouseLeave={() => setCursorInCenter(false)}
         >
         <div
-          className="flex-1 flex flex-col min-w-0 relative"
+          className={`flex-1 flex flex-col min-w-0 relative${tabsAutoHide && leftCollapsed ? ' left-rail-hidden' : ''}`}
           onMouseDown={() => splitView && setActivePanel(1)}
           style={splitView && activePanel === 1 ? { boxShadow: 'inset 0 2px 0 0 var(--primary)' } : undefined}
         >
@@ -2901,6 +2946,23 @@ export default function App() {
             </div>
           </>
         )}
+        {tabsAutoHide && (
+          <HoverRevealTabs>
+            <div className="relative" style={{ background: 'var(--sidebar)', boxShadow: 'inset 0 -1px 0 0 var(--border)' }}>
+              {tabStrips}
+              {leftCollapsed && (
+                <button
+                  onClick={() => setLeftCollapsed(false)}
+                  className="no-drag absolute p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
+                  style={{ top: 3, left: 78 }}
+                  title="Show sidebar (⌘B)"
+                >
+                  <SidebarToggleIcon open={false} />
+                </button>
+              )}
+            </div>
+          </HoverRevealTabs>
+        )}
         </div>
       )}
 
@@ -2909,6 +2971,7 @@ export default function App() {
           terminal PTY and chat state survive collapsing with ⌘L. */}
       {rightCollapsed && (
         <div className={`flex flex-col shrink-0 zen-fadeable${panelsFaded ? ' zen-faded' : ''}`} style={{ width: 36, background: 'var(--sidebar)' }}>
+          {tabsAutoHide && <div className="drag-region h-8 w-full shrink-0" style={{ boxShadow: 'inset 0 -1px 0 0 var(--border)' }} />}
           <div className="flex-1 w-full flex flex-col items-center border-l">
             <button
               onClick={() => setRightCollapsed(false)}
@@ -2939,6 +3002,11 @@ export default function App() {
               ...(centerCollapsed ? { flex: 1, minHeight: 0 } : { width: rightWidth, minHeight: 0 }),
             }}
           >
+            {tabsAutoHide && (
+              <div className="drag-region h-8 flex items-center justify-between px-4 shrink-0" style={{ boxShadow: 'inset 0 -1px 0 0 var(--border)', borderLeft: '1px solid var(--border)' }}>
+                {terminalHeaderInner}
+              </div>
+            )}
             <div style={{ flex: 1, minHeight: 0, overflow: 'hidden', display: 'flex', justifyContent: 'center', borderLeft: '1px solid var(--border)' }}>
               <div style={{ width: '100%', maxWidth: centerCollapsed ? 768 : undefined, height: '100%', display: 'flex', flexDirection: 'column' }}>
               <div style={terminalFullscreen ? {
@@ -3000,10 +3068,6 @@ export default function App() {
         }
       }}
     />
-    {/* Auto-hidden top bar overlay. Rendered LAST: Electron resolves window-
-        drag hit-testing by DOM order, so the hover sliver must come after the
-        content toolbars' drag regions or they swallow its mouse events. */}
-    {tabsAutoHide && <HoverRevealTabs>{renderTopBar()}</HoverRevealTabs>}
     </div>
   )
 }

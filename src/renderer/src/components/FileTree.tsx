@@ -8,6 +8,8 @@ interface FileTreeProps {
   indexStatus?: Map<string, IndexStatus>
   refreshKey?: number
   onCreateKmap?: (docPath: string) => void
+  /** The file open in the active pane — softly highlighted for orientation. */
+  activePath?: string
 }
 
 interface TreeNode {
@@ -464,6 +466,7 @@ function DirectoryNode({
   setRenamingPath,
   selectedPaths,
   handleItemClick,
+  activePath,
   dragOverPath,
   setDragOverPath,
   onMoved,
@@ -483,6 +486,7 @@ function DirectoryNode({
   setRenamingPath: (path: string | null) => void
   selectedPaths: Set<string>
   handleItemClick: (e: React.MouseEvent, node: TreeNode, isDirectory: boolean) => void
+  activePath?: string
   dragOverPath: string | null
   setDragOverPath: (path: string | null) => void
   onMoved: () => void
@@ -750,6 +754,7 @@ function DirectoryNode({
                 setRenamingPath={setRenamingPath}
                 selectedPaths={selectedPaths}
                 handleItemClick={handleItemClick}
+                activePath={activePath}
                 dragOverPath={dragOverPath}
                 setDragOverPath={setDragOverPath}
                 onMoved={onMoved}
@@ -768,10 +773,18 @@ function DirectoryNode({
                 }}
                 onContextMenu={(e) => handleContextMenu(e, child)}
                 {...makeDraggable(child.path)}
-                className={`flex items-center gap-1.5 w-full text-left px-2 py-0.5 text-sm rounded-sm ${
-                  selectedPaths.has(child.path) ? 'bg-accent/70' : 'hover:bg-accent'
-                }`}
-                style={{ paddingLeft: (depth + 1) * 12 + 8 }}
+                className="flex items-center gap-1.5 w-full text-left px-2 py-0.5 text-sm rounded-sm hover:bg-accent"
+                style={{
+                  paddingLeft: (depth + 1) * 12 + 8,
+                  // Selection and active-file tints blend the theme's primary
+                  // into the accent: plain accent is within a hair of the
+                  // sidebar color in the light themes and simply invisible.
+                  ...(selectedPaths.has(child.path)
+                    ? { background: 'color-mix(in srgb, var(--primary) 18%, var(--accent))' }
+                    : activePath === child.path
+                      ? { background: 'color-mix(in srgb, var(--primary) 11%, var(--accent))' }
+                      : {}),
+                }}
               >
                 <span className="text-xs shrink-0">
                   <FileIcon icon={getFileIcon(child.name, isProreadDir, weblinkTypes[child.path])} />
@@ -817,7 +830,7 @@ function DirectoryNode({
   )
 }
 
-export function FileTree({ rootDir, onFileSelect, indexStatus, refreshKey, onCreateKmap }: FileTreeProps) {
+export function FileTree({ rootDir, onFileSelect, indexStatus, refreshKey, onCreateKmap, activePath }: FileTreeProps) {
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null)
   const [renamingPath, setRenamingPath] = useState<string | null>(null)
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(new Set())
@@ -904,6 +917,7 @@ export function FileTree({ rootDir, onFileSelect, indexStatus, refreshKey, onCre
         setRenamingPath={setRenamingPath}
         selectedPaths={selectedPaths}
         handleItemClick={handleItemClick}
+        activePath={activePath}
         dragOverPath={dragOverPath}
         setDragOverPath={setDragOverPath}
         onMoved={onMoved}

@@ -28,8 +28,23 @@ const ALLOWED_PERMISSIONS = new Set([
   'window-management',
 ])
 
+/**
+ * Configure the shared browsing partition (Chrome UA, permission policy).
+ * Called at startup, NOT lazily on first browser open: the inline YouTube
+ * player webviews use this partition too, and a Google sign-in attempted
+ * through one of them before the browser view existed hit the raw Electron
+ * UA — which Google rejects as an insecure browser.
+ */
+export function initBrowsingSession(): void {
+  configureSession(session.fromPartition(PARTITION))
+}
+
 function configureSession(ses: Session): void {
   ses.setUserAgent(chromeUA())
+  // NOTE: Google sign-in from inside the app is a lost arms race — clean
+  // Chrome UA and Firefox-UA-with-stripped-client-hints were both rejected
+  // ("browser may not be secure"). The inline player works logged-out; we
+  // accept ads rather than keep fighting detection heuristics.
   ses.setPermissionRequestHandler((_wc, permission, callback) => {
     callback(ALLOWED_PERMISSIONS.has(permission))
   })

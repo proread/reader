@@ -64,6 +64,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   setConfigKey: (key: string, value: any): Promise<{ ok: boolean; error?: string }> =>
     ipcRenderer.invoke('config:set', key, value),
   openConfigFile: (): Promise<string> => ipcRenderer.invoke('config:open'),
+  getCursorInWindow: (): Promise<{ inWindow: boolean; x: number; y: number; fullscreen: boolean }> => ipcRenderer.invoke('window:cursor'),
+  onFullscreenChanged: (callback: (isFullscreen: boolean) => void) => {
+    const listener = (_event: any, v: boolean) => callback(v)
+    ipcRenderer.on('window:fullscreen', listener)
+    return () => ipcRenderer.removeListener('window:fullscreen', listener)
+  },
   onConfigChanged: (callback: (data: { config: Record<string, any>; error: string | null; path: string }) => void) => {
     const listener = (_event: any, data: any) => callback(data)
     ipcRenderer.on('config:changed', listener)

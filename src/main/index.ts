@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, dialog, globalShortcut, shell, clipboard, crashReporter, protocol } from 'electron'
+import { app, BrowserWindow, ipcMain, dialog, globalShortcut, shell, clipboard, crashReporter, protocol, screen } from 'electron'
 import { join, relative } from 'path'
 import * as fs from 'fs'
 import * as fsp from 'fs/promises'
@@ -12,7 +12,7 @@ import { execSync } from 'child_process'
 import * as db from './db'
 import { readConfig, writeConfigKey, ensureConfigFile, configPath } from './config'
 import { installFileLogger, getLogFilePath } from './file_logger'
-import { registerBrowserHandlers } from './browser'
+import { registerBrowserHandlers, initBrowsingSession } from './browser'
 import { addAnnotation, updateAnnotation, deleteAnnotation, type AnnotationInput } from './annotations'
 
 // Bump V8 main-process heap from default ~1.4GB → 4GB. Buys time while we
@@ -318,7 +318,11 @@ function createWindow(): void {
       backgroundThrottling: false,
       contextIsolation: true,
       nodeIntegration: false,
-      webSecurity: false
+      webSecurity: false,
+      // The inline YouTube player is a <webview> on the browser's
+      // persist:browsing partition, so a Google login made in the embedded
+      // browser (Premium, no ads) applies to videos in the reader too.
+      webviewTag: true
     }
   })
 
@@ -331,6 +335,25 @@ function createWindow(): void {
   })
   if (!testRun) {
     mainWindow.once('ready-to-show', () => mainWindow?.show())
+
+  // In macOS fullscreen, hovering the top edge reveals a native title bar for
+  // hiddenInset windows (traffic lights + window title) on top of the app's
+  // own auto-hidden bar. Hide the buttons and blank the title while fullscreen
+  // so the native reveal is as close to invisible as Electron allows.
+  mainWindow.on('enter-full-screen', () => {
+    try {
+      mainWindow?.setWindowButtonVisibility(false)
+      mainWindow?.setTitle('')
+    } catch {}
+    mainWindow?.webContents.send('window:fullscreen', true)
+  })
+  mainWindow.on('leave-full-screen', () => {
+    try {
+      mainWindow?.setWindowButtonVisibility(true)
+      mainWindow?.setTitle('Proread')
+    } catch {}
+    mainWindow?.webContents.send('window:fullscreen', false)
+  })
   }
 
   mainWindow.webContents.on('will-navigate', (event, url) => {
@@ -385,6 +408,7 @@ function createWindow(): void {
   // PDF page (no longer needed with react-pdf but keep for compat)
   ipcMain.handle('pdf:getCurrentPage', async () => 0)
 
+  initBrowsingSession()
   registerBrowserHandlers(() => mainWindow)
 
   if (process.env.ELECTRON_RENDERER_URL) {
@@ -721,6 +745,20 @@ ipcMain.handle('config:set', (_e, key: string, value: unknown) => {
   }
   return res
 })
+// The auto-hidden top bar needs the real pointer position: DOM mouse events
+// die over window-drag regions and native chrome, so the renderer polls this.
+ipcMain.handle('window:cursor', () => {
+  try {
+    const p = screen.getCursorScreenPoint()
+    const b = mainWindow?.getBounds()
+    if (!b) return { inWindow: false, y: -1 }
+    const inWindow = p.x >= b.x && p.x <= b.x + b.width && p.y >= b.y && p.y <= b.y + b.height
+    return { inWindow, x: p.x - b.x, y: p.y - b.y, fullscreen: !!mainWindow?.isFullScreen() }
+  } catch {
+    return { inWindow: false, x: -1, y: -1, fullscreen: false }
+  }
+})
+
 // Ensures the file exists (seeding the documented template) and returns its
 // path; the renderer opens it in Proread's own editor.
 ipcMain.handle('config:open', () => ensureConfigFile())

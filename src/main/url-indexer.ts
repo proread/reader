@@ -132,6 +132,50 @@ function writeIndexFiles(
   fs.writeFileSync(path.join(indexDir, 'metadata.json'), JSON.stringify(metadata, null, 2), 'utf-8')
 }
 
+/**
+ * The .weblink for an indexed URL, wherever the user moved it — or, when it
+ * was deleted, a fresh one rebuilt from the index metadata. Re-adding a URL
+ * must never dead-end the user in .proread internals.
+ */
+function ensureWeblink(
+  rootDir: string,
+  hash: string,
+  data: { url: string; type: string; title: string; videoId?: string }
+): string {
+  const existing = findWeblinkByHash(rootDir, hash)
+  if (existing) return existing
+  const safeName = data.title.replace(/[/\\:*?"<>|]/g, '_').slice(0, 80)
+  const weblinkPath = path.join(rootDir, `${safeName}.weblink`)
+  fs.writeFileSync(
+    weblinkPath,
+    JSON.stringify({ url: data.url, type: data.type, title: data.title, ...(data.videoId ? { videoId: data.videoId } : {}), indexHash: hash }, null, 2),
+    'utf-8'
+  )
+  return weblinkPath
+}
+
+function findWeblinkByHash(rootDir: string, hash: string): string | null {
+  const walk = (dir: string, depth: number): string | null => {
+    if (depth > 8) return null
+    let entries: fs.Dirent[]
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }) } catch { return null }
+    for (const e of entries) {
+      if (e.name.startsWith('.')) continue
+      const full = path.join(dir, e.name)
+      if (e.isDirectory()) {
+        const found = walk(full, depth + 1)
+        if (found) return found
+      } else if (e.name.endsWith('.weblink')) {
+        try {
+          if (JSON.parse(fs.readFileSync(full, 'utf-8')).indexHash === hash) return full
+        } catch {}
+      }
+    }
+    return null
+  }
+  return walk(rootDir, 0)
+}
+
 // ── HTML article indexing ──────────────────────────────────────────────
 
 async function indexHtmlArticle(rootDir: string, url: string): Promise<IndexResult> {
@@ -141,7 +185,7 @@ async function indexHtmlArticle(rootDir: string, url: string): Promise<IndexResu
   const indexDir = path.join(rootDir, '.proread', 'indexes', hash)
   if (fs.existsSync(path.join(indexDir, 'metadata.json'))) {
     const meta = JSON.parse(fs.readFileSync(path.join(indexDir, 'metadata.json'), 'utf-8'))
-    return { ok: true, hash, title: meta.title, type: 'html' }
+    return { ok: true, hash, title: meta.title, type: 'html', weblinkPath: ensureWeblink(rootDir, hash, { url, type: 'html', title: meta.title || 'Article' }) }
   }
 
   // Fetch HTML
@@ -237,6 +281,32 @@ function parseJson3Transcript(json3Path: string): Array<{ start: number; end: nu
   return groups
 }
 
+// yt-dlp is often a pyenv shim or a Homebrew binary that isn't on the PATH the
+// app inherited (Finder launches, dev servers started from odd shells).
+// Resolve it once across the usual suspects and verify it actually runs — a
+// pyenv shim can exist yet fail when pyenv isn't initialized in this env.
+let ytDlpPath: string | null | undefined
+function findYtDlp(): string | null {
+  if (ytDlpPath !== undefined) return ytDlpPath
+  const home = process.env.HOME || ''
+  const candidates = [
+    'yt-dlp',
+    '/opt/homebrew/bin/yt-dlp',
+    '/usr/local/bin/yt-dlp',
+    `${home}/.pyenv/shims/yt-dlp`,
+    `${home}/.local/bin/yt-dlp`,
+  ]
+  for (const c of candidates) {
+    try {
+      execSync(`"${c}" --version`, { timeout: 8000, stdio: 'pipe' })
+      ytDlpPath = c
+      return c
+    } catch {}
+  }
+  ytDlpPath = null
+  return null
+}
+
 async function indexYouTube(rootDir: string, url: string, videoId: string): Promise<IndexResult> {
   const hash = urlHash(url)
 
@@ -244,7 +314,7 @@ async function indexYouTube(rootDir: string, url: string, videoId: string): Prom
   const indexDir = path.join(rootDir, '.proread', 'indexes', hash)
   if (fs.existsSync(path.join(indexDir, 'metadata.json'))) {
     const meta = JSON.parse(fs.readFileSync(path.join(indexDir, 'metadata.json'), 'utf-8'))
-    return { ok: true, hash, title: meta.title, type: 'youtube' }
+    return { ok: true, hash, title: meta.title, type: 'youtube', weblinkPath: ensureWeblink(rootDir, hash, { url, type: 'youtube', title: meta.title || 'YouTube Video', videoId }) }
   }
 
   // Fetch metadata via oEmbed
@@ -258,17 +328,22 @@ async function indexYouTube(rootDir: string, url: string, videoId: string): Prom
   }
 
   // Fetch transcript via yt-dlp (writes json3 subtitle file)
+  const ytDlp = findYtDlp()
+  if (!ytDlp) {
+    throw new Error('yt-dlp not found. Install it with `brew install yt-dlp` (searched PATH, Homebrew, pyenv shims, ~/.local/bin).')
+  }
   const tmpDir = path.join(indexDir, '_tmp')
   fs.mkdirSync(tmpDir, { recursive: true })
   const tmpBase = path.join(tmpDir, 'sub')
   try {
     execSync(
-      `yt-dlp --skip-download --write-auto-sub --write-sub --sub-lang en --sub-format json3 -o "${tmpBase}" "https://www.youtube.com/watch?v=${videoId}"`,
+      `"${ytDlp}" --skip-download --write-auto-sub --write-sub --sub-lang en --sub-format json3 -o "${tmpBase}" "https://www.youtube.com/watch?v=${videoId}"`,
       { timeout: 30000, stdio: 'pipe' }
     )
   } catch (err: any) {
     fs.rmSync(tmpDir, { recursive: true, force: true })
-    throw new Error('Failed to fetch transcript. Make sure yt-dlp is installed (brew install yt-dlp).')
+    const stderr = err?.stderr?.toString().trim().split('\n').slice(-3).join(' ') || err?.message || 'unknown error'
+    throw new Error(`yt-dlp could not fetch the transcript: ${stderr}`)
   }
 
   // Find the json3 file (could be sub.en.json3 or similar)

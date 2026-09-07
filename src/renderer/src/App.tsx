@@ -2419,6 +2419,15 @@ export default function App() {
       <div className="pl-16" />
       <div className="no-drag flex items-center gap-0.5">
         <button
+          onClick={() => openPalette('folder')}
+          className="p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
+          title="Open or switch folder"
+        >
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M3 7V5a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+          </svg>
+        </button>
+        <button
           onClick={() => {
             if (sidebarView === 'search') setSidebarView('files')
             else openSidebarSearch()

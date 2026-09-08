@@ -2,6 +2,7 @@ interface FileEntry {
   name: string
   path: string
   isDirectory: boolean
+  mtimeMs?: number
   // Cloud-only placeholder (Drive/iCloud/Dropbox): content not on disk yet
   cloudOnly?: boolean
 }
@@ -76,7 +77,7 @@ interface ElectronAPI {
   epubSummaryRead: (rootDir: string, fileHash: string, summaryType: string, chunkFilename: string) => Promise<string | null>
   epubSummaryPrompt: (rootDir: string, fileHash: string, chunkFilename: string) => Promise<{ ok: boolean; prompt?: string; outputPath?: string; error?: string }>
   epubSummaryDelete: (rootDir: string, fileHash: string, summaryType: string, chunkFilename: string) => Promise<{ ok: boolean }>
-  indexUrl: (rootDir: string, url: string) => Promise<{ ok: boolean; hash?: string; title?: string; type?: string; error?: string; weblinkPath?: string }>
+  indexUrl: (rootDir: string, url: string, destDir?: string) => Promise<{ ok: boolean; hash?: string; title?: string; type?: string; error?: string; weblinkPath?: string }>
   onIndexError: (callback: (data: { filePath: string; error: string }) => void) => () => void
   // Settings / API keys
   getApiKeys: () => Promise<Record<string, string>>

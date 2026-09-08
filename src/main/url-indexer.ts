@@ -178,7 +178,7 @@ function findWeblinkByHash(rootDir: string, hash: string): string | null {
 
 // ── HTML article indexing ──────────────────────────────────────────────
 
-async function indexHtmlArticle(rootDir: string, url: string): Promise<IndexResult> {
+async function indexHtmlArticle(rootDir: string, url: string, destDir?: string): Promise<IndexResult> {
   const hash = urlHash(url)
 
   // Check if already indexed
@@ -222,7 +222,7 @@ async function indexHtmlArticle(rootDir: string, url: string): Promise<IndexResu
 
   // Write .weblink file
   const safeName = title.replace(/[/\\:*?"<>|]/g, '_').slice(0, 80)
-  const weblinkPath = path.join(rootDir, `${safeName}.weblink`)
+  const weblinkPath = path.join(destDir || rootDir, `${safeName}.weblink`)
   fs.writeFileSync(weblinkPath, JSON.stringify({ url, type: 'html', title, indexHash: hash }, null, 2), 'utf-8')
 
   return { ok: true, hash, title, type: 'html', weblinkPath }
@@ -307,7 +307,7 @@ function findYtDlp(): string | null {
   return null
 }
 
-async function indexYouTube(rootDir: string, url: string, videoId: string): Promise<IndexResult> {
+async function indexYouTube(rootDir: string, url: string, videoId: string, destDir?: string): Promise<IndexResult> {
   const hash = urlHash(url)
 
   // Check if already indexed
@@ -393,7 +393,7 @@ async function indexYouTube(rootDir: string, url: string, videoId: string): Prom
 
   // Write .weblink file
   const safeName = title.replace(/[/\\:*?"<>|]/g, '_').slice(0, 80)
-  const weblinkPath = path.join(rootDir, `${safeName}.weblink`)
+  const weblinkPath = path.join(destDir || rootDir, `${safeName}.weblink`)
   fs.writeFileSync(weblinkPath, JSON.stringify({ url, type: 'youtube', title, videoId, indexHash: hash }, null, 2), 'utf-8')
 
   return { ok: true, hash, title, type: 'youtube', weblinkPath }
@@ -401,10 +401,11 @@ async function indexYouTube(rootDir: string, url: string, videoId: string): Prom
 
 // ── Public API ─────────────────────────────────────────────────────────
 
-export async function indexUrl(rootDir: string, url: string): Promise<IndexResult> {
+/** `destDir` places the .weblink pointer in a specific library folder (defaults to the root). */
+export async function indexUrl(rootDir: string, url: string, destDir?: string): Promise<IndexResult> {
   const videoId = extractYouTubeVideoId(url)
   if (videoId) {
-    return indexYouTube(rootDir, url, videoId)
+    return indexYouTube(rootDir, url, videoId, destDir)
   }
-  return indexHtmlArticle(rootDir, url)
+  return indexHtmlArticle(rootDir, url, destDir)
 }

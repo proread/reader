@@ -4,6 +4,7 @@ export interface FileEntry {
   name: string
   path: string
   isDirectory: boolean
+  mtimeMs?: number
 }
 
 contextBridge.exposeInMainWorld('electronAPI', {
@@ -101,8 +102,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('epub:summary-prompt', rootDir, fileHash, chunkFilename),
   epubSummaryDelete: (rootDir: string, fileHash: string, summaryType: string, chunkFilename: string): Promise<{ ok: boolean }> =>
     ipcRenderer.invoke('epub:summary-delete', rootDir, fileHash, summaryType, chunkFilename),
-  indexUrl: (rootDir: string, url: string): Promise<{ ok: boolean; hash?: string; title?: string; type?: string; error?: string; weblinkPath?: string }> =>
-    ipcRenderer.invoke('url:index', rootDir, url),
+  indexUrl: (rootDir: string, url: string, destDir?: string): Promise<{ ok: boolean; hash?: string; title?: string; type?: string; error?: string; weblinkPath?: string }> =>
+    ipcRenderer.invoke('url:index', rootDir, url, destDir),
   onIndexError: (callback: (data: { filePath: string; error: string }) => void) => {
     const listener = (_event: any, data: any) => callback(data)
     ipcRenderer.on('index:error', listener)

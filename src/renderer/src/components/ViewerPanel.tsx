@@ -209,13 +209,16 @@ function YouTubeLayout({ videoId, file, rootDir, onClose, onAskAgent, citationTa
       {/* A webview on the embedded browser's persist:browsing partition, not
           an iframe: it shares the Google login made in Open Browser, so
           YouTube Premium (no ads) applies here too. (youtube-nocookie.com
-          would ignore that login by design.) */}
+          would ignore that login by design.) httpreferrer is required:
+          YouTube embeds without an HTTP Referer fail with error 153, and a
+          file:// page sends none. */}
       <div className="shrink-0 flex justify-center" style={{ background: '#000' }}>
         {/* @ts-expect-error Electron's webview tag isn't in react's JSX types */}
         <webview
           src={`https://www.youtube.com/embed/${videoId}`}
           title="YouTube player"
           partition="persist:browsing"
+          httpreferrer="https://www.youtube.com/"
           allowpopups="false"
           style={{ aspectRatio: '16 / 9', width: '100%', maxWidth: 760, maxHeight: '38vh', display: 'flex' }}
         />

@@ -24,6 +24,8 @@ export interface ProreadConfig {
   'terminal.matchAppTheme': boolean
   /** Chrome-style auto-hide: the top bar stays hidden until the mouse is at the top edge. */
   'tabs.autoHide': boolean
+  /** File tree ordering: "name", "modified" (newest first), or "kind". */
+  'tree.sortBy': string
 }
 
 export const CONFIG_DEFAULTS: ProreadConfig = {
@@ -32,6 +34,7 @@ export const CONFIG_DEFAULTS: ProreadConfig = {
   'terminal.theme': 'claude',
   'terminal.matchAppTheme': true,
   'tabs.autoHide': false,
+  'tree.sortBy': 'name',
 }
 
 export function configPath(): string {
@@ -105,6 +108,10 @@ const CONFIG_TEMPLATE = `// Proread settings — hand-edit freely; changes apply
 //   "tabs.autoHide"  (boolean, default false)
 //       Chrome-style top bar: hide the tab/header bar until the mouse
 //       touches the top edge of the window.
+//
+//   "tree.sortBy"  (string, default "name")
+//       File tree ordering: "name", "modified" (newest first), or "kind"
+//       (grouped by file type). Folders always sort first.
 {
   "tabs.autoHide": false
 }

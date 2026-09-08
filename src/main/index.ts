@@ -436,10 +436,13 @@ ipcMain.handle('fs:readDir', async (_event, dirPath: string) => {
       .map(e => {
         const p = join(dirPath, e.name)
         const isDirectory = e.isDirectory()
+        let mtimeMs = 0
+        try { mtimeMs = fs.statSync(p).mtimeMs } catch {}
         return {
           name: e.name,
           path: p,
           isDirectory,
+          mtimeMs,
           // stat-only, so this never triggers a download
           cloudOnly: !isDirectory && isCloudPlaceholder(p)
         }
@@ -940,9 +943,9 @@ ipcMain.handle('epub:summary-delete', async (_event, rootDir: string, fileHash: 
 
 // --- URL Indexing (HTML articles + YouTube) ---
 
-ipcMain.handle('url:index', async (_event, rootDir: string, url: string) => {
+ipcMain.handle('url:index', async (_event, rootDir: string, url: string, destDir?: string) => {
   try {
-    const result = await indexUrl(rootDir, url)
+    const result = await indexUrl(rootDir, url, destDir)
     scheduleAgentInstructionWrite(rootDir)
     return result
   } catch (err: any) {

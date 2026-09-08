@@ -1353,6 +1353,8 @@ export default function App() {
   const [currentPage, setCurrentPage] = useState<number>(0)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [urlInputOpen, setUrlInputOpen] = useState(false)
+  // When set, the added URL's .weblink lands in this folder (tree context menu)
+  const [urlInputDir, setUrlInputDir] = useState<string | null>(null)
   const [notice, setNotice] = useState<{ title: string; body: string } | null>(null)
   const [urlInputValue, setUrlInputValue] = useState('')
   const [urlIndexing, setUrlIndexing] = useState(false)
@@ -1469,6 +1471,7 @@ export default function App() {
   // the file once, so settings.json always lists everything configurable.
   const [configError, setConfigError] = useState<string | null>(null)
   const [tabsAutoHide, setTabsAutoHide] = useState(false)
+  const [treeSortBy, setTreeSortBy] = useState<'name' | 'modified' | 'kind'>('name')
   useEffect(() => {
     let migrated = false
     const apply = (data: { config: Record<string, unknown>; raw: Record<string, unknown>; error: string | null }) => {
@@ -1476,6 +1479,7 @@ export default function App() {
       const raw = data.raw || {}
       setConfigError(data.error)
       setTabsAutoHide(!!c['tabs.autoHide'])
+      if (['name', 'modified', 'kind'].includes(c['tree.sortBy'] as string)) setTreeSortBy(c['tree.sortBy'] as 'name' | 'modified' | 'kind')
       if ('theme' in raw && ['light', 'dark', 'solarized-light', 'soft-dark', 'soft-light', 'ghostty'].includes(c['theme'] as string)) {
         setThemeState(c['theme'] as Theme)
       }
@@ -2092,7 +2096,7 @@ export default function App() {
     if (!rootDir || !url.trim()) return
     setUrlIndexing(true)
     try {
-      const result = await window.electronAPI.indexUrl(rootDir, url.trim())
+      const result = await window.electronAPI.indexUrl(rootDir, url.trim(), urlInputDir || undefined)
       if (result.ok && result.weblinkPath) {
         setTreeRefreshKey(k => k + 1)
         // Auto-open the new file — or, for a URL that was already in the
@@ -2108,8 +2112,9 @@ export default function App() {
       setUrlIndexing(false)
       setUrlInputOpen(false)
       setUrlInputValue('')
+      setUrlInputDir(null)
     }
-  }, [rootDir, handleFileSelect])
+  }, [rootDir, handleFileSelect, urlInputDir])
 
   const handleAskAgent = useCallback((prompt: string) => {
     // Type prompt into the terminal (the agent surface)
@@ -2441,7 +2446,7 @@ export default function App() {
           </svg>
         </button>
         <button
-          onClick={() => rootDir && setUrlInputOpen(true)}
+          onClick={() => { if (rootDir) { setUrlInputDir(null); setUrlInputOpen(true) } }}
           className="p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
           title="Add web article or YouTube video (paste a URL)"
         >
@@ -2647,7 +2652,7 @@ export default function App() {
             onClick={e => e.stopPropagation()}
           >
             <h3 className="text-sm font-medium mb-2">Add URL</h3>
-            <p className="text-xs text-muted-foreground mb-3">Paste an article or YouTube URL to add to your library.</p>
+            <p className="text-xs text-muted-foreground mb-3">Paste an article or YouTube URL to add to {urlInputDir ? `“${urlInputDir.split('/').pop()}”` : 'your library'}.</p>
             <input
               autoFocus
               type="url"
@@ -2716,7 +2721,7 @@ export default function App() {
         openSettings={() => setSettingsOpen(true)}
         openNewTab={() => newTab()}
         onSearchHit={handleSearchHit}
-        openAddUrl={() => rootDir && setUrlInputOpen(true)}
+        openAddUrl={() => { if (rootDir) { setUrlInputDir(null); setUrlInputOpen(true) } }}
       />
 
       {/* Left panel — File Tree (collapsible). When collapsed the rail
@@ -2741,7 +2746,7 @@ export default function App() {
                   onClose={() => setSidebarView('files')}
                 />
               ) : rootDir ? (
-                <FileTree rootDir={rootDir} onFileSelect={handleFileSelect} indexStatus={indexStatus} refreshKey={treeRefreshKey} onCreateKmap={handleCreateKmapFromDoc} activePath={(splitView && activePanel === 2 ? openFile2 : openFile)?.path} />
+                <FileTree rootDir={rootDir} onFileSelect={handleFileSelect} indexStatus={indexStatus} refreshKey={treeRefreshKey} onCreateKmap={handleCreateKmapFromDoc} activePath={(splitView && activePanel === 2 ? openFile2 : openFile)?.path} onAddUrl={(dir) => { setUrlInputDir(dir); setUrlInputOpen(true) }} sortBy={treeSortBy} onSetSortBy={(v) => { setTreeSortBy(v); void window.electronAPI.setConfigKey('tree.sortBy', v) }} />
               ) : (
                 <div className="flex flex-col items-center justify-center h-full gap-3 p-4">
                   <p className="text-sm text-muted-foreground text-center">

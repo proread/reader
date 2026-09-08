@@ -94,6 +94,16 @@ export function TerminalPanel({ cwd, onWriteRef, onFocusRef, autoLaunchClaude = 
       cursorBlink: true,
       allowProposedApi: true,
       scrollback: 10000,
+      // OSC-8 hyperlinks (Claude Code emits them). xterm's DEFAULT handler
+      // shows a scary confirm and then does window.open() with NO url before
+      // assigning location — main's window-open handler denies that blank
+      // popup, so links silently went nowhere. Open the url directly instead;
+      // main routes it to the system browser.
+      linkHandler: {
+        activate: (_event, text) => {
+          if (/^https?:\/\//i.test(text)) window.open(text)
+        },
+      },
     })
 
     const fitAddon = new FitAddon()

@@ -10,14 +10,40 @@ interface FileTreeProps {
   onCreateKmap?: (docPath: string) => void
   /** The file open in the active pane — softly highlighted for orientation. */
   activePath?: string
+  /** Open the Add URL dialog targeting this folder. */
+  onAddUrl?: (dirPath: string) => void
+  sortBy?: TreeSortBy
+  onSetSortBy?: (s: TreeSortBy) => void
 }
 
 interface TreeNode {
   name: string
   path: string
   isDirectory: boolean
+  mtimeMs?: number
   // Cloud-only placeholder: content not downloaded yet; opening it downloads
   cloudOnly?: boolean
+}
+
+export type TreeSortBy = 'name' | 'modified' | 'kind'
+
+/** Finder-style orderings. Folders always sort before files. */
+function sortEntries<T extends TreeNode>(entries: T[], sortBy: TreeSortBy): T[] {
+  const byName = (a: T, b: T) => a.name.localeCompare(b.name)
+  const cmp: (a: T, b: T) => number =
+    sortBy === 'modified'
+      ? (a, b) => (b.mtimeMs || 0) - (a.mtimeMs || 0) || byName(a, b)
+      : sortBy === 'kind'
+        ? (a, b) => {
+            const ext = (n: string) => (n.includes('.') ? n.split('.').pop()!.toLowerCase() : '')
+            return ext(a.name).localeCompare(ext(b.name)) || byName(a, b)
+          }
+        : byName
+  return [...entries].sort((a, b) => {
+    if (a.isDirectory && !b.isDirectory) return -1
+    if (!a.isDirectory && b.isDirectory) return 1
+    return cmp(a, b)
+  })
 }
 
 // All file icons are monochrome line glyphs drawn in currentColor — the tree
@@ -210,6 +236,9 @@ function ContextMenu({
   onNewFile,
   onNewKmap,
   onCreateKmap,
+  onAddUrl,
+  sortBy,
+  onSetSortBy,
 }: {
   state: ContextMenuState
   rootDir: string
@@ -220,6 +249,9 @@ function ContextMenu({
   onNewFile: (parentDir: string) => void
   onNewKmap: (parentDir: string) => void
   onCreateKmap?: (docPath: string) => void
+  onAddUrl?: (dirPath: string) => void
+  sortBy?: TreeSortBy
+  onSetSortBy?: (s: TreeSortBy) => void
 }) {
   const menuRef = useRef<HTMLDivElement>(null)
 
@@ -256,6 +288,12 @@ function ContextMenu({
       label: 'New Knowledge Map',
       action: () => { onNewKmap(parentDir); onClose() },
     },
+    ...(onAddUrl
+      ? [{
+          label: 'Add Web Article / YouTube…',
+          action: () => { onAddUrl(parentDir); onClose() },
+        }]
+      : []),
     ...(!state.node.isDirectory && /\.(pdf|epub)$/i.test(state.node.name) && onCreateKmap
       ? [{
           label: 'Create Knowledge Map from Document',
@@ -291,6 +329,15 @@ function ContextMenu({
         onClose()
       },
     },
+    ...(onSetSortBy
+      ? [
+          { type: 'separator' as const },
+          ...(([['name', 'Sort by Name'], ['modified', 'Sort by Date Modified'], ['kind', 'Sort by Kind']] as const).map(([v, label]) => ({
+            label: `${sortBy === v ? '✓ ' : '   '}${label}`,
+            action: () => { onSetSortBy(v as TreeSortBy); onClose() },
+          }))),
+        ]
+      : []),
     { type: 'separator' as const },
     {
       label: 'Reveal in Finder',
@@ -467,6 +514,9 @@ function DirectoryNode({
   selectedPaths,
   handleItemClick,
   activePath,
+  onAddUrl,
+  sortBy,
+  onSetSortBy,
   dragOverPath,
   setDragOverPath,
   onMoved,
@@ -487,6 +537,9 @@ function DirectoryNode({
   selectedPaths: Set<string>
   handleItemClick: (e: React.MouseEvent, node: TreeNode, isDirectory: boolean) => void
   activePath?: string
+  onAddUrl?: (dirPath: string) => void
+  sortBy: TreeSortBy
+  onSetSortBy?: (s: TreeSortBy) => void
   dragOverPath: string | null
   setDragOverPath: (path: string | null) => void
   onMoved: () => void
@@ -505,7 +558,7 @@ function DirectoryNode({
     const entries = await window.electronAPI.readDir(node.path)
     // Show every file — unsupported file types still show up, and error out
     // (rather than silently disappear) when the user tries to open them.
-    const filtered = entries
+    const filtered = entries as TreeNode[]
     setChildren(filtered)
     setLoaded(true)
     // Read weblink files to determine their type (youtube vs html)
@@ -738,7 +791,7 @@ function DirectoryNode({
               />
             </div>
           )}
-          {children.map((child) =>
+          {sortEntries(children, sortBy).map((child) =>
             child.isDirectory ? (
               <DirectoryNode
                 key={child.path}
@@ -755,6 +808,9 @@ function DirectoryNode({
                 selectedPaths={selectedPaths}
                 handleItemClick={handleItemClick}
                 activePath={activePath}
+                onAddUrl={onAddUrl}
+                sortBy={sortBy}
+                onSetSortBy={onSetSortBy}
                 dragOverPath={dragOverPath}
                 setDragOverPath={setDragOverPath}
                 onMoved={onMoved}
@@ -824,13 +880,16 @@ function DirectoryNode({
           onNewFile={(dir) => setNewItemState({ parentDir: dir, type: 'file' })}
           onNewKmap={(dir) => setNewItemState({ parentDir: dir, type: 'kmap' })}
           onCreateKmap={onCreateKmap}
+          onAddUrl={onAddUrl}
+          sortBy={sortBy}
+          onSetSortBy={onSetSortBy}
         />
       )}
     </div>
   )
 }
 
-export function FileTree({ rootDir, onFileSelect, indexStatus, refreshKey, onCreateKmap, activePath }: FileTreeProps) {
+export function FileTree({ rootDir, onFileSelect, indexStatus, refreshKey, onCreateKmap, activePath, onAddUrl, sortBy = 'name', onSetSortBy }: FileTreeProps) {
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null)
   const [renamingPath, setRenamingPath] = useState<string | null>(null)
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(new Set())
@@ -918,6 +977,9 @@ export function FileTree({ rootDir, onFileSelect, indexStatus, refreshKey, onCre
         selectedPaths={selectedPaths}
         handleItemClick={handleItemClick}
         activePath={activePath}
+        onAddUrl={onAddUrl}
+        sortBy={sortBy}
+        onSetSortBy={onSetSortBy}
         dragOverPath={dragOverPath}
         setDragOverPath={setDragOverPath}
         onMoved={onMoved}

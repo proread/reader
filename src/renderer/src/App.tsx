@@ -2446,16 +2446,6 @@ export default function App() {
           </svg>
         </button>
         <button
-          onClick={() => { if (rootDir) { setUrlInputDir(null); setUrlInputOpen(true) } }}
-          className="p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
-          title="Add web article or YouTube video (paste a URL)"
-        >
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <line x1="12" y1="5" x2="12" y2="19" />
-            <line x1="5" y1="12" x2="19" y2="12" />
-          </svg>
-        </button>
-        <button
           onClick={() => {
             setSplitView(prev => {
               const next = !prev

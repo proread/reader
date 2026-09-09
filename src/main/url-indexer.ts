@@ -140,12 +140,16 @@ function writeIndexFiles(
 function ensureWeblink(
   rootDir: string,
   hash: string,
-  data: { url: string; type: string; title: string; videoId?: string }
+  data: { url: string; type: string; title: string; videoId?: string },
+  destDir?: string
 ): string {
   const existing = findWeblinkByHash(rootDir, hash)
-  if (existing) return existing
+  // Re-adding into a specific folder creates a pointer THERE, leaving any
+  // existing pointer where it is — same semantics as two copies of a PDF:
+  // both files exist and both resolve to the one content-addressed index.
+  if (existing && (!destDir || path.dirname(existing) === destDir)) return existing
   const safeName = data.title.replace(/[/\\:*?"<>|]/g, '_').slice(0, 80)
-  const weblinkPath = path.join(rootDir, `${safeName}.weblink`)
+  const weblinkPath = path.join(destDir || rootDir, `${safeName}.weblink`)
   fs.writeFileSync(
     weblinkPath,
     JSON.stringify({ url: data.url, type: data.type, title: data.title, ...(data.videoId ? { videoId: data.videoId } : {}), indexHash: hash }, null, 2),
@@ -185,7 +189,7 @@ async function indexHtmlArticle(rootDir: string, url: string, destDir?: string):
   const indexDir = path.join(rootDir, '.proread', 'indexes', hash)
   if (fs.existsSync(path.join(indexDir, 'metadata.json'))) {
     const meta = JSON.parse(fs.readFileSync(path.join(indexDir, 'metadata.json'), 'utf-8'))
-    return { ok: true, hash, title: meta.title, type: 'html', weblinkPath: ensureWeblink(rootDir, hash, { url, type: 'html', title: meta.title || 'Article' }) }
+    return { ok: true, hash, title: meta.title, type: 'html', weblinkPath: ensureWeblink(rootDir, hash, { url, type: 'html', title: meta.title || 'Article' }, destDir) }
   }
 
   // Fetch HTML
@@ -314,7 +318,7 @@ async function indexYouTube(rootDir: string, url: string, videoId: string, destD
   const indexDir = path.join(rootDir, '.proread', 'indexes', hash)
   if (fs.existsSync(path.join(indexDir, 'metadata.json'))) {
     const meta = JSON.parse(fs.readFileSync(path.join(indexDir, 'metadata.json'), 'utf-8'))
-    return { ok: true, hash, title: meta.title, type: 'youtube', weblinkPath: ensureWeblink(rootDir, hash, { url, type: 'youtube', title: meta.title || 'YouTube Video', videoId }) }
+    return { ok: true, hash, title: meta.title, type: 'youtube', weblinkPath: ensureWeblink(rootDir, hash, { url, type: 'youtube', title: meta.title || 'YouTube Video', videoId }, destDir) }
   }
 
   // Fetch metadata via oEmbed

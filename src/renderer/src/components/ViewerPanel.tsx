@@ -218,7 +218,7 @@ function YouTubeLayout({ videoId, file, rootDir, onClose, onAskAgent, citationTa
           src={`https://www.youtube.com/embed/${videoId}`}
           title="YouTube player"
           partition="persist:browsing"
-          httpreferrer="https://www.youtube.com/"
+          httpreferrer="https://proread.app/"
           allowpopups="false"
           style={{ aspectRatio: '16 / 9', width: '100%', maxWidth: 760, maxHeight: '38vh', display: 'flex' }}
         />

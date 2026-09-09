@@ -224,6 +224,8 @@ interface ContextMenuState {
   x: number
   y: number
   node: TreeNode
+  /** Show only the four "add something here" actions (the folder + button). */
+  createOnly?: boolean
 }
 
 function ContextMenu({
@@ -275,7 +277,7 @@ function ContextMenu({
     ? state.node.path
     : state.node.path.substring(0, state.node.path.lastIndexOf('/'))
 
-  const items = [
+  const createItems = [
     {
       label: 'New Folder',
       action: () => { onNewFolder(parentDir); onClose() },
@@ -294,6 +296,10 @@ function ContextMenu({
           action: () => { onAddUrl(parentDir); onClose() },
         }]
       : []),
+  ]
+
+  const items = state.createOnly ? createItems : [
+    ...createItems,
     ...(!state.node.isDirectory && /\.(pdf|epub)$/i.test(state.node.name) && onCreateKmap
       ? [{
           label: 'Create Knowledge Map from Document',
@@ -758,7 +764,7 @@ function DirectoryNode({
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
         {...makeDraggable(node.path)}
-        className={`flex items-center gap-1 w-full text-left px-2 py-0.5 text-sm rounded-sm ${
+        className={`group/row flex items-center gap-1 w-full text-left px-2 py-0.5 text-sm rounded-sm ${
           dragOverPath === node.path
             ? 'ring-2 ring-primary bg-accent'
             : selectedPaths.has(node.path)
@@ -774,6 +780,31 @@ function DirectoryNode({
           <InlineRename node={node} onDone={(newName) => handleRename(node, newName)} />
         ) : (
           <span className={`truncate ${isProreadDir ? 'text-muted-foreground' : ''}`}>{node.name}</span>
+        )}
+        {!isProreadDir && (
+          <span
+            role="button"
+            title="Add to this folder…"
+            // The menu closes itself on any outside mousedown; without this,
+            // that close ran first and the click below reopened it, so the +
+            // could never toggle the menu off.
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation()
+              if (contextMenu?.createOnly && contextMenu.node.path === node.path) {
+                setContextMenu(null)
+                return
+              }
+              const r = (e.target as HTMLElement).getBoundingClientRect()
+              setContextMenu({ x: r.left, y: r.bottom + 4, node, createOnly: true })
+            }}
+            className={`ml-auto shrink-0 px-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground ${depth === 0 ? '' : 'opacity-0 group-hover/row:opacity-100'}`}
+          >
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ display: 'inline-block', verticalAlign: 'middle' }}>
+              <line x1="12" y1="5" x2="12" y2="19" />
+              <line x1="5" y1="12" x2="19" y2="12" />
+            </svg>
+          </span>
         )}
       </button>
       {expanded && (

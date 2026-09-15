@@ -70,7 +70,7 @@ async function main() {
     console.log('Step 2: every page extracted, on the right page number')
 
     for (const b of blocks) {
-      assert.match(b.blockId, /^pdf-block-\d+$/, `bad block id ${b.blockId}`)
+      assert.match(b.blockId, /^b-[a-f0-9]{10}(~\d+)?$/, `bad block id ${b.blockId}`)
       assert.ok(b.page >= 1, 'page numbers must be 1-based')
       if (b.bbox) {
         assert.equal(b.bbox.length, 4)
@@ -84,7 +84,7 @@ async function main() {
     // The agent-facing index has to be written alongside blocks.json.
     const searchable = path.join(path.dirname(blocksFile), 'searchable_index.txt')
     const text = fs.readFileSync(searchable, 'utf-8')
-    assert.match(text, /block_id:pdf-block-0 page:1 bbox:\[/, 'searchable_index.txt malformed')
+    assert.match(text, /block_id:b-[a-f0-9]{10}(~\d+)? page:1 bbox:\[/, 'searchable_index.txt malformed')
     assert.ok(text.includes(pages[0]), `searchable index missing body text: ${text.slice(0, 120)}`)
     console.log('Step 4: searchable_index.txt written for agents')
 

@@ -8,6 +8,7 @@ import * as crypto from 'crypto'
 import { execSync } from 'child_process'
 import { JSDOM } from 'jsdom'
 import { Readability } from '@mozilla/readability'
+import { assignContentIds, updateCrosswalk, readOldBlocks } from './block-id'
 
 // ── YouTube URL detection ──────────────────────────────────────────────
 
@@ -99,14 +100,18 @@ function writeIndexFiles(
   // chunk_0.html
   fs.writeFileSync(path.join(chunksDir, 'chunk_0.html'), chunkHtml, 'utf-8')
 
-  // blocks.json
-  const blocksJson = blocks.map((b, i) => ({
-    blockId: `${documentType}-block-${i}`,
-    divId: b.divId,
-    chapter: 0,
-    chunkFile: 'chunk_0.html',
-    text: b.text,
-  }))
+  // blocks.json — content-hash blockIds (see block-id.ts); re-adding a URL
+  // re-fetches, so a crosswalk keeps citations from the earlier fetch alive.
+  const blocksJson = assignContentIds(
+    blocks.map((b) => ({
+      blockId: '',
+      divId: b.divId,
+      chapter: 0,
+      chunkFile: 'chunk_0.html',
+      text: b.text,
+    }))
+  )
+  updateCrosswalk(indexDir, readOldBlocks(indexDir), blocksJson)
   fs.writeFileSync(path.join(indexDir, 'blocks.json'), JSON.stringify(blocksJson, null, 2), 'utf-8')
 
   // searchable_index.txt

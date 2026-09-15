@@ -71,7 +71,7 @@ function createFixture() {
   ]))
   fs.writeFileSync(path.join(indexDir, 'metadata.json'), JSON.stringify({
     title: 'p', pageCount: 1, indexedAt: new Date().toISOString(),
-    fileHash: hash, fileMtime: stat.mtimeMs, filePath: pdfPath, indexerVersion: 2,
+    fileHash: hash, fileMtime: stat.mtimeMs, filePath: pdfPath, indexerVersion: require('./helpers/indexer-version')(),
   }))
   return { rootDir, pdfPath }
 }

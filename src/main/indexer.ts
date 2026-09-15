@@ -400,7 +400,7 @@ Each index folder contains:
 
 ### PDF blocks (3 lines each):
 \`\`\`
-block_id:pdf-block-42 page:3 bbox:[0.1234,0.2000,0.5678,0.0200]
+block_id:b-4f9a1c2d3e page:3 bbox:[0.1234,0.2000,0.5678,0.0200]
 Text content of the block here...
 (blank line)
 \`\`\`
@@ -452,10 +452,10 @@ Use grep on the searchable_index.txt files:
 When you cite specific passages from the indexed documents, use this exact format:
 \`[cite:HASH:BLOCK_ID]\`
 
-Example (PDF): \`[cite:abc123:pdf-block-42]\`
-Example (EPUB): \`[cite:abc123:epub-block-15]\`
-Example (HTML article): \`[cite:abc123:html-block-3]\`
-Example (YouTube): \`[cite:abc123:youtube-block-7]\`
+Example (PDF): \`[cite:abc123:b-4f9a1c2d3e]\`
+Example (EPUB): \`[cite:abc123:zoom-original-p-5]\`
+Block IDs are content hashes (\`b-…\`) for PDFs; for EPUB/HTML/YouTube cite the
+\`div_id\` you see in searchable_index.txt. Copy IDs exactly as found.
 
 This renders as a clickable link in the app that scrolls to the exact location.
 
@@ -509,7 +509,7 @@ node "${kmapCli}" kmap get-context --file map.kmap --node <id>
 
 # Add a validated child node (id generation, parent edge, atomic write):
 node "${kmapCli}" kmap add-node --file map.kmap --parent <id> <<'EOF'
-{"title": "Node Title", "summary": "Concise summary [cite:HASH:pdf-block-N]", "details": "Longer content", "tags": ["topic"]}
+{"title": "Node Title", "summary": "Concise summary [cite:HASH:BLOCK_ID]", "details": "Longer content", "tags": ["topic"]}
 EOF
 \`\`\`
 

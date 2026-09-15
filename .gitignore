@@ -19,3 +19,6 @@ test-results/
 
 # local dev convenience: folder opened by npm run dev
 .dev-folder
+
+# Personal notes, never committed
+private/

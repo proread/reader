@@ -49,7 +49,8 @@ async function main(){
   const after=JSON.parse(fs.readFileSync(bp,'utf8'))
   const assert = require('node:assert/strict')
   assert.ok(rebuilt, 'a stale index was served instead of rebuilt')
-  assert.equal(JSON.parse(fs.readFileSync(mp,'utf8')).indexerVersion, 2, 'rebuilt index carries no version')
+  const epubVersion = Number(fs.readFileSync(require('node:path').resolve(__dirname,'..','src','main','epub-indexer.ts'),'utf8').match(/export const INDEXER_VERSION = (\d+)/)[1])
+  assert.equal(JSON.parse(fs.readFileSync(mp,'utf8')).indexerVersion, epubVersion, 'rebuilt index carries no version')
   const paragraphs = after.filter(b=>b.text.includes('\n')).length
   assert.ok(paragraphs > 0, 'rebuilt index still runs paragraphs together')
   console.log(`Step 1: stale index rebuilt (${paragraphs} blocks regained paragraph breaks)`)

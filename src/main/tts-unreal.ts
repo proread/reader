@@ -13,6 +13,7 @@ import * as fs from 'fs'
 import * as path from 'path'
 import * as crypto from 'crypto'
 import { getApiKey } from './db'
+import { readConfig } from './config'
 
 /** A key file sits alongside the index so it can be dropped in by hand. */
 export const KEY_FILENAME = 'unrealspeech.key'
@@ -67,10 +68,15 @@ function cacheKey(req: SynthesisRequest): string {
 }
 
 /**
- * The key comes from Settings, or from `<root>/.proread/unrealspeech.key` for
- * anyone who would rather drop a file in than type into a dialog.
+ * The key comes from settings.json (the canonical store), with two legacy
+ * fallbacks kept read-only: the old SQLite Settings entry, and
+ * `<root>/.proread/unrealspeech.key` for anyone who drops a file in.
  */
 export function resolveKey(rootDir?: string): string | null {
+  try {
+    const fromConfig = String(readConfig().config['speech.unrealSpeechApiKey'] || '').trim()
+    if (fromConfig) return fromConfig
+  } catch {}
   const stored = getApiKey('unrealspeech')
   if (stored && stored.trim()) return stored.trim()
   if (rootDir) {

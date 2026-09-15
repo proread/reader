@@ -18,6 +18,7 @@ import * as fsp from 'fs/promises'
 import * as path from 'path'
 import { getFileHashAsync } from './epub-indexer'
 import { indexDocument } from './search-index'
+import { assignContentIds, updateCrosswalk, readOldBlocks } from './block-id'
 
 export interface PdfBlock {
   blockId: string
@@ -723,7 +724,11 @@ function buildSearchableIndex(blocks: PdfBlock[]): string {
 // stale. Indexes written by the PyMuPDF era carry no version, so they are
 // rebuilt on first sight — their block ids and boxes come from a different
 // algorithm and would disagree with anything indexed since.
-export const INDEXER_VERSION = 3
+// Version 4 is a PURE ID-scheme bump: extraction is byte-identical to v3,
+// only blockIds changed from ordinals to content hashes (see block-id.ts),
+// which is what lets the v3→v4 crosswalk match every block positionally.
+// Never bundle an extraction change into an ID-scheme bump.
+export const INDEXER_VERSION = 4
 
 /**
  * Whether an existing index was written by the current extractor. The status
@@ -764,6 +769,9 @@ export async function indexPdf(
   onProgress?.('extracting text')
   const { blocks } = await extractPdfBlocks(pdfPath, onProgress, budgetMs)
   onProgress?.(`extracted ${blocks.length} blocks`)
+  assignContentIds(blocks)
+  // Old citations keep resolving via the crosswalk; user files stay untouched.
+  updateCrosswalk(indexDir, readOldBlocks(indexDir), blocks)
 
   fs.mkdirSync(indexDir, { recursive: true })
   fs.writeFileSync(path.join(indexDir, 'searchable_index.txt'), buildSearchableIndex(blocks), 'utf-8')

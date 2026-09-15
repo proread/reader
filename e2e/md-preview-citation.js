@@ -79,7 +79,7 @@ function createFixtureLibrary() {
     fileMtime: stat.mtimeMs,
     // Fixtures hand-write an index; without a version the app treats it as
     // written by an older extractor and rebuilds it, wiping the fixture.
-    indexerVersion: 2,
+    indexerVersion: require('./helpers/indexer-version')(),
     filePath: pdfPath
   }
   fs.writeFileSync(path.join(indexDir, 'blocks.json'), JSON.stringify(blocks, null, 2))

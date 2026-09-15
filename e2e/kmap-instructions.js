@@ -22,7 +22,7 @@ function makeIndexedFixture() {
   fs.mkdirSync(indexDir, { recursive: true })
   fs.writeFileSync(
     path.join(indexDir, 'metadata.json'),
-    JSON.stringify({ title: 'paper', pageCount: 1, indexedAt: new Date().toISOString(), fileHash: hash, fileMtime: stat.mtimeMs, indexerVersion: 2 })
+    JSON.stringify({ title: 'paper', pageCount: 1, indexedAt: new Date().toISOString(), fileHash: hash, fileMtime: stat.mtimeMs, indexerVersion: require('./helpers/indexer-version')() })
   )
   fs.writeFileSync(path.join(indexDir, 'searchable_index.txt'), 'block_id:pdf-block-0 page:1 bbox:[0,0,1,1]\nhello\n\n')
   return rootDir

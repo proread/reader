@@ -2,6 +2,7 @@ import { useState, useCallback, useRef, useEffect } from 'react'
 import { FileTree, IndexStatus } from './components/FileTree'
 import { ViewerPanel } from './components/ViewerPanel'
 import { TerminalPanel } from './components/TerminalPanel'
+import { TerminalTabView } from './components/TerminalTabView'
 import { TERMINAL_THEMES, RECOMMENDED_TERMINAL_THEME, getTerminalTheme } from './lib/terminal-themes'
 import { savePosition, loadPosition } from './lib/scroll-memory'
 
@@ -18,6 +19,26 @@ function applyTheme(theme: Theme) {
   const el = document.documentElement
   el.classList.remove(...THEME_CLASSES)
   if (theme !== 'light') el.classList.add(theme)
+}
+
+// Greedy subsequence fuzzy match (both args lowercase). Higher = better;
+// null = query is not a subsequence of target. Bonuses: +5 consecutive char,
+// +3 at a word/segment start; shorter targets win ties via a small length
+// penalty. Good enough for ⌘P; not full VS Code backtracking.
+function fuzzyScore(query: string, target: string): number | null {
+  let qi = 0
+  let score = 0
+  let lastMatch = -2
+  for (let ti = 0; ti < target.length && qi < query.length; ti++) {
+    if (target[ti] === query[qi]) {
+      score += lastMatch === ti - 1 ? 5 : 1
+      if (ti === 0 || '/ -_.'.includes(target[ti - 1])) score += 3
+      lastMatch = ti
+      qi++
+    }
+  }
+  if (qi < query.length) return null
+  return score - target.length * 0.01
 }
 
 // Obsidian-style persistent search panel living in the left sidebar. Same
@@ -369,8 +390,8 @@ function NavArrows({ canBack, canForward, onBack, onForward }: {
   onBack: () => void
   onForward: () => void
 }) {
-  const base = 'no-drag p-1 rounded transition-colors'
-  const on = 'hover:bg-secondary text-muted-foreground hover:text-foreground'
+  const base = 'no-drag nav-btn p-1 rounded'
+  const on = 'text-muted-foreground'
   const off = 'text-muted-foreground/30 cursor-default'
   return (
     <>
@@ -387,6 +408,20 @@ function NavArrows({ canBack, canForward, onBack, onForward }: {
         </svg>
       </button>
     </>
+  )
+}
+
+// Right-panel (terminal) toggle glyph — mirror of SidebarToggleIcon.
+function TerminalToggleIcon({ open }: { open: boolean }) {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="3" y="3" width="18" height="18" rx="2" />
+      {open ? (
+        <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4z" fill="currentColor" stroke="none" />
+      ) : (
+        <line x1="15" y1="3" x2="15" y2="21" />
+      )}
+    </svg>
   )
 }
 
@@ -437,6 +472,8 @@ interface OpenFile {
   initialPage?: number
   /** Bumped on history restores so a same-file PDF remounts at the target page. */
   navSeq?: number
+  /** Terminal tabs: the id of this tab's PTY. */
+  ptyId?: number
   weblinkData?: { url: string; type: string; title: string; indexHash: string; videoId?: string }
 }
 
@@ -569,6 +606,7 @@ function CommandPalette({
   openNewTab,
   onSearchHit,
   openAddUrl,
+  openTerminalTab,
 }: {
   open: boolean
   onClose: () => void
@@ -597,6 +635,7 @@ function CommandPalette({
   openNewTab: () => void
   onSearchHit: (hit: SearchHit) => void
   openAddUrl: () => void
+  openTerminalTab: () => void
 }) {
   const [query, setQuery] = useState('')
   const [selectedIndex, setSelectedIndex] = useState(0)
@@ -644,13 +683,32 @@ function CommandPalette({
       { id: 'settings', label: 'Open Settings', detail: 'API keys and global options', action: () => { openSettings(); onClose() } },
       { id: 'settings-json', label: 'Open settings.json', detail: 'Hand-editable config; changes apply live', action: async () => { const p = await window.electronAPI.openConfigFile(); onFileSelect(p, 'settings.json'); onClose() } },
       { id: 'new-tab', label: 'New Tab', detail: 'In the active panel (middle-click a file opens it in a new tab)', action: () => { openNewTab(); onClose() } },
+      { id: 'new-terminal-tab', label: 'New Terminal Tab', detail: 'A shell in the reading pane (nvim, git, agents)', action: () => { openTerminalTab(); onClose() } },
     )
   } else if (mode === 'file') {
     const viewable = allFiles.filter(f => getFileType(f.split('/').pop() || '') !== null)
-    // Filter on the full relative path BEFORE capping the list — slicing first
-    // made any file beyond the cap unfindable.
-    const fq = query.trim().toLowerCase()
-    const matches = fq ? viewable.filter(f => (rootDir ? f.slice(rootDir.length + 1) : f).toLowerCase().includes(fq)) : viewable
+    // Fuzzy-match on the full relative path (VS Code ⌘P style): the query is a
+    // subsequence, with bonuses for consecutive runs, word/segment starts, and
+    // basename hits. Score+sort BEFORE capping so nothing beyond the cap is
+    // unfindable.
+    const fq = query.trim().toLowerCase().replace(/\s+/g, '')
+    let matches: string[]
+    if (!fq) {
+      matches = viewable
+    } else {
+      matches = viewable
+        .map(f => {
+          const rel = (rootDir ? f.slice(rootDir.length + 1) : f).toLowerCase()
+          const base = rel.split('/').pop() || rel
+          const baseScore = fuzzyScore(fq, base)
+          const relScore = fuzzyScore(fq, rel)
+          const score = Math.max(baseScore === null ? -Infinity : baseScore + 10, relScore === null ? -Infinity : relScore)
+          return { f, score }
+        })
+        .filter(m => m.score !== -Infinity)
+        .sort((a, b) => b.score - a.score)
+        .map(m => m.f)
+    }
     for (const f of matches.slice(0, 200)) {
       const rel = rootDir ? f.slice(rootDir.length + 1) : f
       const name = f.split('/').pop() || f
@@ -851,17 +909,20 @@ function SettingsModal({ open, onClose, theme, setTheme, vimEnabled, setVimEnabl
   const inputRef = useRef<HTMLInputElement>(null)
   useEffect(() => {
     if (open) {
-      window.electronAPI.getApiKeys().then(setKeys)
+      // settings.json is canonical; the old SQLite entry backfills the display
+      // for users who saved a key before the config store existed.
+      Promise.all([window.electronAPI.getConfig(), window.electronAPI.getApiKeys()]).then(([cfg, legacy]) => {
+        const fromConfig = String(cfg.config['speech.unrealSpeechApiKey'] || '')
+        setKeys({ unrealspeech: fromConfig || legacy['unrealspeech'] || '' })
+      })
       setSaved(null)
     }
   }, [open])
 
+  // The app's only API key: read-aloud. Terminal agents bring their own auth,
+  // so no other provider keys are collected. Stored in settings.json.
   const providers = [
-    { id: 'anthropic', label: 'Anthropic', env: 'ANTHROPIC_API_KEY' },
-    { id: 'deepseek', label: 'DeepSeek', env: 'DEEPSEEK_API_KEY' },
-    { id: 'openai', label: 'OpenAI', env: 'OPENAI_API_KEY' },
-    { id: 'gemini', label: 'Google Gemini', env: 'GEMINI_API_KEY' },
-    { id: 'unrealspeech', label: 'Unreal Speech (read aloud)', env: 'UNREALSPEECH_API_KEY' },
+    { id: 'unrealspeech', label: 'Unreal Speech (read aloud)', env: 'speech.unrealSpeechApiKey' },
   ]
 
   
@@ -873,7 +934,8 @@ function SettingsModal({ open, onClose, theme, setTheme, vimEnabled, setVimEnabl
 
   const handleSave = async (provider: string) => {
     if (!editValue.trim()) return
-    await window.electronAPI.setApiKey(provider, editValue.trim())
+    const res = await window.electronAPI.setConfigKey('speech.unrealSpeechApiKey', editValue.trim())
+    if (!res.ok) { if (res.error) window.alert(res.error); return }
     setKeys(prev => ({ ...prev, [provider]: editValue.trim() }))
     setEditing(null)
     setEditValue('')
@@ -1370,7 +1432,7 @@ export default function App() {
   const [leftCollapsed, setLeftCollapsed] = useState(false)
   const [rightCollapsed, setRightCollapsed] = useState(false)
 
-  // Terminal fullscreen: the terminal overlays the entire window (⌘⇧F).
+  // Terminal fullscreen: the terminal overlays the entire window (⌘⇧J).
   // The terminal stays mounted in the right panel — only CSS changes — so the
   // PTY (and any tmux session inside it) survives toggling.
   const [terminalFullscreen, setTerminalFullscreen] = useState(false)
@@ -1554,6 +1616,10 @@ export default function App() {
     const setTabs = panel === 2 ? setTabs2 : setTabs1
     const setActive = panel === 2 ? setActiveTab2 : setActiveTab1
     const setFile = panel === 2 ? setOpenFile2 : setOpenFile
+    const closing = tabs[i]
+    if (closing?.file?.type === 'terminal' && closing.file.ptyId != null) {
+      window.electronAPI.ptyTabKill(closing.file.ptyId)
+    }
     const next = tabs.filter((_, j) => j !== i)
     if (next.length === 0) { setTabs([emptyTab()]); setActive(0); setFile(null); return }
     let a = active
@@ -1565,9 +1631,12 @@ export default function App() {
   }, [tabs1, tabs2, activeTab1, activeTab2])
 
   const resetTabs = useCallback(() => {
+    for (const t of [...tabs1, ...tabs2]) {
+      if (t.file?.type === 'terminal' && t.file.ptyId != null) window.electronAPI.ptyTabKill(t.file.ptyId)
+    }
     setTabs1([emptyTab()]); setActiveTab1(0)
     setTabs2([emptyTab()]); setActiveTab2(0)
-  }, [])
+  }, [tabs1, tabs2])
 
   // --- Per-tab navigation history (Chrome semantics: jumps push, scrolling
   // and tab switches don't; back/forward restore file + position). ---
@@ -1610,6 +1679,16 @@ export default function App() {
     ;(panel === 2 ? setOpenFile2 : setOpenFile)(restored)
     setCenterCollapsed(false)
   }, [tabs1, tabs2, activeTab1, activeTab2, currentLoc])
+
+  /** A shell in a reading-pane tab — nvim on your notes, git, anything. */
+  const openTerminalTab = useCallback(async () => {
+    const { id, error } = await window.electronAPI.ptyTabCreate({ cwd: rootDir || undefined })
+    if (id < 0) { alert(`Could not start terminal: ${error || 'unknown error'}`); return }
+    const f: OpenFile = { path: `terminal://${id}`, name: `Terminal ${id}`, type: 'terminal', ptyId: id }
+    const p = newTab()
+    if (p === 2) setOpenFile2(f)
+    else setOpenFile(f)
+  }, [rootDir, newTab])
 
   // Theme state. localStorage seeds the very first paint; settings.json is
   // the durable store (the UI setter persists there, the config watcher
@@ -2023,6 +2102,11 @@ export default function App() {
     setHighlightPageNumber(undefined)
     setEpubCitationTarget(undefined)
 
+    // A terminal tab is never hijacked by a file open — route to a new tab,
+    // like a browser would for an app view.
+    const activeIsTerminal = (splitView && activePanel === 2 ? openFile2 : openFile)?.type === 'terminal'
+    if (activeIsTerminal && !opts?.newTab) opts = { ...opts, newTab: true }
+
     // Opening a different file in a tab is a navigation: record where we were.
     {
       const targetPanel: 1 | 2 = splitView && activePanel === 2 ? 2 : 1
@@ -2303,13 +2387,15 @@ export default function App() {
   // Open a file recording back-stack history (citation jumps must be
   // returnable via goBack, same as normal file opens)
   const openFileRecordingHistory = useCallback((file: OpenFile) => {
+    // Citations never hijack an active terminal tab either.
+    if (openFile?.type === 'terminal') newTab(1)
     setOpenFile(file)
     setCenterCollapsed(false)
     setMruBuffers(prev => {
       const filtered = prev.filter(f => f.path !== file.path)
       return [file, ...filtered].slice(0, 20)
     })
-  }, [])
+  }, [openFile, newTab])
 
   const handleCitationClick = useCallback(async (hash: string, blockId: string) => {
     if (!rootDir) return
@@ -2424,6 +2510,15 @@ export default function App() {
       <div className="pl-16" />
       <div className="no-drag flex items-center gap-0.5">
         <button
+          onClick={() => openPalette('root')}
+          className="p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
+          title="Command palette (⌘⇧P)"
+        >
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M15 6v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3V6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3" />
+          </svg>
+        </button>
+        <button
           onClick={() => openPalette('folder')}
           className="p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
           title="Open or switch folder"
@@ -2499,18 +2594,27 @@ export default function App() {
   const terminalHeaderInner = (
     <>
       <div className="no-drag text-[11px] font-medium text-muted-foreground">Terminal</div>
-      <button
-        onClick={toggleTerminalFullscreen}
-        className="no-drag p-1 rounded text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors"
-        title="Terminal fullscreen (⌘⇧F)"
-      >
-        <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M8 3H5a2 2 0 0 0-2 2v3" />
-          <path d="M21 8V5a2 2 0 0 0-2-2h-3" />
-          <path d="M3 16v3a2 2 0 0 0 2 2h3" />
-          <path d="M16 21h3a2 2 0 0 0 2-2v-3" />
-        </svg>
-      </button>
+      <div className="no-drag flex items-center gap-0.5">
+        <button
+          onClick={toggleTerminalFullscreen}
+          className="p-1 rounded text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors"
+          title="Terminal fullscreen (⌘⇧J)"
+        >
+          <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M8 3H5a2 2 0 0 0-2 2v3" />
+            <path d="M21 8V5a2 2 0 0 0-2-2h-3" />
+            <path d="M3 16v3a2 2 0 0 0 2 2h3" />
+            <path d="M16 21h3a2 2 0 0 0 2-2v-3" />
+          </svg>
+        </button>
+        <button
+          onClick={() => setRightCollapsed(true)}
+          className="p-1 rounded text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors"
+          title="Hide terminal (⌘L)"
+        >
+          <TerminalToggleIcon open />
+        </button>
+      </div>
     </>
   )
 
@@ -2562,7 +2666,15 @@ export default function App() {
       )}
       {!centerCollapsed && tabStrips}
       {rightCollapsed ? (
-        <div className="shrink-0" style={{ width: 36 }} />
+        <div className="h-full flex items-center px-1 shrink-0">
+          <button
+            onClick={() => setRightCollapsed(false)}
+            className="no-drag p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
+            title="Show terminal (⌘L)"
+          >
+            <TerminalToggleIcon open={false} />
+          </button>
+        </div>
       ) : (
         <div
           className={`h-full flex items-center justify-between px-4 shrink-0 zen-fadeable${panelsFaded ? ' zen-faded' : ''}`}
@@ -2712,6 +2824,7 @@ export default function App() {
         openNewTab={() => newTab()}
         onSearchHit={handleSearchHit}
         openAddUrl={() => { if (rootDir) { setUrlInputDir(null); setUrlInputOpen(true) } }}
+        openTerminalTab={openTerminalTab}
       />
 
       {/* Left panel — File Tree (collapsible). When collapsed the rail
@@ -2865,8 +2978,17 @@ export default function App() {
               </div>
             </div>
           )}
-          <div ref={mainAreaRef} tabIndex={-1} className="flex-1 min-h-0 overflow-hidden" style={{ outline: 'none' }}>
-            <ViewerPanel file={openFile} onAskAgent={handleAskAgent} onSetChatInput={handleSetChatInput} onFileSelect={handleFileSelect} currentPage={currentPage} onPageChange={setCurrentPage} onDocumentReady={handleDocumentReady} highlightBboxes={highlightBboxes} highlightPageNumber={highlightPageNumber} highlightRequestId={highlightRequestId} epubCitationTarget={epubCitationTarget} vimEnabled={vimEnabled} mdViewMode={mdViewMode} kmapViewMode={kmapViewMode} onCitationClick={handleCitationClick} onClose={() => setCenterCollapsed(true)} onGoBack={() => historyGo(1, -1)} canGoBack={(tabs1[activeTab1]?.back.length ?? 0) > 0} onGoForward={() => historyGo(1, 1)} canGoForward={(tabs1[activeTab1]?.forward.length ?? 0) > 0} onJump={(f, fromPage) => pushHistory(1, { file: f, page: fromPage })} rootDir={rootDir || undefined} onToggleNotes={handleToggleNotes} onOpenPageInNewTab={(f, page) => { newTab(1); setOpenFile({ ...f, initialPage: page }) }} />
+          <div ref={mainAreaRef} tabIndex={-1} className="flex-1 min-h-0 overflow-hidden relative" style={{ outline: 'none' }}>
+            {tabs1.filter(t => t.file?.type === 'terminal').map(t => (
+              <div
+                key={t.file!.path}
+                className="absolute inset-0 z-10"
+                style={{ display: openFile?.path === t.file!.path ? 'block' : 'none' }}
+              >
+                <TerminalTabView ptyId={t.file!.ptyId!} theme={effectiveTerminalTheme.theme} active={openFile?.path === t.file!.path} />
+              </div>
+            ))}
+            <ViewerPanel file={openFile?.type === 'terminal' ? null : openFile} onAskAgent={handleAskAgent} onSetChatInput={handleSetChatInput} onFileSelect={handleFileSelect} currentPage={currentPage} onPageChange={setCurrentPage} onDocumentReady={handleDocumentReady} highlightBboxes={highlightBboxes} highlightPageNumber={highlightPageNumber} highlightRequestId={highlightRequestId} epubCitationTarget={epubCitationTarget} vimEnabled={vimEnabled} mdViewMode={mdViewMode} kmapViewMode={kmapViewMode} onCitationClick={handleCitationClick} onClose={() => setCenterCollapsed(true)} onGoBack={() => historyGo(1, -1)} canGoBack={(tabs1[activeTab1]?.back.length ?? 0) > 0} onGoForward={() => historyGo(1, 1)} canGoForward={(tabs1[activeTab1]?.forward.length ?? 0) > 0} onJump={(f, fromPage) => pushHistory(1, { file: f, page: fromPage })} rootDir={rootDir || undefined} onToggleNotes={handleToggleNotes} onOpenPageInNewTab={(f, page) => { newTab(1); setOpenFile({ ...f, initialPage: page }) }} />
           </div>
           {findOpen && <FindBar containerRef={mainAreaRef} onClose={() => setFindOpen(false)} />}
                   </div>
@@ -2925,9 +3047,18 @@ export default function App() {
                   </div>
                 </div>
               )}
-              <div className="flex-1 min-h-0 overflow-hidden">
+              <div className="flex-1 min-h-0 overflow-hidden relative">
+                {tabs2.filter(t => t.file?.type === 'terminal').map(t => (
+                  <div
+                    key={t.file!.path}
+                    className="absolute inset-0 z-10"
+                    style={{ display: openFile2?.path === t.file!.path ? 'block' : 'none' }}
+                  >
+                    <TerminalTabView ptyId={t.file!.ptyId!} theme={effectiveTerminalTheme.theme} active={openFile2?.path === t.file!.path} />
+                  </div>
+                ))}
                 <ViewerPanel
-                  file={openFile2}
+                  file={openFile2?.type === 'terminal' ? null : openFile2}
                   onAskAgent={handleAskAgent}
                   onSetChatInput={handleSetChatInput}
                   onFileSelect={handleFileSelect}
@@ -2964,6 +3095,16 @@ export default function App() {
                   <SidebarToggleIcon open={false} />
                 </button>
               )}
+              {rightCollapsed && (
+                <button
+                  onClick={() => setRightCollapsed(false)}
+                  className="no-drag absolute p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
+                  style={{ top: 3, right: 8 }}
+                  title="Show terminal (⌘L)"
+                >
+                  <TerminalToggleIcon open={false} />
+                </button>
+              )}
             </div>
           </HoverRevealTabs>
         )}
@@ -2973,23 +3114,6 @@ export default function App() {
       {/* Right panel — Chat + Terminal tabs (collapsible).
           The panel is always mounted (hidden via CSS when collapsed) so the
           terminal PTY and chat state survive collapsing with ⌘L. */}
-      {rightCollapsed && (
-        <div className={`flex flex-col shrink-0 zen-fadeable${panelsFaded ? ' zen-faded' : ''}`} style={{ width: 36, background: 'var(--sidebar)' }}>
-          {tabsAutoHide && <div className="drag-region h-8 w-full shrink-0" style={{ boxShadow: 'inset 0 -1px 0 0 var(--border)' }} />}
-          <div className="flex-1 w-full flex flex-col items-center border-l">
-            <button
-              onClick={() => setRightCollapsed(false)}
-              className="no-drag p-1.5 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
-              title="Show agent panel (⌘L)"
-            >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <rect x="3" y="3" width="18" height="18" rx="2" />
-                <line x1="15" y1="3" x2="15" y2="21" />
-              </svg>
-            </button>
-          </div>
-        </div>
-      )}
       {/* Right resize handle (hidden when center is collapsed since right fills the space) */}
       {!rightCollapsed && !centerCollapsed && (
         <div

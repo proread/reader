@@ -742,7 +742,7 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
               <button
                 onClick={onGoBack}
                 disabled={!canGoBack}
-                className={`p-1 rounded transition-colors shrink-0 ${canGoBack ? 'hover:bg-secondary text-muted-foreground hover:text-foreground' : 'text-muted-foreground/30 cursor-default'}`}
+                className={`nav-btn p-1 rounded shrink-0 ${canGoBack ? 'text-muted-foreground' : 'text-muted-foreground/30 cursor-default'}`}
                 title="Back (⌘[)"
               >
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -755,7 +755,7 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
               <button
                 onClick={onGoForward}
                 disabled={!canGoForward}
-                className={`p-1 rounded transition-colors shrink-0 ${canGoForward ? 'hover:bg-secondary text-muted-foreground hover:text-foreground' : 'text-muted-foreground/30 cursor-default'}`}
+                className={`nav-btn p-1 rounded shrink-0 ${canGoForward ? 'text-muted-foreground' : 'text-muted-foreground/30 cursor-default'}`}
                 title="Forward (⌘])"
               >
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">

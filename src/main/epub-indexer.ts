@@ -23,6 +23,7 @@ import * as fsp from 'fs/promises'
 import * as path from 'path'
 import * as crypto from 'crypto'
 import { indexDocument } from './search-index'
+import { assignContentIds, updateCrosswalk, readOldBlocks } from './block-id'
 import JSZip from 'jszip'
 import * as cheerio from 'cheerio'
 
@@ -425,7 +426,11 @@ function buildSearchableIndex(blocks: EpubBlock[]): string {
 // Bumped when extraction changes in a way that makes an existing index stale.
 // Version 2 keeps paragraphs apart; indexes written before it ran them
 // together, which reads and sounds wrong.
-export const INDEXER_VERSION = 2
+// Version 3 is a PURE ID-scheme bump: extraction identical to v2, blockIds
+// changed from ordinals to content hashes (block-id.ts); divIds — the anchors
+// inside chunk HTML — are untouched. Never bundle an extraction change into
+// an ID-scheme bump.
+export const INDEXER_VERSION = 3
 
 /** Whether an existing index came from the current extractor. */
 export function epubIndexIsCurrent(indexDir: string): boolean {
@@ -461,6 +466,9 @@ export async function indexEpub(
 
   fs.mkdirSync(indexDir, { recursive: true })
   const { title, author, chunks, blocks } = await extractEpub(epubPath, indexDir, onProgress)
+  assignContentIds(blocks)
+  // Old citations keep resolving via the crosswalk; user files stay untouched.
+  updateCrosswalk(indexDir, readOldBlocks(indexDir), blocks)
 
   fs.writeFileSync(path.join(indexDir, 'searchable_index.txt'), buildSearchableIndex(blocks), 'utf-8')
   fs.writeFileSync(path.join(indexDir, 'blocks.json'), JSON.stringify(blocks, null, 2), 'utf-8')

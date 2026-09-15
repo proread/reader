@@ -26,6 +26,8 @@ export interface ProreadConfig {
   'tabs.autoHide': boolean
   /** File tree ordering: "name", "modified" (newest first), or "kind". */
   'tree.sortBy': string
+  /** Unreal Speech API key for read-aloud (the app's only API key). */
+  'speech.unrealSpeechApiKey': string
 }
 
 export const CONFIG_DEFAULTS: ProreadConfig = {
@@ -35,6 +37,7 @@ export const CONFIG_DEFAULTS: ProreadConfig = {
   'terminal.matchAppTheme': true,
   'tabs.autoHide': false,
   'tree.sortBy': 'name',
+  'speech.unrealSpeechApiKey': '',
 }
 
 export function configPath(): string {
@@ -112,6 +115,10 @@ const CONFIG_TEMPLATE = `// Proread settings — hand-edit freely; changes apply
 //   "tree.sortBy"  (string, default "name")
 //       File tree ordering: "name", "modified" (newest first), or "kind"
 //       (grouped by file type). Folders always sort first.
+//
+//   "speech.unrealSpeechApiKey"  (string, default "")
+//       API key for read-aloud (unrealspeech.com) — the only API key the
+//       app itself uses. Terminal agents bring their own auth.
 {
   "tabs.autoHide": false
 }

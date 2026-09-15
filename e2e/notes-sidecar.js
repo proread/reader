@@ -77,7 +77,7 @@ function createFixture() {
     fileHash: hash, fileMtime: stat.mtimeMs, filePath: pdfPath,
     // Fixtures hand-write an index; without a version the app treats it as
     // written by an older extractor and rebuilds it, wiping the fixture.
-    indexerVersion: 2,
+    indexerVersion: require('./helpers/indexer-version')(),
   }, null, 2))
   return { rootDir, pdfName, pdfPath, hash }
 }

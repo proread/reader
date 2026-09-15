@@ -110,6 +110,23 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.removeListener('index:error', listener)
   },
 
+  // Tab terminals (id-keyed, one per terminal tab)
+  ptyTabCreate: (options: { cwd?: string }): Promise<{ id: number; error?: string }> =>
+    ipcRenderer.invoke('pty-tab:create', options),
+  ptyTabWrite: (id: number, data: string) => ipcRenderer.send('pty-tab:write', id, data),
+  ptyTabResize: (id: number, cols: number, rows: number) => ipcRenderer.send('pty-tab:resize', id, cols, rows),
+  ptyTabKill: (id: number) => ipcRenderer.send('pty-tab:kill', id),
+  onPtyTabData: (callback: (payload: { id: number; data: string }) => void) => {
+    const listener = (_event: any, payload: any) => callback(payload)
+    ipcRenderer.on('pty-tab:data', listener)
+    return () => ipcRenderer.removeListener('pty-tab:data', listener)
+  },
+  onPtyTabExit: (callback: (payload: { id: number; exitCode: number }) => void) => {
+    const listener = (_event: any, payload: any) => callback(payload)
+    ipcRenderer.on('pty-tab:exit', listener)
+    return () => ipcRenderer.removeListener('pty-tab:exit', listener)
+  },
+
   // Terminal
   createPty: (options: { cwd?: string }) => ipcRenderer.send('pty:create', options),
   writePty: (data: string) => ipcRenderer.send('pty:write', data),

@@ -23,6 +23,12 @@ interface ElectronAPI {
   watchDir: (dirPath: string) => Promise<{ ok: boolean }>
   unwatchDir: () => Promise<{ ok: boolean }>
   onFsChanged: (callback: (data: { filename: string }) => void) => () => void
+  ptyTabCreate: (options: { cwd?: string }) => Promise<{ id: number; error?: string }>
+  ptyTabWrite: (id: number, data: string) => void
+  ptyTabResize: (id: number, cols: number, rows: number) => void
+  ptyTabKill: (id: number) => void
+  onPtyTabData: (callback: (payload: { id: number; data: string }) => void) => () => void
+  onPtyTabExit: (callback: (payload: { id: number; exitCode: number }) => void) => () => void
   createPty: (options: { cwd?: string }) => void
   writePty: (data: string) => void
   resizePty: (cols: number, rows: number) => void

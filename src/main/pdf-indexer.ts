@@ -269,7 +269,7 @@ function assembleLaparamsLine(input: Run[]): Line {
  * pdf.js hands back word-level runs, so a *justified* line whose word gaps
  * are stretched past that threshold shatters into one "line" per word. Those
  * fragments then union into a block whose v-sorted text is word salad — the
- * scrambled-index bug on designed layouts (dense newsletter footnotes and the like).
+ * scrambled-index bug on designed newsletter layouts (dense footnotes etc.).
  *
  * A candidate joins a chain when it overlaps the chain vertically by more
  * than half the smaller height and the horizontal gap is at most 1.5× the

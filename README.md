@@ -161,6 +161,10 @@ export PDF_CORPUS=~/Documents/Books
 Issues and bug reports are welcome. Not taking pull requests yet — the internals
 are still moving too fast for that to go well.
 
+Much of this codebase was written with [Claude Code](https://claude.com/claude-code)
+and other AI coding agents, under human direction and review. Fitting, for an app
+whose whole point is reading alongside your agent.
+
 ## License
 
 MIT. See [LICENSE](./LICENSE).

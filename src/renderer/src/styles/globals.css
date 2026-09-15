@@ -269,7 +269,9 @@ body {
 }
 
 /* Auto-hide + collapsed sidebar: panel 1 starts at the window edge with no
-   bar row, so its top toolbar clears the macOS traffic lights. */
+   bar row, so its top toolbar clears the macOS traffic lights.
+   78px = TRAFFIC_LIGHTS_CLEARANCE in lib/layout-constants.ts — CSS can't
+   import TS; keep in sync. */
 .left-rail-hidden .drag-region {
   padding-left: 78px !important;
 }

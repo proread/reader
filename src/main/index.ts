@@ -1,5 +1,6 @@
 import { app, BrowserWindow, ipcMain, dialog, globalShortcut, shell, clipboard, crashReporter, protocol, screen } from 'electron'
 import { join, relative } from 'path'
+import * as fsPath from 'path'
 import * as fs from 'fs'
 import * as fsp from 'fs/promises'
 import { spawn } from 'child_process'
@@ -8,6 +9,7 @@ import { synthesize, hasUnrealKey, cachedBytes, type SynthesisRequest } from './
 import { indexFile, getIndexStatusBatch, generateAgentInstructions, getFileHashAsync, getFileHashPublic, backgroundIndexAll, downloadAndIndexCloudFiles, isCloudPlaceholder, listFilesRecursive, findKmapCli, findNotesCli } from './indexer'
 import { indexUrl } from './url-indexer'
 import { crosswalkLookup } from './block-id'
+import { setIndexWorkerPath } from './index-worker-host'
 import { readSummary, getSummaryPath, deleteSummary, buildSummarizePrompt } from './summarizer'
 import { execSync } from 'child_process'
 import * as db from './db'
@@ -42,6 +44,10 @@ crashReporter.start({
 // Install persistent file logging FIRST so crash/error output is captured
 // even when running the packaged .app from /Applications (no terminal).
 installFileLogger()
+
+// The worker-host module is code-split into chunks/, so only this entry
+// (always out/main) knows where the worker bundle actually lives.
+setIndexWorkerPath(join(__dirname, 'index-worker.js'))
 
 // Periodic memory telemetry — every 30s, log RSS/heap/external so we can see
 // growth patterns in main.log when the next OOM happens.
@@ -104,7 +110,26 @@ loadDevStartupFolder()
 // supports range requests so audio can seek.
 protocol.registerSchemesAsPrivileged([
   { scheme: 'proread-tts', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
+  // Library documents (PDFs) are served through this scheme instead of
+  // file:// so the window can run with webSecurity ON: a same-origin policy
+  // again separates any hostile markup that reaches the DOM from the disk.
+  // The handler only serves paths inside folders the user has opened.
+  { scheme: 'proread-file', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
 ])
+
+// Roots the proread-file scheme may serve from: every folder opened this
+// session (plus the dev startup folder). Anything else is refused.
+const servableRoots = new Set<string>()
+function allowServableRoot(dir: string): void {
+  try { servableRoots.add(fsPath.resolve(dir)) } catch {}
+}
+function isServablePath(target: string): boolean {
+  const resolved = fsPath.resolve(target)
+  for (const root of servableRoots) {
+    if (resolved === root || resolved.startsWith(root + fsPath.sep)) return true
+  }
+  return false
+}
 
 const userPath = resolveUserPath()
 process.env.PATH = userPath
@@ -308,13 +333,17 @@ function createWindow(): void {
       additionalArguments: process.env.PROREAD_DEV_FOLDER
         ? [`--proread-dev-folder=${process.env.PROREAD_DEV_FOLDER}`]
         : [],
-      sandbox: false,
+      // Sandboxed: the preload uses only contextBridge + ipcRenderer (the
+      // clipboard read goes through main), which is sandbox-compatible.
+      sandbox: true,
       // A window that is never shown would otherwise have its timers and
       // rendering throttled, which changes how the tests behave.
       backgroundThrottling: false,
       contextIsolation: true,
       nodeIntegration: false,
-      webSecurity: false,
+      // webSecurity stays ON (default): local documents are served via the
+      // scoped proread-file:// scheme, so the same-origin policy keeps any
+      // hostile markup that reaches the DOM away from file:// and the disk.
       // The inline YouTube player is a <webview> on the browser's
       // persist:browsing partition, so a Google login made in the embedded
       // browser (Premium, no ads) applies to videos in the reader too.
@@ -377,6 +406,13 @@ function createWindow(): void {
       _event.preventDefault()
       mainWindow?.webContents.send('shortcut:find')
     }
+    // Cmd+W: the default menu's Close Window accelerator would close the whole
+    // app; claim it here so the renderer can close just the active tab (it
+    // calls window.close() itself when nothing is left to close).
+    if ((input.meta || input.control) && !input.shift && !(input.meta && input.control) && input.key.toLowerCase() === 'w' && input.type === 'keyDown') {
+      _event.preventDefault()
+      mainWindow?.webContents.send('shortcut:close-tab')
+    }
   })
 
   // Register global shortcuts
@@ -421,6 +457,7 @@ ipcMain.handle('fs:openFolder', async () => {
     properties: ['openDirectory']
   })
   if (result.canceled) return null
+  allowServableRoot(result.filePaths[0])
   return result.filePaths[0]
 })
 
@@ -573,6 +610,10 @@ ipcMain.handle('fs:revealInFinder', async (_event, filePath: string) => {
   return { ok: true }
 })
 
+ipcMain.on('fs:readClipboard', (event) => {
+  event.returnValue = clipboard.readText()
+})
+
 ipcMain.handle('fs:copyToClipboard', async (_event, text: string) => {
   clipboard.writeText(text)
   return { ok: true }
@@ -695,6 +736,7 @@ function cleanupLegacyKmapMcp(rootDir?: string): void {
 }
 
 ipcMain.handle('fs:watch', async (_event, dirPath: string) => {
+  allowServableRoot(dirPath)
   cleanupLegacyKmapMcp(dirPath)
   // Clean up existing watcher
   if (fsWatcher) {
@@ -1251,6 +1293,30 @@ app.whenReady().then(() => {
       })
     } catch (err: any) {
       console.error('[tts] could not serve audio:', err?.message)
+      return new Response('not found', { status: 404 })
+    }
+  })
+
+  // proread-file://local/<abs path>: bytes for the PDF viewer (and any other
+  // viewer that needs a URL rather than an IPC read). Scoped to opened
+  // library folders; CORS header because the renderer's origin differs.
+  protocol.handle('proread-file', (request) => {
+    try {
+      const target = decodeURIComponent(new URL(request.url).pathname)
+      if (process.env.PROREAD_DEV_FOLDER) allowServableRoot(process.env.PROREAD_DEV_FOLDER)
+      if (!target || !isServablePath(target)) return new Response('forbidden', { status: 403 })
+      const bytes = fs.readFileSync(target)
+      const type = target.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'application/octet-stream'
+      return new Response(new Uint8Array(bytes), {
+        status: 200,
+        headers: {
+          'Content-Type': type,
+          'Content-Length': String(bytes.length),
+          'Access-Control-Allow-Origin': '*',
+        },
+      })
+    } catch (err: any) {
+      console.error('[proread-file] could not serve:', err?.message)
       return new Response('not found', { status: 404 })
     }
   })

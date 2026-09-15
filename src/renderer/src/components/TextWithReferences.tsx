@@ -133,13 +133,13 @@ export const TextWithReferences: React.FC<TextWithReferencesProps> = ({
   if (!text) return null
 
   // Split text by: (ref_xxx), (ext_xxx), (https://...), or [cite:HASH:BLOCK_ID]
-  const parts = text.split(/(\((?:ref_|ext_)[^)]+\)|\(https?:\/\/[^)]+\)|\[cite:[a-f0-9]+:(?:(?:pdf|epub|html|youtube)-block-\d+|zoom-original-p-\d+)\])/g)
+  const parts = text.split(/(\((?:ref_|ext_)[^)]+\)|\(https?:\/\/[^)]+\)|\[cite:[a-f0-9]+:(?:b-[0-9a-f]{10}(?:~\d+)?|(?:pdf|epub|html|youtube)-block-\d+|zoom-original-p-\d+)\])/g)
 
   return (
     <>
       {parts.map((part, index) => {
         // Check if this part is a [cite:HASH:BLOCK_ID] citation
-        const citeMatch = part.match(/\[cite:([a-f0-9]+):((?:(?:pdf|epub|html|youtube)-block-\d+|zoom-original-p-\d+))\]/)
+        const citeMatch = part.match(/\[cite:([a-f0-9]+):((?:b-[0-9a-f]{10}(?:~\d+)?|(?:pdf|epub|html|youtube)-block-\d+|zoom-original-p-\d+))\]/)
         if (citeMatch) {
           const [, hash, blockId] = citeMatch
           if (onCitationClick) {

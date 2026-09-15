@@ -16,8 +16,10 @@ const { execFileSync } = require('child_process')
 const norm = (s) => (s || '').replace(/\s+/g, '').toLowerCase()
 
 function corpus(limit) {
-  const dir = process.env.PDF_CORPUS ||
-    path.join(os.homedir(), 'Documents/Books')
+  // No default: the diff harness runs against a user-supplied corpus only,
+  // so the repo's tests never depend on anyone's personal library.
+  const dir = process.env.PDF_CORPUS
+  if (!dir) throw new Error('set PDF_CORPUS to a folder of PDFs to diff against')
   const out = []
   const walk = (d, depth) => {
     if (depth > 3 || out.length >= limit) return

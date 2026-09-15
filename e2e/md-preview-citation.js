@@ -156,7 +156,7 @@ async function main() {
 
     // Back from the PDF must return to the markdown, restored to the same
     // scroll position (the citation was deep in the document)
-    await page.getByTitle('Go back (previous file)').click()
+    await page.getByTitle('Back (⌘[)').first().click()
     await page.getByText('Reading Notes', { exact: true }).first().waitFor({ state: 'visible', timeout: 10000 })
     await page.waitForTimeout(600)
     const scrollTop = await page.evaluate(() => {

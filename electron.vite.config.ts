@@ -8,7 +8,14 @@ export default defineConfig({
     plugins: [externalizeDepsPlugin()],
     build: {
       rollupOptions: {
-        external: ['node-pty', 'pdfjs-dist']
+        external: ['node-pty', 'pdfjs-dist'],
+        // index-worker runs in a worker_thread (indexing off the main event
+        // loop, so the terminal stays responsive); bundled as its own entry
+        // next to index.js, loaded via new Worker(__dirname/index-worker.js).
+        input: {
+          index: resolve('src/main/index.ts'),
+          'index-worker': resolve('src/main/index-worker.ts')
+        }
       }
     }
   },

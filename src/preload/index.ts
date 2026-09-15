@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer, clipboard } from 'electron'
+import { contextBridge, ipcRenderer } from 'electron'
 
 export interface FileEntry {
   name: string
@@ -143,7 +143,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
 
   // Clipboard (Electron native - no permissions needed)
-  readClipboard: (): string => clipboard.readText(),
+  // sendSync (not clipboard directly): keeps the preload sandbox-compatible.
+  readClipboard: (): string => ipcRenderer.sendSync('fs:readClipboard'),
 
   // PDF page
   getPdfCurrentPage: (): Promise<number> => ipcRenderer.invoke('pdf:getCurrentPage'),
@@ -156,6 +157,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onShortcutFind: (callback: () => void) => {
     ipcRenderer.on('shortcut:find', callback)
     return () => ipcRenderer.removeListener('shortcut:find', callback)
+  },
+  onShortcutCloseTab: (callback: () => void) => {
+    ipcRenderer.on('shortcut:close-tab', callback)
+    return () => ipcRenderer.removeListener('shortcut:close-tab', callback)
   },
   onShortcutSummarize: (callback: () => void) => {
     ipcRenderer.on('shortcut:summarize', callback)

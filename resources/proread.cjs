@@ -303,6 +303,14 @@ function cmdDelete(args) {
   const nextIdx = after.search(/\n(?=>|##\s)/)
   const end = nextIdx === -1 ? content.length : m.index + nextIdx + 1
 
+  // Splice guard (mirrors src/main/annotations.ts): the removed span must
+  // cover exactly one pr:{...} comment — a boundary bug must fail the delete,
+  // never eat the user's neighboring notes.
+  const prCount = (content.slice(start, end).match(/<!--\s*pr:\{/g) || []).length
+  if (prCount !== 1) {
+    die(`refusing to delete ${id}: computed span covers ${prCount} annotation blocks (expected exactly 1); file left untouched`)
+  }
+
   const next = (content.slice(0, start) + content.slice(end)).replace(/\n{3,}/g, '\n\n')
   const tmp = `${file}.tmp-${process.pid}`
   fs.writeFileSync(tmp, next)

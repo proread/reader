@@ -163,6 +163,23 @@ function findBlock(content: string, id: string): { start: number; end: number } 
   return { start, end }
 }
 
+/**
+ * Splice guard: sidecars mix machine blocks with the user's own prose, and a
+ * block-boundary bug in findBlock would make a single-annotation edit eat
+ * neighboring text. Every single-annotation splice must cover exactly one
+ * pr:{...} comment — otherwise abort with the file untouched (the invariant:
+ * a broken fix may fail an edit, but never destroys notes).
+ */
+function assertSingleBlockSpan(content: string, span: { start: number; end: number }, id: string): void {
+  const removed = content.slice(span.start, span.end)
+  const prCount = (removed.match(/<!--\s*pr:\{/g) || []).length
+  if (prCount !== 1) {
+    throw new Error(
+      `refusing to edit annotation ${id}: the computed span covers ${prCount} annotation blocks (expected exactly 1). File left untouched.`
+    )
+  }
+}
+
 export function updateAnnotation(
   docPath: string,
   id: string,
@@ -173,6 +190,7 @@ export function updateAnnotation(
   const content = fs.readFileSync(file, 'utf-8')
   const span = findBlock(content, id)
   if (!span) throw new Error(`annotation ${id} not found`)
+  assertSingleBlockSpan(content, span, id)
 
   const block = content.slice(span.start, span.end)
   const quoteLines: string[] = []
@@ -219,6 +237,7 @@ export function deleteAnnotation(docPath: string, id: string): void {
   const content = fs.readFileSync(file, 'utf-8')
   const span = findBlock(content, id)
   if (!span) return
+  assertSingleBlockSpan(content, span, id)
   const next = (content.slice(0, span.start) + content.slice(span.end)).replace(/\n{3,}/g, '\n\n')
   writeAtomic(file, next)
 }

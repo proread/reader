@@ -7,6 +7,7 @@ import { getCachedStatus, getCachedExtractor, loadIndexState, recordIndexed, rec
 import { backfill as backfillSearchIndex, docIndexedAt, indexDocument as indexSearchDocument } from './search-index'
 import { indexEpub, epubIndexIsCurrent, INDEXER_VERSION as EPUB_INDEXER_VERSION } from './epub-indexer'
 import { indexPdf, pdfIndexIsCurrent, PdfUnreadableError, INDEXER_VERSION as PDF_INDEXER_VERSION } from './pdf-indexer'
+import { runIndexJob } from './index-worker-host'
 
 export interface IndexMetadata {
   title: string
@@ -238,8 +239,9 @@ export async function backgroundIndexAll(
 
   // Plain-text files (markdown, org, txt) never go through the heavyweight
   // per-format indexers, but they belong in full-text search all the same.
+  // Runs in the worker so the sweep's FTS inserts don't stall the terminal.
   try {
-    const added = await indexPlainTextFiles(rootDir, allFiles)
+    const added = await runIndexJob({ kind: 'plaintext', rootDir, files: allFiles })
     if (added) console.log(`[search] indexed ${added} plain-text files`)
   } catch (err: any) {
     console.error('[search] plain-text indexing failed:', err?.message)
@@ -725,10 +727,12 @@ export function indexFile(
   try { sizeMb = fs.statSync(filePath).size / (1024 * 1024) } catch {}
   const budgetMs = Math.min(600_000, Math.max(90_000, Math.round(sizeMb * 8_000)))
 
-  const run =
-    type === 'epub'
-      ? indexEpub(rootDir, filePath, (status) => { try { onProgress?.(status) } catch {} })
-      : indexPdf(rootDir, filePath, (status) => { try { onProgress?.(status) } catch {} }, budgetMs)
+  // Extraction runs in the worker thread (index-worker.ts): done in-process
+  // it starved the main event loop and the terminal lagged during indexing.
+  const run = runIndexJob(
+    type === 'epub' ? { kind: 'epub', rootDir, filePath } : { kind: 'pdf', rootDir, filePath, budgetMs },
+    (status) => { try { onProgress?.(status) } catch {} }
+  )
 
   run
     .then(() => {
@@ -745,8 +749,10 @@ export function indexFile(
       console.error(`[index] ERROR (${elapsed}s): ${filePath} — ${message}`)
       // Structurally broken files won't become readable on retry; caching the
       // failure stops the sweep re-attempting them on every folder open.
+      // instanceof can't survive the worker boundary; the name does.
       if (
         err instanceof PdfUnreadableError ||
+        err?.name === 'PdfUnreadableError' ||
         /No OPF file|Missing spine or manifest|end of central directory|corrupt|Invalid PDF/i.test(message)
       ) {
         try { recordFailed(rootDir, filePath, message) } catch {}

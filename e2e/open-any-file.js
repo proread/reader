@@ -1,7 +1,7 @@
 // E2E: the file tree shows every file (not just recognized document types),
 // non-document text files open in a generic code/text reader (with syntax
 // highlighting when the extension is recognized), binary files show an error
-// instead of garbled content, and Cmd+T toggles focus between the main
+// instead of garbled content, and Cmd+J toggles focus between the main
 // viewer area and the terminal.
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -53,22 +53,22 @@ async function main() {
     await page.getByText(/Can.t open photo\.png/).first().waitFor({ state: 'visible', timeout: 5000 })
     console.log('Step 4: photo.png shows an open error instead of binary garbage')
 
-    // Cmd+T: focus starts in the main area (we just clicked a tree item, but
+    // Cmd+J: focus starts in the main area (we just clicked a tree item, but
     // the viewer/editor is what should end up focused); toggle into the
     // terminal, then back.
     await page.locator('[data-testid="code-editor"]').click().catch(() => {})
     await page.waitForTimeout(300)
-    await page.keyboard.press('Meta+T')
+    await page.keyboard.press('Meta+J')
     await page.waitForTimeout(400)
     const focusedAfterFirst = await page.evaluate(() => !!document.activeElement?.closest('.xterm'))
-    assert.ok(focusedAfterFirst, 'Cmd+T from main area did not focus the terminal')
-    console.log('Step 5: Cmd+T focused the terminal')
+    assert.ok(focusedAfterFirst, 'Cmd+J from main area did not focus the terminal')
+    console.log('Step 5: Cmd+J focused the terminal')
 
-    await page.keyboard.press('Meta+T')
+    await page.keyboard.press('Meta+J')
     await page.waitForTimeout(400)
     const focusedAfterSecond = await page.evaluate(() => !!document.activeElement?.closest('.xterm'))
-    assert.ok(!focusedAfterSecond, 'Cmd+T from terminal did not move focus back to the main area')
-    console.log('Step 6: Cmd+T toggled focus back to the main area')
+    assert.ok(!focusedAfterSecond, 'Cmd+J from terminal did not move focus back to the main area')
+    console.log('Step 6: Cmd+J toggled focus back to the main area')
 
     await page.screenshot({ path: path.join(artifactsDir, 'open-any-file.png') })
     console.log('\n✓ open-any-file e2e passed!')

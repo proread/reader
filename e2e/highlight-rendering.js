@@ -6,6 +6,7 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const { _electron: electron } = require('playwright')
+const { buildEpubFile } = require('./helpers/build-epub')
 
 function escapePdfText(text) {
   return text.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)')
@@ -56,21 +57,6 @@ function getFileHash(filePath) {
 
 
 
-function findOneEpub(dir, depth = 0) {
-  if (depth > 4) return null
-  let entries = []
-  try { entries = fs.readdirSync(dir, { withFileTypes: true }) } catch { return null }
-  for (const e of entries) {
-    if (e.name.startsWith('.')) continue
-    const full = path.join(dir, e.name)
-    if (e.isFile() && e.name.toLowerCase().endsWith('.epub')) return full
-    if (e.isDirectory()) {
-      const found = findOneEpub(full, depth + 1)
-      if (found) return found
-    }
-  }
-  return null
-}
 
 function createFixture() {
   const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'local-reader-e2e-hl-'))
@@ -108,11 +94,8 @@ async function main() {
   const { execFileSync } = require('node:child_process')
   const run = (args, input) => execFileSync('node', [cli, ...args], { input, encoding: 'utf-8' })
 
-  // Copy in a real EPUB too, so both viewers are covered
-  const corpus = process.env.EPUB_CORPUS ||
-    path.join(os.homedir(), 'Documents/Books')
-  const epubSource = findOneEpub(corpus)
-  if (epubSource) fs.copyFileSync(epubSource, path.join(fx.rootDir, 'book.epub'))
+  // A synthetic EPUB too, so both viewers are covered
+  await buildEpubFile(path.join(fx.rootDir, 'book.epub'))
 
   // A highlight on the PDF, before the app opens
   run(['notes', 'add', '--file', fx.pdfPath, '--block', 'pdf-block-0', '--quote', 'TARGET CITATION BLOCK HERE',
@@ -154,7 +137,7 @@ async function main() {
     console.log('Step 2: sidecar edit repainted live, agent highlight is purple')
 
     // --- EPUB: quote painted into the chapter text ---
-    if (epubSource) {
+    { // synthetic EPUB (always present)
       const epubPath = path.join(fx.rootDir, 'book.epub')
       const idxRoot = path.join(fx.rootDir, '.proread', 'indexes')
       const deadline = Date.now() + 180000
@@ -184,8 +167,6 @@ async function main() {
       assert.equal(epubColor, 'green', `expected green, got ${epubColor}`)
       await page.screenshot({ path: path.join(artifactsDir, 'highlights-epub.png') })
       console.log('Step 3: EPUB quote painted into the chapter text')
-    } else {
-      console.log('Step 3: skipped (no EPUB corpus found)')
     }
 
     console.log('\n\u2713 Highlight rendering passed!')

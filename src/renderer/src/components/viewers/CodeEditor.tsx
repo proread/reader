@@ -33,7 +33,7 @@ import { languages } from '@codemirror/language-data'
 import { searchKeymap, highlightSelectionMatches } from '@codemirror/search'
 import { vim } from '@replit/codemirror-vim'
 
-const CITATION_RE = /\[cite:([a-f0-9]+):((?:(?:pdf|epub|html|youtube)-block-\d+|zoom-original-p-\d+))\]/g
+const CITATION_RE = /\[cite:([a-f0-9]+):((?:b-[0-9a-f]{10}(?:~\d+)?|(?:pdf|epub|html|youtube)-block-\d+|zoom-original-p-\d+))\]/g
 
 /** Marks `[cite:…]` tokens so they read as links. The token stays in the text —
  *  hiding it would make the cursor and selection behave oddly. */

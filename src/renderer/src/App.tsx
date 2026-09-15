@@ -5,6 +5,16 @@ import { TerminalPanel } from './components/TerminalPanel'
 import { TerminalTabView } from './components/TerminalTabView'
 import { TERMINAL_THEMES, RECOMMENDED_TERMINAL_THEME, getTerminalTheme } from './lib/terminal-themes'
 import { savePosition, loadPosition } from './lib/scroll-memory'
+import { onToast, showToast } from './lib/toast'
+import { getFileType } from './lib/file-types'
+import {
+  TRAFFIC_LIGHTS_CLEARANCE,
+  AUTOHIDE_TABSTRIP_PAD,
+  FULLSCREEN_CHROME_OFFSET,
+  BAR_REVEAL_EDGE_PX,
+  BAR_HIDE_BAND_PX,
+  CURSOR_POLL_MS,
+} from './lib/layout-constants'
 
 type Theme = 'dark' | 'light' | 'solarized-light' | 'soft-dark' | 'soft-light' | 'ghostty'
 
@@ -193,7 +203,7 @@ function HoverRevealTabs({ children }: { children: React.ReactNode }) {
       try {
         const { inWindow, x, y, fullscreen } = await window.electronAPI.getCursorInWindow()
         if (!alive) return
-        const offset = fullscreen ? 28 : 0
+        const offset = fullscreen ? FULLSCREEN_CHROME_OFFSET : 0
         setTopOffset(offset)
         // Horizontal scope: only the center panes reveal the strips — hovering
         // the sidebar or terminal headers should not. The overlay's own rect
@@ -201,11 +211,11 @@ function HoverRevealTabs({ children }: { children: React.ReactNode }) {
         const rect = rootRef.current?.getBoundingClientRect()
         const inX = !!rect && x >= rect.left - 8 && x <= rect.right + 8
         if (!inWindow) setShown(false)
-        else if (y <= 10 && inX) setShown(true)
-        else if (shownRef.current && (y > offset + 76 || !inX)) setShown(false)
+        else if (y <= BAR_REVEAL_EDGE_PX && inX) setShown(true)
+        else if (shownRef.current && (y > offset + BAR_HIDE_BAND_PX || !inX)) setShown(false)
       } catch {}
     }
-    const id = setInterval(tick, 120)
+    const id = setInterval(tick, CURSOR_POLL_MS)
     return () => { alive = false; clearInterval(id) }
   }, [])
   return (
@@ -447,21 +457,6 @@ function GearIcon() {
       <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
     </svg>
   )
-}
-
-function getFileType(name: string): string | null {
-  const ext = name.split('.').pop()?.toLowerCase()
-  switch (ext) {
-    case 'pdf': return 'pdf'
-    case 'epub': return 'epub'
-    case 'html': case 'htm': return 'html'
-    case 'md': case 'markdown': return 'markdown'
-    case 'kmap': return 'kmap'
-    case 'weblink': return 'weblink'
-    // Anything else opens in the generic code/text viewer, which itself
-    // shows an error if the file turns out to be binary/unreadable.
-    default: return 'code'
-  }
 }
 
 interface OpenFile {
@@ -935,7 +930,7 @@ function SettingsModal({ open, onClose, theme, setTheme, vimEnabled, setVimEnabl
   const handleSave = async (provider: string) => {
     if (!editValue.trim()) return
     const res = await window.electronAPI.setConfigKey('speech.unrealSpeechApiKey', editValue.trim())
-    if (!res.ok) { if (res.error) window.alert(res.error); return }
+    if (!res.ok) { if (res.error) showToast('Could not save setting', res.error); return }
     setKeys(prev => ({ ...prev, [provider]: editValue.trim() }))
     setEditing(null)
     setEditValue('')
@@ -1079,7 +1074,7 @@ function SettingsModal({ open, onClose, theme, setTheme, vimEnabled, setVimEnabl
               <button
                 onClick={async () => {
                   const res = await window.electronAPI.setConfigKey('tabs.autoHide', !tabsAutoHide)
-                  if (!res.ok && res.error) window.alert(res.error)
+                  if (!res.ok && res.error) showToast('Could not save setting', res.error)
                 }}
                 style={{
                   width: 36, height: 20, borderRadius: 10, border: 'none', cursor: 'pointer',
@@ -1580,6 +1575,13 @@ export default function App() {
     setSidebarSearchFocusKey(k => k + 1)
   }, [])
 
+  // ⌘⇧F toggles like VS Code: open+focus the search view, and when it is
+  // already showing, hide the sidebar again.
+  const toggleSidebarSearch = useCallback(() => {
+    if (!leftCollapsed && sidebarView === 'search') setLeftCollapsed(true)
+    else openSidebarSearch()
+  }, [leftCollapsed, sidebarView, openSidebarSearch])
+
   // In-document find bar (⌘F) over panel 1's viewer content
   const [findOpen, setFindOpen] = useState(false)
   useEffect(() => { setFindOpen(false) }, [openFile?.path])
@@ -1629,6 +1631,23 @@ export default function App() {
     setActive(a)
     if (i === active) setFile(next[a]?.file ?? null)
   }, [tabs1, tabs2, activeTab1, activeTab2])
+
+  // ⌘W (claimed from the menu accelerator in main): close the active tab;
+  // when the only tab left is already empty, close the window instead.
+  useEffect(() => {
+    return window.electronAPI.onShortcutCloseTab(() => {
+      const panel: 1 | 2 = splitView && activePanel === 2 ? 2 : 1
+      const tabs = panel === 2 ? tabs2 : tabs1
+      const active = panel === 2 ? activeTab2 : activeTab1
+      if (tabs.length === 1 && !tabs[0]?.file) {
+        // Nothing left in this panel. Whole-window close only outside split
+        // view — in a split, ⌘W on an emptied panel just stays put.
+        if (!splitView) window.close()
+        return
+      }
+      closeTab(panel, active)
+    })
+  }, [splitView, activePanel, tabs1, tabs2, activeTab1, activeTab2, closeTab])
 
   const resetTabs = useCallback(() => {
     for (const t of [...tabs1, ...tabs2]) {
@@ -1683,7 +1702,7 @@ export default function App() {
   /** A shell in a reading-pane tab — nvim on your notes, git, anything. */
   const openTerminalTab = useCallback(async () => {
     const { id, error } = await window.electronAPI.ptyTabCreate({ cwd: rootDir || undefined })
-    if (id < 0) { alert(`Could not start terminal: ${error || 'unknown error'}`); return }
+    if (id < 0) { showToast('Could not start terminal', error || 'unknown error'); return }
     const f: OpenFile = { path: `terminal://${id}`, name: `Terminal ${id}`, type: 'terminal', ptyId: id }
     const p = newTab()
     if (p === 2) setOpenFile2(f)
@@ -1877,7 +1896,7 @@ export default function App() {
         setRightCollapsed(prev => !prev)
       } else if (mod && e.shiftKey && e.key.toLowerCase() === 'f') {
         e.preventDefault()
-        openSidebarSearch()
+        toggleSidebarSearch()
       } else if (mod && !e.shiftKey && e.key.toLowerCase() === 'f') {
         // ⌘F: in-document find. CodeMirror and xterm own their focused ⌘F.
         const el = document.activeElement as HTMLElement | null
@@ -1931,7 +1950,7 @@ export default function App() {
       window.removeEventListener('keydown', handleKeyDown)
       window.removeEventListener('keyup', handleKeyUp)
     }
-  }, [paletteOpen, openPalette, closePalette, bufferSwitcherOpen, bufferSwitcherIndex, mruBuffers, selectBuffer, toggleTerminalFullscreen, newTab, openSidebarSearch, splitView, activePanel, openFile, openFile2, historyGo])
+  }, [paletteOpen, openPalette, closePalette, bufferSwitcherOpen, bufferSwitcherIndex, mruBuffers, selectBuffer, toggleTerminalFullscreen, newTab, openSidebarSearch, toggleSidebarSearch, splitView, activePanel, openFile, openFile2, historyGo])
 
   // Panel widths
   const [leftWidth, setLeftWidth] = useState(240)
@@ -1999,6 +2018,18 @@ export default function App() {
       removeSummarize()
     }
   }, [openFile, currentPage])
+
+  // App-wide toasts (lib/toast.ts): the non-blocking replacement for
+  // window.alert — errors auto-dismiss, sticky notices wait for "Got it".
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const off = onToast(({ title, body, timeout }) => {
+      setNotice({ title, body: body || '' })
+      clearTimeout(timer)
+      if (timeout) timer = setTimeout(() => setNotice(null), timeout)
+    })
+    return () => { off(); clearTimeout(timer) }
+  }, [])
 
   // One-time notice when we first write agent instruction files into a folder
   useEffect(() => {
@@ -2188,10 +2219,10 @@ export default function App() {
         const name = result.weblinkPath.split('/').pop() || ''
         handleFileSelect(result.weblinkPath, name)
       } else if (!result.ok) {
-        alert(`Failed to index URL: ${result.error || 'Unknown error'}`)
+        showToast('Failed to index URL', result.error || 'Unknown error')
       }
     } catch (err: any) {
-      alert(`Error: ${err.message}`)
+      showToast('Failed to index URL', String(err.message))
     } finally {
       setUrlIndexing(false)
       setUrlInputOpen(false)
@@ -2450,7 +2481,8 @@ export default function App() {
   // exact block via the citation machinery; plain-text hits just open the file.
   const handleSearchHit = useCallback((hit: SearchHit) => {
     const name = hit.filePath.split('/').pop() || hit.filePath
-    if (hit.docHash.startsWith('txt-')) {
+    // No blockId = a filename/path match (not a passage): just open the file.
+    if (hit.docHash.startsWith('txt-') || !hit.blockId) {
       handleFileSelect(hit.filePath, name)
     } else {
       handleCitationClick(hit.docHash, hit.blockId)
@@ -2627,7 +2659,7 @@ export default function App() {
           onSelect={(i) => selectTab(1, i)}
           onClose={(i) => closeTab(1, i)}
           onNew={() => newTab(1)}
-          padLeft={tabsAutoHide && leftCollapsed ? 112 : undefined}
+          padLeft={tabsAutoHide && leftCollapsed ? AUTOHIDE_TABSTRIP_PAD : undefined}
         />
       </div>
       {splitView && (
@@ -2654,7 +2686,7 @@ export default function App() {
           {sidebarHeaderInner}
         </div>
       ) : (
-        <div className="h-full flex items-center shrink-0" style={{ paddingLeft: 78 }}>
+        <div className="h-full flex items-center shrink-0" style={{ paddingLeft: TRAFFIC_LIGHTS_CLEARANCE }}>
           <button
             onClick={() => setLeftCollapsed(false)}
             className="no-drag p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
@@ -3089,7 +3121,7 @@ export default function App() {
                 <button
                   onClick={() => setLeftCollapsed(false)}
                   className="no-drag absolute p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
-                  style={{ top: 3, left: 78 }}
+                  style={{ top: 3, left: TRAFFIC_LIGHTS_CLEARANCE }}
                   title="Show sidebar (⌘B)"
                 >
                   <SidebarToggleIcon open={false} />

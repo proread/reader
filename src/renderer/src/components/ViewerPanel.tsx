@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { CodeEditor } from './viewers/CodeEditor'
+import { showToast } from '../lib/toast'
 import { MarkdownViewer } from './viewers/MarkdownViewer'
 import { HTMLViewer } from './viewers/HTMLViewer'
 import { PDFViewer } from './viewers/PDFViewer'
@@ -583,8 +584,9 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
     if (speakingRef.current) { stopSpeech(); return }
     const blocks = annotationBlocks.filter((b) => (b.text || '').trim().length > 1)
     if (!blocks.length) {
-      window.alert(
-        'Nothing to read yet — this document has not finished indexing. Read-aloud follows the index, so give it a moment and try again.'
+      showToast(
+        'Nothing to read yet',
+        'This document has not finished indexing. Read-aloud follows the index, so give it a moment and try again.'
       )
       return
     }
@@ -653,7 +655,7 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
         // A key or quota problem is worth stopping for; one unreadable passage
         // is not — skipping it beats ending the book.
         if (/API key|quota/i.test(message)) {
-          window.alert(`Read-aloud stopped: ${message}`)
+          showToast('Read-aloud stopped', message)
           break
         }
         console.warn('[speech] skipping a passage:', message)
@@ -766,7 +768,7 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
       }
     }
     if (!block) {
-      window.alert('Could not locate that passage in the document index — try re-indexing.')
+      showToast('Could not locate that passage', 'Not found in the document index — try re-indexing.')
       return
     }
     const res = await window.electronAPI.annotationAdd({
@@ -775,7 +777,7 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
       quote,
     })
     if (!res.ok) {
-      window.alert(`Could not save highlight: ${res.error || 'unknown error'}`)
+      showToast('Could not save highlight', res.error || 'unknown error')
       return
     }
     // Electron stubs out window.prompt(), so the note is written in the same
@@ -833,7 +835,7 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
       tags: ['figure'],
       region: { page, bbox: [bbox.x, bbox.y, bbox.width, bbox.height] },
     })
-    if (!res.ok) window.alert(`Could not save region: ${res.error || 'unknown error'}`)
+    if (!res.ok) showToast('Could not save region', res.error || 'unknown error')
   }, [file, annotationBlocks])
 
   // Cmd+F handler via Electron main process (blocks native find bar)

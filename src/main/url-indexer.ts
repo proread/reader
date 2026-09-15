@@ -206,6 +206,14 @@ async function indexHtmlArticle(rootDir: string, url: string, destDir?: string):
 
   // Extract with Readability
   const dom = new JSDOM(rawHtml, { url })
+  // Readability's class-weight heuristic scores any class containing
+  // "header" as negative boilerplate and DELETES the element. Substack puts
+  // class="header-anchor-post" on every section heading, so entire heading
+  // lines vanished from saved articles. Headings inside a post are content:
+  // strip their classes so Readability scores them on structure alone.
+  dom.window.document
+    .querySelectorAll('h1, h2, h3, h4, h5, h6')
+    .forEach((h) => h.removeAttribute('class'))
   const reader = new Readability(dom.window.document)
   const article = reader.parse()
 
@@ -215,8 +223,16 @@ async function indexHtmlArticle(rootDir: string, url: string, destDir?: string):
 
   const title = article.title || new URL(url).hostname
 
+  // Subtitle: Readability surfaces it as `excerpt` (Substack's h3.subtitle /
+  // og:description) but it isn't part of `content`. Render it under the
+  // title — unless it merely duplicates the opening of the body, which is
+  // what `excerpt` falls back to on pages without a real subtitle.
+  const excerpt = (article.excerpt || '').trim()
+  const bodyOpening = (article.textContent || '').trim().slice(0, 600)
+  const subtitle = excerpt && !bodyOpening.includes(excerpt.slice(0, 80)) ? excerpt : ''
+
   // Build full HTML with title
-  const fullHtml = `<h1>${escapeHtml(title)}</h1>${article.byline ? `<p><em>${escapeHtml(article.byline)}</em></p>` : ''}${article.content}`
+  const fullHtml = `<h1>${escapeHtml(title)}</h1>${subtitle ? `<p><em>${escapeHtml(subtitle)}</em></p>` : ''}${article.byline ? `<p><em>${escapeHtml(article.byline)}</em></p>` : ''}${article.content}`
 
   // Wrap in zoom divs
   const { wrappedHtml, blocks } = wrapContentBlocks(fullHtml)

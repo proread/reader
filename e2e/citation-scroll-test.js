@@ -1,88 +1,111 @@
 /**
- * Citation scroll test using real Books library.
- * Tests: click citation → click unrelated file → click next citation → repeat
+ * Citation scroll test — fully synthetic (no personal library).
+ * Tests: click citation → click unrelated file → click next citation → repeat.
+ *
+ * Two phases: launch once so the app indexes the synthetic PDF, read the
+ * content-derived block ids from the index it wrote, then relaunch with a
+ * citation message built from those real ids.
  *
  * Run: node e2e/citation-scroll-test.js
  */
 const fs = require('node:fs')
+const os = require('node:os')
 const path = require('node:path')
 const { _electron: electron } = require('playwright')
+const { buildPdf } = require('./helpers/build-pdf')
 
-const BOOKS_DIR = path.join(require('os').homedir(), 'Documents', 'Books')
-const ATTENTION_HASH = '1111111111111111'
+async function sleep(ms) { return new Promise(r => setTimeout(r, ms)) }
 
-// These match the "attention paper conclusion" chat response citations
-const CITATIONS = [
-  { hash: ATTENTION_HASH, blockId: 'pdf-block-147', page: 10, label: 'transformer-intro-y49' },
-  { hash: ATTENTION_HASH, blockId: 'pdf-block-148', page: 10, label: 'translation-tasks-y54' },
-  { hash: ATTENTION_HASH, blockId: 'pdf-block-149', page: 10, label: 'future-directions-y60' },
-]
+const appDir = path.resolve(__dirname, '..')
 
-function buildCitationMessage() {
-  return [
-    'Here\'s the conclusion of the "Attention Is All You Need" paper:',
-    `The authors presented the **Transformer** [cite:${ATTENTION_HASH}:pdf-block-147]`,
-    '.',
-    `**Training efficiency**: The Transformer can be trained significantly faster [cite:${ATTENTION_HASH}:pdf-block-148]`,
-    '.',
-    `**Future directions**: The authors expressed excitement [cite:${ATTENTION_HASH}:pdf-block-149]`,
-  ].join('\n')
+function launch(rootDir, extraEnv = {}) {
+  return electron.launch({
+    cwd: appDir, args: ['.'],
+    env: { ...process.env, LOCAL_READER_E2E: '1', LOCAL_READER_E2E_ROOT_DIR: rootDir, ...extraEnv },
+  })
 }
 
-async function sleep(ms) {
-  return new Promise(r => setTimeout(r, ms))
+async function waitForIndex(rootDir) {
+  const idx = path.join(rootDir, '.proread', 'indexes')
+  const deadline = Date.now() + 180000
+  while (Date.now() < deadline) {
+    if (fs.existsSync(idx)) {
+      for (const h of fs.readdirSync(idx)) {
+        const bp = path.join(idx, h, 'blocks.json')
+        const mp = path.join(idx, h, 'metadata.json')
+        if (fs.existsSync(bp) && fs.existsSync(mp)) {
+          const meta = JSON.parse(fs.readFileSync(mp, 'utf-8'))
+          if (meta.documentType === 'pdf' || !meta.documentType) return { hash: h, blocks: JSON.parse(fs.readFileSync(bp, 'utf-8')) }
+        }
+      }
+    }
+    await sleep(500)
+  }
+  throw new Error('index never appeared')
 }
 
 async function main() {
-  const appDir = path.resolve(__dirname, '..')
   const artifactsDir = path.join(appDir, 'test-results', 'scroll-test')
   fs.mkdirSync(artifactsDir, { recursive: true })
   for (const f of fs.readdirSync(artifactsDir)) fs.unlinkSync(path.join(artifactsDir, f))
 
-  const citationMessage = buildCitationMessage()
-  console.log('Citation message:\n', citationMessage, '\n')
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'local-reader-e2e-citescroll-'))
+  const pages = []
+  for (let p = 1; p <= 12; p++) pages.push(`Synthetic page ${p} discusses citation scrolling behavior`)
+  fs.writeFileSync(path.join(rootDir, 'paper.pdf'), buildPdf(pages))
+  fs.writeFileSync(path.join(rootDir, 'other.pdf'), buildPdf(['An unrelated document to navigate away to']))
 
-  let app, page
+  // Phase 1: index
+  console.log('Phase 1: indexing synthetic library...')
+  let app = await launch(rootDir)
+  let page = await app.firstWindow()
+  await page.waitForLoadState('domcontentloaded')
+  const { hash, blocks } = await waitForIndex(rootDir)
+  await sleep(1500)
+  await Promise.race([app.close().catch(() => {}), sleep(5000)])
+
+  // Pick three blocks on late pages so citation clicks must scroll
+  const late = blocks.filter(b => b.page >= 8)
+  const cites = (late.length >= 3 ? late : blocks).slice(0, 3)
+  if (cites.length < 3) throw new Error(`only ${cites.length} blocks indexed`)
+  // The citations live in a markdown note — the real in-app citation surface
+  // (the old chat-message harness was removed with the in-process agent).
+  const noteBody = [
+    '# Synthetic citation scroll note',
+    ...cites.map((b, i) => `Point ${i + 1} is supported by the text [cite:${hash}:${b.blockId}]`),
+  ].join('\n\n')
+  fs.writeFileSync(path.join(rootDir, 'notes.md'), noteBody)
+  console.log('Citation note:\n', noteBody, '\n')
+
+  const openNoteInPreview = async () => {
+    await page.getByText('notes.md', { exact: true }).first().click()
+    const previewBtn = page.getByText('Preview', { exact: true }).first()
+    if (await previewBtn.count()) { try { await previewBtn.click() } catch {} }
+    await page.getByTestId('twr-citation-button').first().waitFor({ state: 'visible', timeout: 20000 })
+  }
 
   try {
-    app = await electron.launch({
-      cwd: appDir,
-      args: ['.'],
-      env: {
-        ...process.env,
-        LOCAL_READER_E2E: '1',
-        LOCAL_READER_E2E_ROOT_DIR: BOOKS_DIR,
-        LOCAL_READER_E2E_CITATION_MESSAGE: citationMessage
-      },
-      slowMo: 250
-    })
-
+    // Phase 2: drive citations
+    app = await launch(rootDir)
     page = await app.firstWindow()
     await page.waitForLoadState('domcontentloaded')
     console.log('App launched')
 
-    const firstCiteBtn = page.locator('[data-testid="citation-button"]').first()
-    await firstCiteBtn.waitFor({ state: 'visible', timeout: 20000 })
-
-    const allCiteBtns = page.locator('[data-testid="citation-button"]')
+    await openNoteInPreview()
+    const allCiteBtns = page.getByTestId('twr-citation-button')
     const count = await allCiteBtns.count()
     console.log(`Found ${count} citation buttons\n`)
-
     await page.screenshot({ path: path.join(artifactsDir, '00-initial.png') })
 
-    for (let i = 0; i < Math.min(count, CITATIONS.length); i++) {
-      const cite = CITATIONS[i]
-
-      // Step A: Click citation
-      console.log(`--- Citation ${i + 1}: ${cite.label} (page ${cite.page}) ---`)
+    for (let i = 0; i < Math.min(count, cites.length); i++) {
+      const cite = cites[i]
+      console.log(`--- Citation ${i + 1}: ${cite.blockId} (page ${cite.page}) ---`)
+      if (i > 0) await openNoteInPreview()
       const btn = allCiteBtns.nth(i)
       await btn.scrollIntoViewIfNeeded()
       await btn.click()
-      await sleep(i === 0 ? 5000 : 3000) // first needs PDF to load
-
-      await page.screenshot({
-        path: path.join(artifactsDir, `${String(i + 1).padStart(2, '0')}a-cite-${cite.label}.png`)
-      })
+      await sleep(i === 0 ? 5000 : 3000)
+      await page.screenshot({ path: path.join(artifactsDir, `${String(i + 1).padStart(2, '0')}a-cite.png`) })
 
       const info = await page.evaluate(() => {
         const pageInput = document.querySelector('[data-testid="pdf-page-input"]')
@@ -93,47 +116,36 @@ async function main() {
           hlInfo = {
             page: highlight.getAttribute('data-highlight-page'),
             top: Math.round(rect.top),
-            bottom: Math.round(rect.bottom),
             inViewport: rect.top >= 0 && rect.bottom <= window.innerHeight,
           }
         }
-        return {
-          currentPage: pageInput instanceof HTMLInputElement ? pageInput.value : '?',
-          highlight: hlInfo
-        }
+        return { currentPage: pageInput instanceof HTMLInputElement ? pageInput.value : '?', highlight: hlInfo }
       })
-
       console.log(`  Page: ${info.currentPage}, Highlight: ${info.highlight ? `page=${info.highlight.page} top=${info.highlight.top} visible=${info.highlight.inViewport}` : 'NONE'}`)
+      if (String(info.currentPage) !== String(cite.page)) {
+        throw new Error(`citation ${i + 1}: expected page ${cite.page}, got ${info.currentPage}`)
+      }
+      if (!info.highlight || !info.highlight.inViewport) {
+        throw new Error(`citation ${i + 1}: highlight missing or off-screen`)
+      }
 
-      // Step B: Click an unrelated file in the sidebar to navigate away
-      if (i < CITATIONS.length - 1) {
-        console.log('  → Clicking unrelated sidebar file...')
-        // Find any PDF in sidebar that isn't attention.pdf
-        const sidebarFile = page.locator('text=unrelated_document.pdf').first()
-        const exists = await sidebarFile.count() > 0
-        if (exists) {
-          await sidebarFile.click()
-          await sleep(2000)
-          await page.screenshot({
-            path: path.join(artifactsDir, `${String(i + 1).padStart(2, '0')}b-unrelated-file.png`)
-          })
-          console.log('  → Opened unrelated file')
-        } else {
-          console.log('  → Could not find unrelated file, skipping')
-        }
+      // Navigate away to the unrelated file, then the next citation must
+      // still land correctly.
+      if (i < cites.length - 1) {
+        await page.getByText('other.pdf', { exact: true }).first().click()
+        await sleep(2000)
+        await page.screenshot({ path: path.join(artifactsDir, `${String(i + 1).padStart(2, '0')}b-unrelated.png`) })
+        console.log('  → Opened unrelated file')
       }
     }
 
-    console.log(`\n✓ Done! Screenshots in: ${artifactsDir}`)
-  } catch (error) {
-    if (page) {
-      await page.screenshot({ path: path.join(artifactsDir, 'ERROR.png') }).catch(() => {})
-    }
-    console.error('Failed:', error.message)
-    throw error
+    console.log('\n✓ Citation scroll test passed!')
+  } catch (err) {
+    if (page) await page.screenshot({ path: path.join(artifactsDir, 'failure.png'), fullPage: true }).catch(() => {})
+    throw err
   } finally {
-    if (app) await app.close().catch(() => {})
+    if (app) await Promise.race([app.close().catch(() => {}), sleep(5000)])
   }
 }
 
-main().catch(e => { console.error(e); process.exit(1) })
+main().catch((err) => { console.error(err); process.exit(1) })

@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
+import DOMPurify from 'dompurify'
 import { paintQuote } from '../../lib/annotations'
 import { savePosition, loadPosition } from '../../lib/scroll-memory'
 
@@ -87,11 +88,13 @@ export function EpubViewer({ filePath, fileName, rootDir, onClose, sendAgentMess
   // the in-app reading typography, so nothing is lost.
   const chunkMarkup = useMemo(() => {
     if (!chunkHtml) return { __html: chunkHtml }
+    // EPUBs are untrusted files: sanitize as well as de-styling, so a
+    // hostile book can't run script (on* handlers survive innerHTML).
     try {
       const doc = new DOMParser().parseFromString(chunkHtml, 'text/html')
-      return { __html: doc.body.innerHTML }
+      return { __html: DOMPurify.sanitize(doc.body.innerHTML) }
     } catch {
-      return { __html: chunkHtml }
+      return { __html: DOMPurify.sanitize(chunkHtml) }
     }
   }, [chunkHtml])
   const zoomBtnRef = useRef<HTMLButtonElement>(null)
@@ -304,7 +307,11 @@ export function EpubViewer({ filePath, fileName, rootDir, onClose, sendAgentMess
     if (!citationTarget || !metadata || !fileHash) return
     const idx = metadata.chunks.findIndex(c => c.filename === citationTarget.chunkFile)
     if (idx === -1) return
-    if (idx !== currentChunk) {
+    // `!chunkHtml`: on a fresh mount with a pending citation the metadata
+    // effect defers loading to this one — and currentChunk's initial state is
+    // 0, so a citation INTO chunk 0 would otherwise match `idx ===
+    // currentChunk` with no chapter ever loaded (blank viewer).
+    if (idx !== currentChunk || !chunkHtml) {
       loadChapter(idx, citationTarget.divId)
     } else if (citationTarget.divId) {
       setTimeout(() => {

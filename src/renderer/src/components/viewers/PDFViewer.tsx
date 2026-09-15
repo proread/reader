@@ -284,7 +284,9 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
   // Encode each path segment: a raw `#` in a filename would otherwise start
   // the URL fragment and truncate the path ("#333 Red Bull….pdf" loaded the
   // Downloads directory). encodeURIComponent also covers `?` and `%`.
-  const fileUrl = `file://${filePath.split('/').map(encodeURIComponent).join('/')}`
+  // Served via the scoped proread-file:// scheme (not file://) so the window
+  // can keep webSecurity on — see the scheme handler in src/main/index.ts.
+  const fileUrl = `proread-file://local${filePath.split('/').map(encodeURIComponent).join('/')}`
 
   // Cloud-only file? Then "loading" is really the provider downloading it,
   // which can take a while — say so instead of a generic message.

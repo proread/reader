@@ -49,6 +49,9 @@ function open(rootDir: string, create: boolean): Database.Database | null {
 
   const db = new Database(file)
   db.pragma('journal_mode = WAL')
+  // The indexing worker thread and the main process each hold their own
+  // connection; WAL plus a wait beats a raw SQLITE_BUSY when writes collide.
+  db.pragma('busy_timeout = 5000')
 
   const version = db.pragma('user_version', { simple: true }) as number
   if (version !== SCHEMA_VERSION) {
@@ -147,10 +150,52 @@ export interface SearchOptions {
   doc?: string
 }
 
+/**
+ * Files whose PATH matches every query term — content search alone can't
+ * surface "the files in my curiosities folder" when the folder name never
+ * appears in their text. Emitted as synthetic hits (blockId '') ahead of the
+ * content results; the renderer opens these directly instead of resolving a
+ * block.
+ */
+function pathMatches(db: Database.Database, rootDir: string, query: string, docFilter?: string): SearchHit[] {
+  const terms = query
+    .toLowerCase()
+    .split(/\s+/)
+    .map((t) => t.replace(/^"|"$/g, ''))
+    .filter((t) => t.length >= 2 && !/^(and|or|not|near)$/i.test(t))
+  if (!terms.length) return []
+  try {
+    const docs = db.prepare('SELECT doc_hash AS docHash, title, path AS filePath FROM docs').all() as Array<{
+      docHash: string
+      title: string
+      filePath: string
+    }>
+    const out: SearchHit[] = []
+    for (const d of docs) {
+      const rel = d.filePath.startsWith(rootDir) ? d.filePath.slice(rootDir.length + 1) : d.filePath
+      const lower = rel.toLowerCase()
+      if (!terms.every((t) => lower.includes(t))) continue
+      if (docFilter && d.docHash !== docFilter && !d.filePath.includes(docFilter)) continue
+      // Mark the matched spans the way FTS snippets do, so the UI bolds them.
+      let snippet = rel
+      for (const t of terms) {
+        const i = snippet.toLowerCase().indexOf(t)
+        if (i !== -1) snippet = `${snippet.slice(0, i)}«${snippet.slice(i, i + t.length)}»${snippet.slice(i + t.length)}`
+      }
+      out.push({ blockId: '', docHash: d.docHash, page: undefined, text: '', title: d.title, filePath: d.filePath, snippet, score: -1000 })
+      if (out.length >= 20) break
+    }
+    return out
+  } catch {
+    return []
+  }
+}
+
 export function search(rootDir: string, query: string, options: SearchOptions = {}): SearchHit[] {
   const db = open(rootDir, false)
   if (!db) return []
   try {
+    const fileHits = pathMatches(db, rootDir, query, options.doc)
     const limit = Math.max(1, Math.min(50, options.limit ?? 8))
     const params: any[] = [query]
     let filter = ''
@@ -160,7 +205,7 @@ export function search(rootDir: string, query: string, options: SearchOptions = 
     }
     params.push(limit)
 
-    return db
+    const contentHits = db
       .prepare(
         `SELECT b.block_id AS blockId, b.doc_hash AS docHash, b.page AS page, b.text AS text,
                 d.title AS title, d.path AS filePath,
@@ -171,6 +216,7 @@ export function search(rootDir: string, query: string, options: SearchOptions = 
          ORDER BY score LIMIT ?`
       )
       .all(...params) as SearchHit[]
+    return [...fileHits, ...contentHits]
   } catch (err: any) {
     // A malformed FTS query is a user error, not a crash: "foo AND" and
     // unbalanced quotes both throw here.

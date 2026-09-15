@@ -7,14 +7,10 @@
 // that ran paragraphs together.
 const fs=require('fs'),os=require('os'),path=require('path')
 const { _electron: electron } = require('playwright')
-function findEpub(d,n=0){ if(n>4) return null; let e=[]; try{e=fs.readdirSync(d,{withFileTypes:true})}catch{return null}
-  for(const x of e){const p=path.join(d,x.name)
-    if(x.isDirectory()){const r=findEpub(p,n+1); if(r)return r}
-    else if(/\.epub$/i.test(x.name)&&!x.name.startsWith('.')) return p} return null }
+const { buildEpubFile } = require('./helpers/build-epub')
 async function main(){
-  const src=findEpub(process.env.EPUB_CORPUS || path.join(os.homedir(),'Documents/Books'))
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'stale-'))
-  fs.copyFileSync(src, path.join(root,'b.epub'))
+  await buildEpubFile(path.join(root,'b.epub'))
   const launch=()=>electron.launch({cwd:path.resolve(__dirname,'..'),args:['.'],
     env:{...process.env,LOCAL_READER_E2E:'1',LOCAL_READER_E2E_ROOT_DIR:root}})
   const waitIndex=async()=>{const dl=Date.now()+180000

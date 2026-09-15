@@ -6,27 +6,12 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const { _electron: electron } = require('playwright')
+const { buildEpubFile } = require('./helpers/build-epub')
 
-function findOneEpub(dir, d = 0) {
-  if (d > 4) return null
-  let es = []
-  try { es = fs.readdirSync(dir, { withFileTypes: true }) } catch { return null }
-  for (const e of es) {
-    if (e.name.startsWith('.')) continue
-    const f = path.join(dir, e.name)
-    if (e.isFile() && e.name.toLowerCase().endsWith('.epub')) return f
-    if (e.isDirectory()) { const r = findOneEpub(f, d + 1); if (r) return r }
-  }
-  return null
-}
 
 async function main() {
-  const corpus = process.env.EPUB_CORPUS ||
-    path.join(os.homedir(), 'Documents/Books')
-  const src = findOneEpub(corpus)
-  assert.ok(src, `no EPUB found under ${corpus}`)
   const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'local-reader-e2e-epubhl-'))
-  fs.copyFileSync(src, path.join(rootDir, 'book.epub'))
+  await buildEpubFile(path.join(rootDir, 'book.epub'))
   const appDir = path.resolve(__dirname, '..')
   const artifactsDir = path.join(appDir, 'test-results')
   fs.mkdirSync(artifactsDir, { recursive: true })

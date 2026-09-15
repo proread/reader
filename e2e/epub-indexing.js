@@ -5,32 +5,13 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const { _electron: electron } = require('playwright')
+const { buildEpubFile } = require('./helpers/build-epub')
 
-function findOneEpub(dir, depth = 0) {
-  if (depth > 4) return null
-  let entries = []
-  try { entries = fs.readdirSync(dir, { withFileTypes: true }) } catch { return null }
-  for (const e of entries) {
-    if (e.name.startsWith('.')) continue
-    const full = path.join(dir, e.name)
-    if (e.isFile() && e.name.toLowerCase().endsWith('.epub')) return full
-    if (e.isDirectory()) {
-      const found = findOneEpub(full, depth + 1)
-      if (found) return found
-    }
-  }
-  return null
-}
 
 async function main() {
-  const corpus = process.env.EPUB_CORPUS ||
-    path.join(os.homedir(), 'Documents/Books')
-  const source = findOneEpub(corpus)
-  assert.ok(source, `no EPUB found under ${corpus} (set EPUB_CORPUS)`)
-
   const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'local-reader-e2e-epub-'))
   const bookName = 'book.epub'
-  fs.copyFileSync(source, path.join(rootDir, bookName))
+  const source = await buildEpubFile(path.join(rootDir, bookName))
   const appDir = path.resolve(__dirname, '..')
 
   let app
@@ -70,7 +51,8 @@ async function main() {
     assert.equal(meta.documentType, 'epub')
     assert.ok(meta.totalChunks > 0, 'no chapters')
     assert.ok(blocks.length > 0, 'no blocks')
-    assert.ok(blocks[0].blockId.startsWith('epub-block-'), `unexpected block id ${blocks[0].blockId}`)
+    // Content-derived ids (src/main/block-id.ts): b-<10 hex>, dupes get ~N
+    assert.ok(/^b-[0-9a-f]{10}(~\d+)?$/.test(blocks[0].blockId), `unexpected block id ${blocks[0].blockId}`)
     assert.ok(fs.existsSync(path.join(indexDir, 'chunks', 'chunk_0.html')), 'no chunk html')
     const searchable = fs.readFileSync(path.join(indexDir, 'searchable_index.txt'), 'utf-8')
     assert.ok(searchable.includes('div_id:') && searchable.includes('chunk_file:'), 'searchable index malformed')

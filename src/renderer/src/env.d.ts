@@ -38,6 +38,7 @@ interface ElectronAPI {
   onPtyExit: (callback: (code: number) => void) => () => void
   onShortcutAsk: (callback: () => void) => () => void
   onShortcutFind: (callback: () => void) => () => void
+  onShortcutCloseTab: (callback: () => void) => () => void
   onShortcutSummarize: (callback: () => void) => () => void
   onShortcutCopied: (callback: () => void) => () => void
   // Indexing

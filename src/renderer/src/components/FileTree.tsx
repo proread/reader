@@ -1,4 +1,6 @@
 import { useState, useEffect, useCallback, useRef, type CSSProperties } from 'react'
+import { showToast } from '../lib/toast'
+import { getFileType, CODE_EXTENSIONS } from '../lib/file-types'
 
 export type IndexStatus = 'none' | 'indexing' | 'indexed'
 
@@ -154,21 +156,19 @@ function LinkIcon() {
 
 type FileIconResult = { component: 'pdf' | 'youtube' | 'epub' | 'markdown' | 'graph' | 'globe' | 'doc' | 'folder' | 'link' | 'code' }
 
-const CODE_EXTENSIONS = new Set(['py', 'js', 'ts', 'tsx', 'jsx', 'json', 'jsonc', 'yaml', 'yml', 'toml', 'sh', 'zsh', 'bash', 'rb', 'go', 'rs', 'c', 'h', 'cpp', 'java', 'css', 'sql', 'r'])
-
 function getFileIcon(name: string, isProread: boolean, weblinkType?: string): FileIconResult {
   if (isProread) return { component: 'folder' }
-  const ext = name.split('.').pop()?.toLowerCase()
-  switch (ext) {
+  switch (getFileType(name)) {
     case 'pdf': return { component: 'pdf' }
     case 'epub': return { component: 'epub' }
-    case 'html': case 'htm': return { component: 'globe' }
-    case 'md': case 'markdown': return { component: 'markdown' }
+    case 'html': return { component: 'globe' }
+    case 'markdown': return { component: 'markdown' }
     case 'kmap': return { component: 'graph' }
     case 'weblink': return weblinkType === 'youtube' ? { component: 'youtube' } : { component: 'link' }
-    default:
-      if (ext && CODE_EXTENSIONS.has(ext)) return { component: 'code' }
-      return { component: 'doc' }
+    default: {
+      const ext = name.split('.').pop()?.toLowerCase()
+      return ext && CODE_EXTENSIONS.has(ext) ? { component: 'code' } : { component: 'doc' }
+    }
   }
 }
 
@@ -725,7 +725,7 @@ function DirectoryNode({
       if (oldPath !== newPath) {
         const result = await window.electronAPI.rename(oldPath, newPath)
         if (!result.ok) {
-          window.alert(`Failed to move "${name}": ${result.error}`)
+          showToast(`Failed to move "${name}"`, result.error || 'unknown error')
           break
         }
       }

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef, type CSSProperties } from 'react'
+import { useState, useEffect, useLayoutEffect, useCallback, useRef, type CSSProperties } from 'react'
 import { showToast } from '../lib/toast'
 import { getFileType, CODE_EXTENSIONS } from '../lib/file-types'
 
@@ -257,6 +257,20 @@ function ContextMenu({
 }) {
   const menuRef = useRef<HTMLDivElement>(null)
 
+  // Clamp into the viewport: a menu opened near the bottom (or right) edge
+  // would otherwise render partly off-screen.
+  const [pos, setPos] = useState({ x: state.x, y: state.y })
+  useLayoutEffect(() => {
+    const el = menuRef.current
+    if (!el) { setPos({ x: state.x, y: state.y }); return }
+    const r = el.getBoundingClientRect()
+    const pad = 8
+    setPos({
+      x: Math.max(pad, Math.min(state.x, window.innerWidth - pad - r.width)),
+      y: Math.max(pad, Math.min(state.y, window.innerHeight - pad - r.height)),
+    })
+  }, [state.x, state.y])
+
   useEffect(() => {
     const handleClick = (e: MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) onClose()
@@ -377,8 +391,8 @@ function ContextMenu({
       ref={menuRef}
       className="fixed z-[99999] min-w-[180px] rounded-md overflow-hidden"
       style={{
-        left: state.x,
-        top: state.y,
+        left: pos.x,
+        top: pos.y,
         background: 'var(--card)',
         color: 'var(--card-foreground)',
         border: '1px solid var(--border)',

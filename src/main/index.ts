@@ -527,6 +527,19 @@ ipcMain.handle('fs:writeTextFile', async (_event, filePath: string, content: str
   return { ok: true }
 })
 
+// Create a file only if it doesn't exist ('wx' = fail on existing, so an
+// existing file can never be overwritten, race-free). Used by daily notes.
+ipcMain.handle('fs:createFileIfMissing', async (_event, filePath: string, content: string) => {
+  try {
+    fs.mkdirSync(fsPath.dirname(filePath), { recursive: true })
+    fs.writeFileSync(filePath, content, { encoding: 'utf-8', flag: 'wx' })
+    return { ok: true, created: true }
+  } catch (err: any) {
+    if (err?.code === 'EEXIST') return { ok: true, created: false }
+    return { ok: false, created: false, error: String(err?.message || err) }
+  }
+})
+
 // --- File System Operations ---
 
 ipcMain.handle('fs:mkdir', async (_event, dirPath: string) => {

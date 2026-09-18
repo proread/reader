@@ -39,6 +39,7 @@ interface ElectronAPI {
   onShortcutAsk: (callback: () => void) => () => void
   onShortcutFind: (callback: () => void) => () => void
   onShortcutCloseTab: (callback: () => void) => () => void
+  createFileIfMissing: (filePath: string, content: string) => Promise<{ ok: boolean; created: boolean; error?: string }>
   onShortcutSummarize: (callback: () => void) => () => void
   onShortcutCopied: (callback: () => void) => () => void
   // Indexing

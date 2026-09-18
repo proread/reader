@@ -602,6 +602,7 @@ function CommandPalette({
   onSearchHit,
   openAddUrl,
   openTerminalTab,
+  openDailyNote,
 }: {
   open: boolean
   onClose: () => void
@@ -631,6 +632,7 @@ function CommandPalette({
   onSearchHit: (hit: SearchHit) => void
   openAddUrl: () => void
   openTerminalTab: () => void
+  openDailyNote: () => void
 }) {
   const [query, setQuery] = useState('')
   const [selectedIndex, setSelectedIndex] = useState(0)
@@ -679,6 +681,7 @@ function CommandPalette({
       { id: 'settings-json', label: 'Open settings.json', detail: 'Hand-editable config; changes apply live', action: async () => { const p = await window.electronAPI.openConfigFile(); onFileSelect(p, 'settings.json'); onClose() } },
       { id: 'new-tab', label: 'New Tab', detail: 'In the active panel (middle-click a file opens it in a new tab)', action: () => { openNewTab(); onClose() } },
       { id: 'new-terminal-tab', label: 'New Terminal Tab', detail: 'A shell in the reading pane (nvim, git, agents)', action: () => { openTerminalTab(); onClose() } },
+      { id: 'daily-note', label: 'Open Daily Note', detail: "Today's note in daily_notes/ (created if missing, never overwritten)", action: () => { openDailyNote(); onClose() } },
     )
   } else if (mode === 'file') {
     const viewable = allFiles.filter(f => getFileType(f.split('/').pop() || '') !== null)
@@ -2183,6 +2186,22 @@ export default function App() {
     if (!(splitView && activePanel === 2)) focusReader()
   }, [splitView, activePanel, newTab, focusReader, openFile, openFile2, pushHistory, currentLoc])
 
+  // Daily note (Obsidian behavior, but in a daily_notes folder): open
+  // daily_notes/YYYY-MM-DD.md, creating it only if missing — an existing
+  // note is never overwritten ('wx' flag on the main side).
+  const openDailyNote = useCallback(async () => {
+    if (!rootDir) return
+    const now = new Date()
+    const stamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+    const notePath = `${rootDir}/daily_notes/${stamp}.md`
+    const res = await window.electronAPI.createFileIfMissing(notePath, `# ${stamp}\n\n`)
+    if (!res.ok) {
+      showToast('Could not open daily note', res.error || '')
+      return
+    }
+    handleFileSelect(notePath, `${stamp}.md`)
+  }, [rootDir, handleFileSelect])
+
   // The embedded browser's WebContentsView draws above the renderer DOM, so
   // hide it while any overlay (palette, buffer switcher, settings) is open.
   useEffect(() => {
@@ -2573,6 +2592,18 @@ export default function App() {
           </svg>
         </button>
         <button
+          onClick={openDailyNote}
+          className="p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
+          title="Open today's daily note"
+        >
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <rect x="3" y="4" width="18" height="18" rx="2" />
+            <line x1="16" y1="2" x2="16" y2="6" />
+            <line x1="8" y1="2" x2="8" y2="6" />
+            <line x1="3" y1="10" x2="21" y2="10" />
+          </svg>
+        </button>
+        <button
           onClick={() => {
             setSplitView(prev => {
               const next = !prev
@@ -2857,6 +2888,7 @@ export default function App() {
         onSearchHit={handleSearchHit}
         openAddUrl={() => { if (rootDir) { setUrlInputDir(null); setUrlInputOpen(true) } }}
         openTerminalTab={openTerminalTab}
+        openDailyNote={openDailyNote}
       />
 
       {/* Left panel — File Tree (collapsible). When collapsed the rail

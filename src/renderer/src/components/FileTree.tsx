@@ -82,8 +82,8 @@ interface TreeNode {
 
 export type TreeSortBy = 'name' | 'modified' | 'kind'
 
-/** Finder-style orderings. Pinned folders first, then folders, then files. */
-function sortEntries<T extends TreeNode>(entries: T[], sortBy: TreeSortBy, pinned?: Set<string>): T[] {
+/** Finder-style orderings. Folders always sort before files. */
+function sortEntries<T extends TreeNode>(entries: T[], sortBy: TreeSortBy): T[] {
   const byName = (a: T, b: T) => a.name.localeCompare(b.name)
   const cmp: (a: T, b: T) => number =
     sortBy === 'modified'
@@ -97,11 +97,6 @@ function sortEntries<T extends TreeNode>(entries: T[], sortBy: TreeSortBy, pinne
   return [...entries].sort((a, b) => {
     if (a.isDirectory && !b.isDirectory) return -1
     if (!a.isDirectory && b.isDirectory) return 1
-    if (a.isDirectory && b.isDirectory && pinned) {
-      const ap = pinned.has(a.path)
-      const bp = pinned.has(b.path)
-      if (ap !== bp) return ap ? -1 : 1
-    }
     return cmp(a, b)
   })
 }
@@ -865,8 +860,9 @@ function DirectoryNode({
           <span className={`truncate ${isProreadDir ? 'text-muted-foreground' : ''}`}>{node.name}</span>
         )}
         {pinnedSet.has(node.path) && (
-          <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor" stroke="none" className="shrink-0 ml-1 text-muted-foreground" style={{ transform: 'rotate(45deg)' }}>
-            <path d="M16 3l5 5-6 2-4 4 1 5-3 1-3.5-3.5L2 20l-1-1 3.5-3.5L1 12l1-3 5 1 4-4 2-6z" />
+          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 ml-1 text-muted-foreground">
+            <path d="M12 17v5" />
+            <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" />
           </svg>
         )}
         {!isProreadDir && (
@@ -910,7 +906,43 @@ function DirectoryNode({
               />
             </div>
           )}
-          {sortEntries(children, sortBy, pinnedSet).map((child) =>
+          {/* Pinned folders (from anywhere in the tree) render in one group
+              right under the open folder's name; a pinned direct child is
+              skipped from the normal listing below so it doesn't show twice. */}
+          {depth === 0 && [...pinnedSet]
+            .filter((p) => p.startsWith(rootDir + '/'))
+            .sort((a, b) => a.localeCompare(b))
+            .map((p) => (
+              <DirectoryNode
+                key={`pin:${p}`}
+                node={{ name: p.split('/').pop() || p, path: p, isDirectory: true }}
+                onFileSelect={onFileSelect}
+                depth={depth + 1}
+                indexStatus={indexStatus}
+                refreshKey={refreshKey}
+                rootDir={rootDir}
+                contextMenu={contextMenu}
+                setContextMenu={setContextMenu}
+                renamingPath={renamingPath}
+                setRenamingPath={setRenamingPath}
+                selectedPaths={selectedPaths}
+                handleItemClick={handleItemClick}
+                activePath={activePath}
+                onAddUrl={onAddUrl}
+                sortBy={sortBy}
+                onSetSortBy={onSetSortBy}
+                dragOverPath={dragOverPath}
+                setDragOverPath={setDragOverPath}
+                onMoved={onMoved}
+                newItemState={newItemState}
+                onCreateKmap={onCreateKmap}
+                setNewItemState={setNewItemState}
+              />
+            ))}
+          {depth === 0 && pinnedSet.size > 0 && (
+            <div className="my-1 border-b" style={{ borderColor: 'var(--border)', marginLeft: 8, marginRight: 8 }} />
+          )}
+          {sortEntries(depth === 0 ? children.filter((c) => !c.isDirectory || !pinnedSet.has(c.path)) : children, sortBy).map((child) =>
             child.isDirectory ? (
               <DirectoryNode
                 key={child.path}

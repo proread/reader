@@ -1,6 +1,59 @@
-import { useState, useEffect, useLayoutEffect, useCallback, useRef, type CSSProperties } from 'react'
+import { useState, useEffect, useLayoutEffect, useCallback, useRef, createContext, useContext, type CSSProperties } from 'react'
 import { showToast } from '../lib/toast'
 import { getFileType, CODE_EXTENSIONS } from '../lib/file-types'
+
+/**
+ * Pinned folders float to the top of their sibling group. Pins persist in
+ * <library>/.proread/pins.json as root-relative paths — per-library data that
+ * survives app releases, profile wipes, and the library being moved or synced
+ * (an app-side store would pin one machine's absolute paths).
+ * Context instead of props: the tree recursion's prop lists are long enough.
+ */
+const PinsContext = createContext<{ pinned: Set<string>; togglePin: (absPath: string) => void }>({
+  pinned: new Set(),
+  togglePin: () => {},
+})
+
+function pinsFile(rootDir: string): string {
+  return `${rootDir}/.proread/pins.json`
+}
+
+function usePins(rootDir: string): { pinned: Set<string>; togglePin: (absPath: string) => void } {
+  const [pinned, setPinned] = useState<Set<string>>(new Set())
+  useEffect(() => {
+    let cancelled = false
+    setPinned(new Set())
+    window.electronAPI
+      .readTextFile(pinsFile(rootDir))
+      .then((raw) => {
+        if (cancelled) return
+        const parsed = JSON.parse(raw)
+        const rels: string[] = Array.isArray(parsed?.folders) ? parsed.folders.filter((p: unknown) => typeof p === 'string') : []
+        setPinned(new Set(rels.map((rel) => `${rootDir}/${rel}`)))
+      })
+      .catch(() => {}) // no pins file yet
+    return () => { cancelled = true }
+  }, [rootDir])
+
+  const togglePin = useCallback((absPath: string) => {
+    setPinned((prev) => {
+      const next = new Set(prev)
+      if (next.has(absPath)) next.delete(absPath)
+      else next.add(absPath)
+      const rels = [...next]
+        .filter((p) => p.startsWith(rootDir + '/'))
+        .map((p) => p.slice(rootDir.length + 1))
+        .sort()
+      window.electronAPI
+        .mkdir(`${rootDir}/.proread`)
+        .then(() => window.electronAPI.writeTextFile(pinsFile(rootDir), JSON.stringify({ folders: rels }, null, 2) + '\n'))
+        .catch((err) => showToast('Could not save pins', String(err?.message || err)))
+      return next
+    })
+  }, [rootDir])
+
+  return { pinned, togglePin }
+}
 
 export type IndexStatus = 'none' | 'indexing' | 'indexed'
 
@@ -29,8 +82,8 @@ interface TreeNode {
 
 export type TreeSortBy = 'name' | 'modified' | 'kind'
 
-/** Finder-style orderings. Folders always sort before files. */
-function sortEntries<T extends TreeNode>(entries: T[], sortBy: TreeSortBy): T[] {
+/** Finder-style orderings. Pinned folders first, then folders, then files. */
+function sortEntries<T extends TreeNode>(entries: T[], sortBy: TreeSortBy, pinned?: Set<string>): T[] {
   const byName = (a: T, b: T) => a.name.localeCompare(b.name)
   const cmp: (a: T, b: T) => number =
     sortBy === 'modified'
@@ -44,6 +97,11 @@ function sortEntries<T extends TreeNode>(entries: T[], sortBy: TreeSortBy): T[] 
   return [...entries].sort((a, b) => {
     if (a.isDirectory && !b.isDirectory) return -1
     if (!a.isDirectory && b.isDirectory) return 1
+    if (a.isDirectory && b.isDirectory && pinned) {
+      const ap = pinned.has(a.path)
+      const bp = pinned.has(b.path)
+      if (ap !== bp) return ap ? -1 : 1
+    }
     return cmp(a, b)
   })
 }
@@ -312,7 +370,17 @@ function ContextMenu({
       : []),
   ]
 
+  const { pinned, togglePin } = useContext(PinsContext)
   const items = state.createOnly ? createItems : [
+    ...(state.node.isDirectory && state.node.path !== rootDir
+      ? [
+          {
+            label: pinned.has(state.node.path) ? 'Unpin Folder' : 'Pin Folder',
+            action: () => { togglePin(state.node.path); onClose() },
+          },
+          { type: 'separator' as const },
+        ]
+      : []),
     ...createItems,
     ...(!state.node.isDirectory && /\.(pdf|epub)$/i.test(state.node.name) && onCreateKmap
       ? [{
@@ -764,6 +832,7 @@ function DirectoryNode({
   })
 
   const showNewItem = newItemState && newItemState.parentDir === node.path
+  const { pinned: pinnedSet } = useContext(PinsContext)
 
   return (
     <div>
@@ -794,6 +863,11 @@ function DirectoryNode({
           <InlineRename node={node} onDone={(newName) => handleRename(node, newName)} />
         ) : (
           <span className={`truncate ${isProreadDir ? 'text-muted-foreground' : ''}`}>{node.name}</span>
+        )}
+        {pinnedSet.has(node.path) && (
+          <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor" stroke="none" className="shrink-0 ml-1 text-muted-foreground" style={{ transform: 'rotate(45deg)' }}>
+            <path d="M16 3l5 5-6 2-4 4 1 5-3 1-3.5-3.5L2 20l-1-1 3.5-3.5L1 12l1-3 5 1 4-4 2-6z" />
+          </svg>
         )}
         {!isProreadDir && (
           <span
@@ -836,7 +910,7 @@ function DirectoryNode({
               />
             </div>
           )}
-          {sortEntries(children, sortBy).map((child) =>
+          {sortEntries(children, sortBy, pinnedSet).map((child) =>
             child.isDirectory ? (
               <DirectoryNode
                 key={child.path}
@@ -998,7 +1072,10 @@ export function FileTree({ rootDir, onFileSelect, indexStatus, refreshKey, onCre
     isDirectory: true
   }
 
+  const pins = usePins(rootDir)
+
   return (
+    <PinsContext.Provider value={pins}>
     <div
       className="py-1"
       ref={treeRef}
@@ -1033,5 +1110,6 @@ export function FileTree({ rootDir, onFileSelect, indexStatus, refreshKey, onCre
         setNewItemState={setNewItemState}
       />
     </div>
+    </PinsContext.Provider>
   )
 }

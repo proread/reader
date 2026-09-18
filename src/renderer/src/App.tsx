@@ -518,6 +518,21 @@ type HistoryLoc = { file: OpenFile; page?: number; scrollTop?: number }
 type Tab = { file: OpenFile | null; back: HistoryLoc[]; forward: HistoryLoc[] }
 const emptyTab = (): Tab => ({ file: null, back: [], forward: [] })
 
+// --- Tab session persistence (per library, survives restarts/releases) ---
+// Low fidelity on purpose: paths and tab order only. Terminals restore as
+// fresh shells; weblinks re-read their JSON; history stacks are not kept.
+type SavedTab = { kind: 'file'; path: string; name: string } | { kind: 'terminal' } | { kind: 'empty' }
+type SavedSession = { tabs1: SavedTab[]; active1: number; tabs2: SavedTab[]; active2: number; split: boolean }
+const sessionKey = (rootDir: string) => `proread-session::${rootDir}`
+function serializeTabs(tabs: Tab[]): SavedTab[] {
+  return tabs.map((t) => {
+    if (!t.file) return { kind: 'empty' as const }
+    if (t.file.type === 'terminal') return { kind: 'terminal' as const }
+    // Weblink-backed files reopen from the .weblink path, so save that.
+    return { kind: 'file' as const, path: t.file.path, name: t.file.path.split('/').pop() || t.file.name }
+  })
+}
+
 type SearchHit = {
   docHash: string
   title: string
@@ -603,6 +618,7 @@ function CommandPalette({
   openAddUrl,
   openTerminalTab,
   openDailyNote,
+  restoreTabs,
 }: {
   open: boolean
   onClose: () => void
@@ -633,6 +649,7 @@ function CommandPalette({
   openAddUrl: () => void
   openTerminalTab: () => void
   openDailyNote: () => void
+  restoreTabs: () => void
 }) {
   const [query, setQuery] = useState('')
   const [selectedIndex, setSelectedIndex] = useState(0)
@@ -682,6 +699,7 @@ function CommandPalette({
       { id: 'new-tab', label: 'New Tab', detail: 'In the active panel (middle-click a file opens it in a new tab)', action: () => { openNewTab(); onClose() } },
       { id: 'new-terminal-tab', label: 'New Terminal Tab', detail: 'A shell in the reading pane (nvim, git, agents)', action: () => { openTerminalTab(); onClose() } },
       { id: 'daily-note', label: 'Open Daily Note', detail: "Today's note in daily_notes/ (created if missing, never overwritten)", action: () => { openDailyNote(); onClose() } },
+      { id: 'restore-tabs', label: 'Restore Tabs', detail: 'Reopen the tabs from your last session in this folder (terminals restart fresh)', action: () => { restoreTabs(); onClose() } },
     )
   } else if (mode === 'file') {
     const viewable = allFiles.filter(f => getFileType(f.split('/').pop() || '') !== null)
@@ -2186,6 +2204,74 @@ export default function App() {
     if (!(splitView && activePanel === 2)) focusReader()
   }, [splitView, activePanel, newTab, focusReader, openFile, openFile2, pushHistory, currentLoc])
 
+  // Continuously save the tab layout for this library (debounced; localStorage
+  // survives releases since installs never touch userData).
+  useEffect(() => {
+    if (!rootDir) return
+    // A single empty tab is what every fresh folder-open starts with; saving
+    // it would clobber the session you'd want to restore. Empty = no save.
+    const trivial = !splitView && tabs1.length === 1 && !tabs1[0]?.file
+    if (trivial) return
+    const t = setTimeout(() => {
+      const session: SavedSession = {
+        tabs1: serializeTabs(tabs1), active1: activeTab1,
+        tabs2: serializeTabs(tabs2), active2: activeTab2,
+        split: splitView,
+      }
+      try { localStorage.setItem(sessionKey(rootDir), JSON.stringify(session)) } catch {}
+    }, 500)
+    return () => clearTimeout(t)
+  }, [rootDir, tabs1, tabs2, activeTab1, activeTab2, splitView])
+
+  // "Restore Tabs" (palette): rebuild the last saved layout for this library.
+  // Replaces current tabs — it's an explicit command, not a merge.
+  const restoreTabs = useCallback(async () => {
+    if (!rootDir) return
+    let session: SavedSession | null = null
+    try { session = JSON.parse(localStorage.getItem(sessionKey(rootDir)) || 'null') } catch {}
+    if (!session || !Array.isArray(session.tabs1)) {
+      showToast('No saved tabs', 'Nothing was saved for this folder yet.', 5000)
+      return
+    }
+    const revive = async (saved: SavedTab[]): Promise<Tab[]> => {
+      const out: Tab[] = []
+      for (const s of saved) {
+        if (s.kind === 'terminal') {
+          const { id } = await window.electronAPI.ptyTabCreate({ cwd: rootDir })
+          if (id >= 0) out.push({ file: { path: `terminal://${id}`, name: `Terminal ${id}`, type: 'terminal', ptyId: id }, back: [], forward: [] })
+          else out.push(emptyTab())
+        } else if (s.kind === 'file') {
+          const type = getFileType(s.name)
+          if (!type) { out.push(emptyTab()); continue }
+          if (type === 'weblink') {
+            try {
+              const data = JSON.parse(await window.electronAPI.readTextFile(s.path))
+              out.push({ file: { path: s.path, name: data.title || s.name, type: data.type === 'youtube' ? 'youtube' : 'web-article', weblinkData: data }, back: [], forward: [] })
+            } catch { out.push(emptyTab()) } // weblink deleted since; keep the slot
+          } else {
+            out.push({ file: { path: s.path, name: s.name, type }, back: [], forward: [] })
+          }
+        } else {
+          out.push(emptyTab())
+        }
+      }
+      return out.length ? out : [emptyTab()]
+    }
+    // Fresh shells replace old terminals; kill the current tabs' PTYs first.
+    for (const t of [...tabs1, ...tabs2]) {
+      if (t.file?.type === 'terminal' && t.file.ptyId != null) window.electronAPI.ptyTabKill(t.file.ptyId)
+    }
+    const t1 = await revive(session.tabs1)
+    const a1 = Math.min(Math.max(0, session.active1 || 0), t1.length - 1)
+    setTabs1(t1); setActiveTab1(a1); setOpenFile(t1[a1]?.file ?? null)
+    if (session.split) {
+      const t2 = await revive(session.tabs2)
+      const a2 = Math.min(Math.max(0, session.active2 || 0), t2.length - 1)
+      setSplitView(true); setTabs2(t2); setActiveTab2(a2); setOpenFile2(t2[a2]?.file ?? null)
+    }
+    setCenterCollapsed(false)
+  }, [rootDir, tabs1, tabs2])
+
   // Daily note (Obsidian behavior, but in a daily_notes folder): open
   // daily_notes/YYYY-MM-DD.md, creating it only if missing — an existing
   // note is never overwritten ('wx' flag on the main side).
@@ -2889,6 +2975,7 @@ export default function App() {
         openAddUrl={() => { if (rootDir) { setUrlInputDir(null); setUrlInputOpen(true) } }}
         openTerminalTab={openTerminalTab}
         openDailyNote={openDailyNote}
+        restoreTabs={restoreTabs}
       />
 
       {/* Left panel — File Tree (collapsible). When collapsed the rail

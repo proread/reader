@@ -699,7 +699,7 @@ function CommandPalette({
       { id: 'new-tab', label: 'New Tab', detail: 'In the active panel (middle-click a file opens it in a new tab)', action: () => { openNewTab(); onClose() } },
       { id: 'new-terminal-tab', label: 'New Terminal Tab', detail: 'A shell in the reading pane (nvim, git, agents)', action: () => { openTerminalTab(); onClose() } },
       { id: 'daily-note', label: 'Open Daily Note', detail: "Today's note in daily_notes/ (created if missing, never overwritten)", action: () => { openDailyNote(); onClose() } },
-      { id: 'restore-tabs', label: 'Restore Tabs', detail: 'Reopen the tabs from your last session in this folder (terminals restart fresh)', action: () => { restoreTabs(); onClose() } },
+      { id: 'restore-tabs', label: 'Restore Tabs (⌘⇧T)', detail: 'Reopen the tabs from your last session in this folder (terminals restart fresh)', action: () => { restoreTabs(); onClose() } },
     )
   } else if (mode === 'file') {
     const viewable = allFiles.filter(f => getFileType(f.split('/').pop() || '') !== null)
@@ -1448,6 +1448,15 @@ export default function App() {
   const [leftCollapsed, setLeftCollapsed] = useState(false)
   const [rightCollapsed, setRightCollapsed] = useState(false)
 
+  // Window (macOS green-button) fullscreen — the traffic-light clearance in
+  // the sidebar header only applies outside it. Seeded from the cursor poll's
+  // fullscreen truth (events alone went stale across dev reloads).
+  const [windowFullscreen, setWindowFullscreen] = useState(false)
+  useEffect(() => {
+    window.electronAPI.getCursorInWindow().then((r) => setWindowFullscreen(r.fullscreen)).catch(() => {})
+    return window.electronAPI.onFullscreenChanged(setWindowFullscreen)
+  }, [])
+
   // Terminal fullscreen: the terminal overlays the entire window (⌘⇧J).
   // The terminal stays mounted in the right panel — only CSS changes — so the
   // PTY (and any tmux session inside it) survives toggling.
@@ -1625,6 +1634,15 @@ export default function App() {
     else { setActiveTab1(i); setOpenFile(tabs1[i]?.file ?? null) }
   }, [tabs1, tabs2])
 
+  /** ⌘⇧[ / ⌘⇧]: cycle through the active panel's tabs, wrapping. */
+  const cycleTab = useCallback((dir: -1 | 1) => {
+    const panel: 1 | 2 = splitView && activePanel === 2 ? 2 : 1
+    const tabs = panel === 2 ? tabs2 : tabs1
+    const active = panel === 2 ? activeTab2 : activeTab1
+    if (tabs.length < 2) return
+    selectTab(panel, (active + dir + tabs.length) % tabs.length)
+  }, [splitView, activePanel, tabs1, tabs2, activeTab1, activeTab2, selectTab])
+
   /** Append an empty tab to a panel (defaults to the active one) and focus it. */
   const newTab = useCallback((panel?: 1 | 2) => {
     const p = panel ?? (splitView && activePanel === 2 ? 2 : 1)
@@ -1677,6 +1695,55 @@ export default function App() {
     setTabs1([emptyTab()]); setActiveTab1(0)
     setTabs2([emptyTab()]); setActiveTab2(0)
   }, [tabs1, tabs2])
+
+  // "Restore Tabs" (⌘⇧T / palette): rebuild the last saved layout for this
+  // library. Replaces current tabs — it's an explicit command, not a merge.
+  const restoreTabs = useCallback(async () => {
+    if (!rootDir) return
+    let session: SavedSession | null = null
+    try { session = JSON.parse(localStorage.getItem(sessionKey(rootDir)) || 'null') } catch {}
+    if (!session || !Array.isArray(session.tabs1)) {
+      showToast('No saved tabs', 'Nothing was saved for this folder yet.', 5000)
+      return
+    }
+    const revive = async (saved: SavedTab[]): Promise<Tab[]> => {
+      const out: Tab[] = []
+      for (const s of saved) {
+        if (s.kind === 'terminal') {
+          const { id } = await window.electronAPI.ptyTabCreate({ cwd: rootDir })
+          if (id >= 0) out.push({ file: { path: `terminal://${id}`, name: `Terminal ${id}`, type: 'terminal', ptyId: id }, back: [], forward: [] })
+          else out.push(emptyTab())
+        } else if (s.kind === 'file') {
+          const type = getFileType(s.name)
+          if (!type) { out.push(emptyTab()); continue }
+          if (type === 'weblink') {
+            try {
+              const data = JSON.parse(await window.electronAPI.readTextFile(s.path))
+              out.push({ file: { path: s.path, name: data.title || s.name, type: data.type === 'youtube' ? 'youtube' : 'web-article', weblinkData: data }, back: [], forward: [] })
+            } catch { out.push(emptyTab()) } // weblink deleted since; keep the slot
+          } else {
+            out.push({ file: { path: s.path, name: s.name, type }, back: [], forward: [] })
+          }
+        } else {
+          out.push(emptyTab())
+        }
+      }
+      return out.length ? out : [emptyTab()]
+    }
+    // Fresh shells replace old terminals; kill the current tabs' PTYs first.
+    for (const t of [...tabs1, ...tabs2]) {
+      if (t.file?.type === 'terminal' && t.file.ptyId != null) window.electronAPI.ptyTabKill(t.file.ptyId)
+    }
+    const t1 = await revive(session.tabs1)
+    const a1 = Math.min(Math.max(0, session.active1 || 0), t1.length - 1)
+    setTabs1(t1); setActiveTab1(a1); setOpenFile(t1[a1]?.file ?? null)
+    if (session.split) {
+      const t2 = await revive(session.tabs2)
+      const a2 = Math.min(Math.max(0, session.active2 || 0), t2.length - 1)
+      setSplitView(true); setTabs2(t2); setActiveTab2(a2); setOpenFile2(t2[a2]?.file ?? null)
+    }
+    setCenterCollapsed(false)
+  }, [rootDir, tabs1, tabs2])
 
   // --- Per-tab navigation history (Chrome semantics: jumps push, scrolling
   // and tab switches don't; back/forward restore file + position). ---
@@ -1884,20 +1951,11 @@ export default function App() {
         return
       }
 
-      // Ctrl+Tab / Ctrl+Shift+Tab — buffer switcher
+      // Ctrl+Tab / Ctrl+Shift+Tab — cycle right/left through the active
+      // panel's tabs (replaced the MRU buffer switcher on these keys).
       if (e.ctrlKey && e.key === 'Tab') {
         e.preventDefault()
-        if (!bufferSwitcherOpen) {
-          // Open switcher, start at index 1 (next file)
-          setBufferSwitcherOpen(true)
-          setBufferSwitcherIndex(mruBuffers.length > 1 ? 1 : 0)
-        } else {
-          // Move selection
-          setBufferSwitcherIndex(prev => {
-            if (e.shiftKey) return prev <= 0 ? mruBuffers.length - 1 : prev - 1
-            return prev >= mruBuffers.length - 1 ? 0 : prev + 1
-          })
-        }
+        cycleTab(e.shiftKey ? -1 : 1)
         return
       }
 
@@ -1941,6 +1999,9 @@ export default function App() {
       } else if (mod && e.shiftKey && e.key.toLowerCase() === 'j') {
         e.preventDefault()
         toggleTerminalFullscreen()
+      } else if (mod && e.shiftKey && e.key.toLowerCase() === 't') {
+        e.preventDefault()
+        restoreTabs()
       } else if (mod && !e.shiftKey && e.key.toLowerCase() === 't') {
         e.preventDefault()
         newTab()
@@ -1971,7 +2032,7 @@ export default function App() {
       window.removeEventListener('keydown', handleKeyDown)
       window.removeEventListener('keyup', handleKeyUp)
     }
-  }, [paletteOpen, openPalette, closePalette, bufferSwitcherOpen, bufferSwitcherIndex, mruBuffers, selectBuffer, toggleTerminalFullscreen, newTab, openSidebarSearch, toggleSidebarSearch, splitView, activePanel, openFile, openFile2, historyGo])
+  }, [paletteOpen, openPalette, closePalette, bufferSwitcherOpen, bufferSwitcherIndex, mruBuffers, selectBuffer, toggleTerminalFullscreen, newTab, openSidebarSearch, toggleSidebarSearch, splitView, activePanel, openFile, openFile2, historyGo, restoreTabs, cycleTab])
 
   // Panel widths
   const [leftWidth, setLeftWidth] = useState(240)
@@ -2222,55 +2283,6 @@ export default function App() {
     }, 500)
     return () => clearTimeout(t)
   }, [rootDir, tabs1, tabs2, activeTab1, activeTab2, splitView])
-
-  // "Restore Tabs" (palette): rebuild the last saved layout for this library.
-  // Replaces current tabs — it's an explicit command, not a merge.
-  const restoreTabs = useCallback(async () => {
-    if (!rootDir) return
-    let session: SavedSession | null = null
-    try { session = JSON.parse(localStorage.getItem(sessionKey(rootDir)) || 'null') } catch {}
-    if (!session || !Array.isArray(session.tabs1)) {
-      showToast('No saved tabs', 'Nothing was saved for this folder yet.', 5000)
-      return
-    }
-    const revive = async (saved: SavedTab[]): Promise<Tab[]> => {
-      const out: Tab[] = []
-      for (const s of saved) {
-        if (s.kind === 'terminal') {
-          const { id } = await window.electronAPI.ptyTabCreate({ cwd: rootDir })
-          if (id >= 0) out.push({ file: { path: `terminal://${id}`, name: `Terminal ${id}`, type: 'terminal', ptyId: id }, back: [], forward: [] })
-          else out.push(emptyTab())
-        } else if (s.kind === 'file') {
-          const type = getFileType(s.name)
-          if (!type) { out.push(emptyTab()); continue }
-          if (type === 'weblink') {
-            try {
-              const data = JSON.parse(await window.electronAPI.readTextFile(s.path))
-              out.push({ file: { path: s.path, name: data.title || s.name, type: data.type === 'youtube' ? 'youtube' : 'web-article', weblinkData: data }, back: [], forward: [] })
-            } catch { out.push(emptyTab()) } // weblink deleted since; keep the slot
-          } else {
-            out.push({ file: { path: s.path, name: s.name, type }, back: [], forward: [] })
-          }
-        } else {
-          out.push(emptyTab())
-        }
-      }
-      return out.length ? out : [emptyTab()]
-    }
-    // Fresh shells replace old terminals; kill the current tabs' PTYs first.
-    for (const t of [...tabs1, ...tabs2]) {
-      if (t.file?.type === 'terminal' && t.file.ptyId != null) window.electronAPI.ptyTabKill(t.file.ptyId)
-    }
-    const t1 = await revive(session.tabs1)
-    const a1 = Math.min(Math.max(0, session.active1 || 0), t1.length - 1)
-    setTabs1(t1); setActiveTab1(a1); setOpenFile(t1[a1]?.file ?? null)
-    if (session.split) {
-      const t2 = await revive(session.tabs2)
-      const a2 = Math.min(Math.max(0, session.active2 || 0), t2.length - 1)
-      setSplitView(true); setTabs2(t2); setActiveTab2(a2); setOpenFile2(t2[a2]?.file ?? null)
-    }
-    setCenterCollapsed(false)
-  }, [rootDir, tabs1, tabs2])
 
   // Daily note (Obsidian behavior, but in a daily_notes folder): open
   // daily_notes/YYYY-MM-DD.md, creating it only if missing — an existing
@@ -2644,7 +2656,9 @@ export default function App() {
   // place the reclaimed height benefits reading.
   const sidebarHeaderInner = (
     <>
-      <div className="pl-16" />
+      {/* Clearance for the traffic lights — which don't exist in fullscreen,
+          where the reclaimed space keeps the buttons from spilling over. */}
+      <div className={windowFullscreen ? 'pl-2' : 'pl-16'} />
       <div className="no-drag flex items-center gap-0.5">
         <button
           onClick={() => openPalette('root')}

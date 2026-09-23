@@ -1095,7 +1095,12 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
     )
   }
 
-  if (loading) {
+  // The second clause closes a one-render race: on a path switch there is a
+  // paint where `file.path` is the new file but `content` still holds the old
+  // one's text. Rendering an editor from that stale pair let a flush write
+  // the OLD file's buffer into the NEW file's path (seen with daily notes:
+  // today's note inheriting yesterday's contents).
+  if (loading || (file && (file.type === 'markdown' || file.type === 'html' || file.type === 'code') && loadedPathRef.current !== file.path)) {
     return (
       <div className="h-full flex items-center justify-center">
         <p className="text-muted-foreground text-sm">Loading...</p>
@@ -1133,6 +1138,7 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
       )}
       {file.type === 'markdown' && (
         <MarkdownViewer
+          key={file.path}
           content={content}
           filePath={file.path}
           vimEnabled={vimEnabled}
@@ -1174,7 +1180,7 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
             </div>
           </div>
         ) : (
-          <CodeEditor value={content} filePath={file.path} language="auto" vimEnabled={vimEnabled} onChange={handleCodeChange} />
+          <CodeEditor key={file.path} value={content} filePath={file.path} language="auto" vimEnabled={vimEnabled} onChange={handleCodeChange} />
         )
       )}
       {file.type === 'epub' && rootDir && (

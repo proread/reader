@@ -619,6 +619,7 @@ function CommandPalette({
   openTerminalTab,
   openDailyNote,
   restoreTabs,
+  refreshFiles,
 }: {
   open: boolean
   onClose: () => void
@@ -650,6 +651,7 @@ function CommandPalette({
   openTerminalTab: () => void
   openDailyNote: () => void
   restoreTabs: () => void
+  refreshFiles: () => void
 }) {
   const [query, setQuery] = useState('')
   const [selectedIndex, setSelectedIndex] = useState(0)
@@ -699,6 +701,7 @@ function CommandPalette({
       { id: 'new-tab', label: 'New Tab', detail: 'In the active panel (middle-click a file opens it in a new tab)', action: () => { openNewTab(); onClose() } },
       { id: 'new-terminal-tab', label: 'New Terminal Tab', detail: 'A shell in the reading pane (nvim, git, agents)', action: () => { openTerminalTab(); onClose() } },
       { id: 'daily-note', label: 'Open Daily Note', detail: "Today's note in daily_notes/ (created if missing, never overwritten)", action: () => { openDailyNote(); onClose() } },
+      { id: 'refresh-files', label: 'Refresh Files', detail: 'Re-read the file tree from disk', action: () => { refreshFiles(); onClose() } },
       { id: 'restore-tabs', label: 'Restore Tabs (⌘⇧T)', detail: 'Reopen the tabs from your last session in this folder (terminals restart fresh)', action: () => { restoreTabs(); onClose() } },
     )
   } else if (mode === 'file') {
@@ -2670,15 +2673,6 @@ export default function App() {
           </svg>
         </button>
         <button
-          onClick={() => openPalette('folder')}
-          className="p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
-          title="Open or switch folder"
-        >
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M3 7V5a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
-          </svg>
-        </button>
-        <button
           onClick={() => {
             if (sidebarView === 'search') setSidebarView('files')
             else openSidebarSearch()
@@ -2724,16 +2718,6 @@ export default function App() {
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
             <rect x="3" y="3" width="18" height="18" rx="2" />
             <line x1="12" y1="3" x2="12" y2="21" />
-          </svg>
-        </button>
-        <button
-          onClick={() => setTreeRefreshKey(k => k + 1)}
-          className="p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
-          title="Refresh files"
-        >
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <polyline points="23 4 23 10 17 10" />
-            <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
           </svg>
         </button>
         <button
@@ -2990,6 +2974,7 @@ export default function App() {
         openTerminalTab={openTerminalTab}
         openDailyNote={openDailyNote}
         restoreTabs={restoreTabs}
+        refreshFiles={() => setTreeRefreshKey(k => k + 1)}
       />
 
       {/* Left panel — File Tree (collapsible). When collapsed the rail
@@ -3014,7 +2999,7 @@ export default function App() {
                   onClose={() => setSidebarView('files')}
                 />
               ) : rootDir ? (
-                <FileTree rootDir={rootDir} onFileSelect={handleFileSelect} indexStatus={indexStatus} refreshKey={treeRefreshKey} onCreateKmap={handleCreateKmapFromDoc} activePath={(splitView && activePanel === 2 ? openFile2 : openFile)?.path} onAddUrl={(dir) => { setUrlInputDir(dir); setUrlInputOpen(true) }} sortBy={treeSortBy} onSetSortBy={(v) => { setTreeSortBy(v); void window.electronAPI.setConfigKey('tree.sortBy', v) }} />
+                <FileTree rootDir={rootDir} onFileSelect={handleFileSelect} indexStatus={indexStatus} refreshKey={treeRefreshKey} onCreateKmap={handleCreateKmapFromDoc} activePath={(splitView && activePanel === 2 ? openFile2 : openFile)?.path} onAddUrl={(dir) => { setUrlInputDir(dir); setUrlInputOpen(true) }} sortBy={treeSortBy} onSetSortBy={(v) => { setTreeSortBy(v); void window.electronAPI.setConfigKey('tree.sortBy', v) }} onSwitchFolder={() => openPalette('folder')} />
               ) : (
                 <div className="flex flex-col items-center justify-center h-full gap-3 p-4">
                   <p className="text-sm text-muted-foreground text-center">

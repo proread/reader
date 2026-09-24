@@ -14,6 +14,9 @@ const PinsContext = createContext<{ pinned: Set<string>; togglePin: (absPath: st
   togglePin: () => {},
 })
 
+/** Open/switch-folder action, shown beside the open folder's name (root row only). */
+const SwitchFolderContext = createContext<(() => void) | undefined>(undefined)
+
 function pinsFile(rootDir: string): string {
   return `${rootDir}/.proread/pins.json`
 }
@@ -69,6 +72,8 @@ interface FileTreeProps {
   onAddUrl?: (dirPath: string) => void
   sortBy?: TreeSortBy
   onSetSortBy?: (s: TreeSortBy) => void
+  /** Open or switch the library folder (button next to the folder name). */
+  onSwitchFolder?: () => void
 }
 
 interface TreeNode {
@@ -828,6 +833,7 @@ function DirectoryNode({
 
   const showNewItem = newItemState && newItemState.parentDir === node.path
   const { pinned: pinnedSet } = useContext(PinsContext)
+  const switchFolder = useContext(SwitchFolderContext)
 
   return (
     <div>
@@ -858,6 +864,20 @@ function DirectoryNode({
           <InlineRename node={node} onDone={(newName) => handleRename(node, newName)} />
         ) : (
           <span className={`truncate ${isProreadDir ? 'text-muted-foreground' : ''}`}>{node.name}</span>
+        )}
+        {depth === 0 && switchFolder && (
+          <span
+            role="button"
+            title="Open or switch folder"
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => { e.stopPropagation(); switchFolder() }}
+            className="shrink-0 ml-1 px-0.5 rounded hover:bg-secondary text-muted-foreground hover:text-foreground"
+          >
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ display: 'inline-block', verticalAlign: 'middle' }}>
+              <path d="M7 15l5 5 5-5" />
+              <path d="M7 9l5-5 5 5" />
+            </svg>
+          </span>
         )}
         {pinnedSet.has(node.path) && (
           <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 ml-1 text-muted-foreground">
@@ -1040,7 +1060,7 @@ function DirectoryNode({
   )
 }
 
-export function FileTree({ rootDir, onFileSelect, indexStatus, refreshKey, onCreateKmap, activePath, onAddUrl, sortBy = 'name', onSetSortBy }: FileTreeProps) {
+export function FileTree({ rootDir, onFileSelect, indexStatus, refreshKey, onCreateKmap, activePath, onAddUrl, sortBy = 'name', onSetSortBy, onSwitchFolder }: FileTreeProps) {
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null)
   const [renamingPath, setRenamingPath] = useState<string | null>(null)
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(new Set())
@@ -1108,6 +1128,7 @@ export function FileTree({ rootDir, onFileSelect, indexStatus, refreshKey, onCre
 
   return (
     <PinsContext.Provider value={pins}>
+    <SwitchFolderContext.Provider value={onSwitchFolder}>
     <div
       className="py-1"
       ref={treeRef}
@@ -1142,6 +1163,7 @@ export function FileTree({ rootDir, onFileSelect, indexStatus, refreshKey, onCre
         setNewItemState={setNewItemState}
       />
     </div>
+    </SwitchFolderContext.Provider>
     </PinsContext.Provider>
   )
 }

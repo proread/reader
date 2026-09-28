@@ -1,4 +1,5 @@
 import { useState, useCallback, useRef, useEffect } from 'react'
+import { touchesBasename } from '../../lib/fs-change'
 import { CodeEditor } from './CodeEditor'
 import type { EditorView } from '@codemirror/view'
 import ReactMarkdown from 'react-markdown'
@@ -101,8 +102,8 @@ export function MarkdownViewer({ content, filePath, onChange, vimEnabled, viewMo
   useEffect(() => {
     if (!filePath) return
     const base = filePath.split('/').pop()
-    return window.electronAPI.onFsChanged(({ filename }) => {
-      if (!filename || !base || filename.split('/').pop() !== base) return
+    return window.electronAPI.onFsChanged((change) => {
+      if (!touchesBasename(change, base)) return
       if (currentContent.current !== lastSavedRef.current) return // local edits win
       window.electronAPI.readTextFile(filePath).then((text) => {
         // Compare against what the editor is actually showing, not a ref that

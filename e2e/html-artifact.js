@@ -13,7 +13,9 @@ const { _electron: electron } = require('playwright')
 
 const PAGE = (state) => `<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>Syllabus</title>
-<style>#status { color: rgb(200, 30, 30); }</style>
+<style>#status { color: rgb(200, 30, 30); }
+#title { color: rgb(10, 10, 10); }
+@media (prefers-color-scheme: dark) { #title { color: rgb(240, 240, 240); } }</style>
 </head><body>
 <h1 id="title">Syllabus</h1>
 <p id="status"></p>
@@ -60,6 +62,9 @@ async function main() {
     })
     page = await app.firstWindow()
     await page.waitForLoadState('domcontentloaded')
+    // Playwright forces prefers-color-scheme: light by default; the theme
+    // checks below need the real (Electron-driven) value.
+    await page.emulateMedia({ colorScheme: null })
 
     await page.getByText('syllabus.html', { exact: true }).first().click({ timeout: 15000 })
     const frame = page.frameLocator('iframe[title="syllabus.html"]')
@@ -74,6 +79,19 @@ async function main() {
     assert.equal(await frame.locator('#sandbox').textContent(), 'bridge-visible:false', 'sandboxed page can see electronAPI')
     console.log('Step 3: page is sandboxed (no electronAPI)')
 
+    // Theme follows Proread, not the OS: force the OS dark while the app theme
+    // is light — the artifact must stay light; then switch the app to dark.
+    const titleColor = () => frame.locator('#title').evaluate((el) => getComputedStyle(el).color)
+    await app.evaluate(({ nativeTheme }) => { nativeTheme.themeSource = 'dark' })
+    await page.evaluate(() => document.documentElement.classList.remove('dark', 'soft-dark', 'ghostty'))
+    await page.waitForTimeout(300)
+    assert.equal(await titleColor(), 'rgb(10, 10, 10)', 'artifact followed the OS instead of the app theme')
+    await page.evaluate(() => document.documentElement.classList.add('dark'))
+    await page.waitForTimeout(300)
+    assert.equal(await titleColor(), 'rgb(240, 240, 240)', 'artifact did not follow the app into dark')
+    await page.evaluate(() => document.documentElement.classList.remove('dark'))
+    console.log('Step 3b: artifact color scheme follows the app theme, not the OS')
+
     await frame.locator('#done').click()
     await frame.locator('#status').filter({ hasText: 'done: ch1' }).waitFor({ timeout: 5000 })
     const saved = fs.readFileSync(file, 'utf-8')
@@ -86,6 +104,20 @@ async function main() {
     await frame.locator('#title').filter({ hasText: 'Syllabus v2' }).waitFor({ timeout: 10000 })
     assert.equal(await frame.locator('#status').textContent(), 'done: ch1')
     console.log('Step 5: external edit live-reloaded the pane')
+
+    // Pane zoom: applied inside the page via the bridge, without a reload
+    // (a reload would reset the page's in-memory state, marked here).
+    await frame.locator('#status').evaluate((el) => { el.dataset.marker = 'kept' })
+    await page.getByTestId('artifact-zoom-in').click()
+    await page.getByTestId('artifact-zoom-in').click()
+    await page.waitForTimeout(200)
+    assert.equal(await frame.locator('html').evaluate((el) => el.style.zoom), '1.2')
+    assert.equal(await page.getByTestId('artifact-zoom-level').innerText(), '120%')
+    assert.equal(await frame.locator('#status').evaluate((el) => el.dataset.marker), 'kept', 'zoom reloaded the page')
+    await page.getByTestId('artifact-zoom-level').click()
+    await page.waitForTimeout(200)
+    assert.equal(await frame.locator('html').evaluate((el) => el.style.zoom), '1')
+    console.log('Step 5b: zoom control scales the page in place and resets')
 
     // A relative link opens the library file in a NEW tab; the artifact stays.
     await frame.locator('#link').click()

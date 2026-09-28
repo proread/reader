@@ -5,6 +5,7 @@
  */
 
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
+import { touchesBasename } from '../../lib/fs-change'
 import ReactFlow, {
   Node,
   Edge,
@@ -117,8 +118,8 @@ function KmapFlow({ filePath, onAskAgent, onFileSelect, onCitationClick }: KmapV
   // proread-kmap CLI)
   useEffect(() => {
     const base = filePath.split('/').pop()
-    const cleanup = window.electronAPI.onFsChanged(({ filename }) => {
-      if (filename && base && filename.split('/').pop() === base) loadKmap()
+    const cleanup = window.electronAPI.onFsChanged((change) => {
+      if (touchesBasename(change, base)) loadKmap()
     })
     return cleanup
   }, [filePath, loadKmap])

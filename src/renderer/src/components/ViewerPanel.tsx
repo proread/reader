@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
+import { touchesBasename } from '../lib/fs-change'
 import { CodeEditor } from './viewers/CodeEditor'
 import { showToast } from '../lib/toast'
 import { MarkdownViewer } from './viewers/MarkdownViewer'
@@ -955,8 +956,8 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
 
     load()
     const sidecarName = sidecarPathFor(docPath).split('/').pop()
-    const cleanup = window.electronAPI.onFsChanged(({ filename }) => {
-      if (filename && sidecarName && filename.split('/').pop() === sidecarName) load()
+    const cleanup = window.electronAPI.onFsChanged((change) => {
+      if (touchesBasename(change, sidecarName)) load()
     })
     return () => { cancelled = true; cleanup() }
   }, [file, rootDir])
@@ -975,8 +976,8 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
       })
     }
     const base = file.path.split('/').pop()
-    return window.electronAPI.onFsChanged(({ filename }) => {
-      if (filename && base && filename.split('/').pop() === base) reload()
+    return window.electronAPI.onFsChanged((change) => {
+      if (touchesBasename(change, base)) reload()
     })
   }, [file])
 

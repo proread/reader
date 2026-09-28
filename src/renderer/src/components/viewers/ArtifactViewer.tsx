@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { touchesBasename } from '../../lib/fs-change'
+import { Minus, Plus } from 'lucide-react'
 
 /**
  * Local .html files in the library render as live, sandboxed "artifacts":
@@ -24,6 +26,10 @@ import { useEffect, useRef, useState } from 'react'
 // Injected at the top of <head>. Runs in the sandboxed frame.
 const BRIDGE = `<script>(function(){
   var pending = {}, seq = 0;
+  // Pane zoom (the app's − / + control): the frame is cross-origin to the
+  // app, so zoom is applied from inside via the bridge.
+  function applyZoom(z){ document.documentElement.style.zoom = String(z); }
+  applyZoom(__PROREAD_ZOOM__);
   function block(){ return document.getElementById('proread-state'); }
   window.proread = {
     getState: function(){
@@ -47,6 +53,7 @@ const BRIDGE = `<script>(function(){
   };
   window.addEventListener('message', function(e){
     var d = e.data;
+    if (d && d.__proread === 'zoom') { applyZoom(d.value); return; }
     if (!d || d.__proread !== 'setStateResult' || !pending[d.id]) return;
     var p = pending[d.id]; delete pending[d.id];
     d.ok ? p.resolve() : p.reject(new Error(d.error || 'save failed'));
@@ -67,13 +74,26 @@ const BRIDGE = `<script>(function(){
   }, true);
 })();</script>`
 
-function withBridge(html: string): string {
+function withBridge(html: string, zoom: number): string {
+  const bridge = BRIDGE.replace('__PROREAD_ZOOM__', String(zoom))
   const m = html.match(/<head[^>]*>/i)
   if (m && m.index !== undefined) {
     const at = m.index + m[0].length
-    return html.slice(0, at) + BRIDGE + html.slice(at)
+    return html.slice(0, at) + bridge + html.slice(at)
   }
-  return BRIDGE + html
+  return bridge + html
+}
+
+// Same range/step as the PDF viewer's zoom.
+const MIN_ZOOM = 0.5
+const MAX_ZOOM = 3.0
+const ZOOM_STEP = 0.1
+const zoomKey = (path: string) => `proread-artifact-zoom::${path}`
+function loadZoom(path: string): number {
+  try {
+    const v = Number(localStorage.getItem(zoomKey(path)))
+    return v >= MIN_ZOOM && v <= MAX_ZOOM ? v : 1
+  } catch { return 1 }
 }
 
 /**
@@ -101,6 +121,26 @@ function resolveLibraryPath(artifactPath: string, target: string, rootDir: strin
   return abs.startsWith(root + '/') ? abs : null
 }
 
+// Proread's dark themes (class on <html>, see globals.css).
+const DARK_THEME_CLASSES = ['dark', 'soft-dark', 'ghostty']
+const appIsDark = () => DARK_THEME_CLASSES.some((c) => document.documentElement.classList.contains(c))
+
+/**
+ * Artifacts follow Proread's theme, not the OS appearance. Chromium makes an
+ * iframe's prefers-color-scheme follow the color-scheme of the <iframe>
+ * element in the embedding page, so pages that style for
+ * prefers-color-scheme switch with the app (live, on theme change).
+ */
+function useAppIsDark(): boolean {
+  const [dark, setDark] = useState(appIsDark)
+  useEffect(() => {
+    const obs = new MutationObserver(() => setDark(appIsDark()))
+    obs.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
+    return () => obs.disconnect()
+  }, [])
+  return dark
+}
+
 export function ArtifactViewer({ filePath, rootDir, onOpenFile }: {
   filePath: string
   rootDir?: string
@@ -110,6 +150,20 @@ export function ArtifactViewer({ filePath, rootDir, onOpenFile }: {
   const [html, setHtml] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const frameRef = useRef<HTMLIFrameElement>(null)
+  const dark = useAppIsDark()
+  const [zoom, setZoomState] = useState(() => loadZoom(filePath))
+  const zoomRef = useRef(zoom)
+  const setZoom = (z: number) => {
+    const next = Math.round(Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, z)) * 100) / 100
+    zoomRef.current = next
+    setZoomState(next)
+    try { localStorage.setItem(zoomKey(filePath), String(next)) } catch {}
+    frameRef.current?.contentWindow?.postMessage({ __proread: 'zoom', value: next }, '*')
+  }
+  // Zoom changes go over the bridge, so they must not rebuild srcdoc (that
+  // would reload the page and reset its in-memory UI state); a reload for a
+  // new file version picks up the current zoom from the ref.
+  const srcDoc = useMemo(() => (html === null ? '' : withBridge(html, zoomRef.current)), [html])
   // What our own last save wrote: the fs watcher echoes it back, and
   // reloading on that echo would reset the page's in-memory UI state.
   const lastWrittenRef = useRef<string | null>(null)
@@ -130,8 +184,8 @@ export function ArtifactViewer({ filePath, rootDir, onOpenFile }: {
     setHtml(null)
     load()
     const base = filePath.split('/').pop()
-    const off = window.electronAPI.onFsChanged(({ filename }) => {
-      if (filename && base && filename.split('/').pop() === base) load()
+    const off = window.electronAPI.onFsChanged((change) => {
+      if (touchesBasename(change, base)) load()
     })
     return () => { cancelled = true; off() }
   }, [filePath])
@@ -165,13 +219,29 @@ export function ArtifactViewer({ filePath, rootDir, onOpenFile }: {
     return <div className="h-full flex items-center justify-center text-sm text-muted-foreground">Loading...</div>
   }
   return (
-    <iframe
-      ref={frameRef}
-      title={filePath.split('/').pop()}
-      srcDoc={withBridge(html)}
-      sandbox="allow-scripts allow-popups allow-forms"
-      className="w-full h-full border-0"
-      style={{ background: 'white' }}
-    />
+    <div className="relative w-full h-full">
+      <iframe
+        ref={frameRef}
+        title={filePath.split('/').pop()}
+        srcDoc={srcDoc}
+        sandbox="allow-scripts allow-popups allow-forms"
+        className="w-full h-full border-0"
+        style={{ colorScheme: dark ? 'dark' : 'light' }}
+      />
+      <div
+        className="absolute top-2 right-4 flex items-center gap-0.5 rounded-md px-1 py-0.5 shadow-sm opacity-60 hover:opacity-100 transition-opacity"
+        style={{ background: 'var(--card)', border: '1px solid var(--border)', color: 'var(--card-foreground)' }}
+      >
+        <button onClick={() => setZoom(zoom - ZOOM_STEP)} className="p-1 rounded hover:bg-secondary transition-colors" title="Zoom out" data-testid="artifact-zoom-out">
+          <Minus className="w-3.5 h-3.5" />
+        </button>
+        <button onClick={() => setZoom(1)} className="text-[11px] text-muted-foreground w-10 text-center hover:text-foreground transition-colors" title="Reset zoom" data-testid="artifact-zoom-level">
+          {Math.round(zoom * 100)}%
+        </button>
+        <button onClick={() => setZoom(zoom + ZOOM_STEP)} className="p-1 rounded hover:bg-secondary transition-colors" title="Zoom in" data-testid="artifact-zoom-in">
+          <Plus className="w-3.5 h-3.5" />
+        </button>
+      </div>
+    </div>
   )
 }

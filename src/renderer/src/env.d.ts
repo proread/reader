@@ -22,7 +22,7 @@ interface ElectronAPI {
   copyToClipboard: (text: string) => Promise<{ ok: boolean }>
   watchDir: (dirPath: string) => Promise<{ ok: boolean }>
   unwatchDir: () => Promise<{ ok: boolean }>
-  onFsChanged: (callback: (data: { filename: string }) => void) => () => void
+  onFsChanged: (callback: (data: { filename: string; filenames?: string[] }) => void) => () => void
   ptyTabCreate: (options: { cwd?: string }) => Promise<{ id: number; error?: string }>
   ptyTabWrite: (id: number, data: string) => void
   ptyTabResize: (id: number, cols: number, rows: number) => void

@@ -34,7 +34,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   copyToClipboard: (text: string): Promise<{ ok: boolean }> => ipcRenderer.invoke('fs:copyToClipboard', text),
   watchDir: (dirPath: string): Promise<{ ok: boolean }> => ipcRenderer.invoke('fs:watch', dirPath),
   unwatchDir: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('fs:unwatch'),
-  onFsChanged: (callback: (data: { filename: string }) => void) => {
+  onFsChanged: (callback: (data: { filename: string; filenames?: string[] }) => void) => {
     const listener = (_event: any, data: any) => callback(data)
     ipcRenderer.on('fs:changed', listener)
     return () => ipcRenderer.removeListener('fs:changed', listener)

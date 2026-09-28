@@ -670,6 +670,7 @@ ipcMain.handle('fs:copyToClipboard', async (_event, text: string) => {
 // --- File Watching ---
 let fsWatcher: fs.FSWatcher | null = null
 let watchDebounceTimer: ReturnType<typeof setTimeout> | null = null
+const watchPendingFiles = new Set<string>()
 let watchedRootDir: string | null = null
 const weblinkIndexingSet = new Set<string>()
 
@@ -800,11 +801,17 @@ ipcMain.handle('fs:watch', async (_event, dirPath: string) => {
       if (filename && filename.endsWith('.weblink') && watchedRootDir) {
         autoIndexWeblink(watchedRootDir, filename)
       }
-      // Debounce: coalesce rapid changes into one notification
+      // Debounce: coalesce rapid changes into one notification — but keep
+      // EVERY filename from the burst. Sending only the last one dropped a
+      // user file's change whenever the indexer wrote .proread files in the
+      // same window, so open viewers missed live reloads.
+      if (filename) watchPendingFiles.add(filename)
       if (watchDebounceTimer) clearTimeout(watchDebounceTimer)
       watchDebounceTimer = setTimeout(() => {
+        const filenames = [...watchPendingFiles]
+        watchPendingFiles.clear()
         if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send('fs:changed', { filename })
+          mainWindow.webContents.send('fs:changed', { filename: filenames[filenames.length - 1] ?? filename, filenames })
         }
       }, 300)
     })

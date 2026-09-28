@@ -232,13 +232,18 @@ function installExampleSkills(rootDir: string): void {
   if (!src) return
   try {
     for (const name of fs.readdirSync(src)) {
-      const from = join(src, name, 'SKILL.md')
-      if (!fs.existsSync(from)) continue
+      if (!fs.existsSync(join(src, name, 'SKILL.md'))) continue
       const destDir = join(rootDir, '.claude', 'skills', name)
-      const dest = join(destDir, 'SKILL.md')
-      if (fs.existsSync(dest)) continue
+      // Installed once, as a unit: if the skill is there at all, it's the
+      // user's now — never add to or overwrite any of its files.
+      if (fs.existsSync(join(destDir, 'SKILL.md'))) continue
       fs.mkdirSync(destDir, { recursive: true })
-      fs.copyFileSync(from, dest)
+      for (const f of fs.readdirSync(join(src, name))) {
+        const from = join(src, name, f)
+        if (!fs.statSync(from).isFile()) continue
+        const dest = join(destDir, f)
+        if (!fs.existsSync(dest)) fs.copyFileSync(from, dest)
+      }
       console.log('[main] Installed example skill:', name)
     }
   } catch (err: any) {
@@ -525,6 +530,36 @@ ipcMain.handle('fs:readTextFile', async (_event, filePath: string) => {
 ipcMain.handle('fs:writeTextFile', async (_event, filePath: string, content: string) => {
   fs.writeFileSync(filePath, content, 'utf-8')
   return { ok: true }
+})
+
+// HTML artifacts persist clicks into their own file, but ONLY inside one
+// marked block: <script type="application/json" id="proread-state">…</script>.
+// Bounded like the annotation splice: exactly one block must exist, the new
+// contents must parse as JSON, "<" is escaped so the data can never close
+// the script tag, and the write is atomic (tmp + rename). A bug can at worst
+// garble the data block — never the page around it or any other file.
+const ARTIFACT_STATE_RE = /(<script\b[^>]*\bid\s*=\s*["']proread-state["'][^>]*>)([\s\S]*?)(<\/script\s*>)/gi
+ipcMain.handle('artifact:setState', async (_event, filePath: string, json: string) => {
+  try {
+    if (!/\.html?$/i.test(filePath)) return { ok: false, error: 'Not an HTML file.' }
+    if (!isServablePath(filePath)) return { ok: false, error: 'File is outside the open library.' }
+    if (typeof json !== 'string' || json.length > 5_000_000) return { ok: false, error: 'State is too large.' }
+    const value = JSON.parse(json)
+    const safe = JSON.stringify(value).replace(/</g, '\\u003c')
+    const src = await fsp.readFile(filePath, 'utf-8')
+    const matches = src.match(ARTIFACT_STATE_RE) || []
+    if (matches.length !== 1) {
+      return { ok: false, error: matches.length ? 'More than one proread-state block.' : 'No proread-state block in this file.' }
+    }
+    const next = src.replace(ARTIFACT_STATE_RE, (_m, open, _body, close) => `${open}${safe}${close}`)
+    // Dotfile tmp: hidden from the tree while it briefly exists.
+    const tmp = fsPath.join(fsPath.dirname(filePath), `.${fsPath.basename(filePath)}.proread-tmp`)
+    await fsp.writeFile(tmp, next, 'utf-8')
+    await fsp.rename(tmp, filePath)
+    return { ok: true, content: next }
+  } catch (err: any) {
+    return { ok: false, error: String(err?.message || err) }
+  }
 })
 
 // Create a file only if it doesn't exist ('wx' = fail on existing, so an

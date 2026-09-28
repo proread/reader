@@ -160,6 +160,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   createFileIfMissing: (filePath: string, content: string): Promise<{ ok: boolean; created: boolean; error?: string }> =>
     ipcRenderer.invoke('fs:createFileIfMissing', filePath, content),
+  artifactSetState: (filePath: string, json: string): Promise<{ ok: boolean; content?: string; error?: string }> =>
+    ipcRenderer.invoke('artifact:setState', filePath, json),
   onShortcutCloseTab: (callback: () => void) => {
     ipcRenderer.on('shortcut:close-tab', callback)
     return () => ipcRenderer.removeListener('shortcut:close-tab', callback)

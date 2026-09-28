@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useRef } from 'react'
 import { CodeEditor } from './viewers/CodeEditor'
 import { showToast } from '../lib/toast'
 import { MarkdownViewer } from './viewers/MarkdownViewer'
-import { HTMLViewer } from './viewers/HTMLViewer'
+import { ArtifactViewer } from './viewers/ArtifactViewer'
 import { PDFViewer } from './viewers/PDFViewer'
 import { EpubViewer } from './viewers/EpubViewer'
 import { KmapViewer } from './viewers/KmapViewer'
@@ -35,7 +35,7 @@ interface ViewerPanelProps {
   file: OpenFile | null
   onAskAgent: (prompt: string) => void
   onSetChatInput?: (text: string) => void
-  onFileSelect?: (path: string, name: string) => void
+  onFileSelect?: (path: string, name: string, opts?: { newTab?: boolean }) => void
   currentPage?: number
   onPageChange?: (page: number) => void
   onDocumentReady?: () => void
@@ -1147,22 +1147,21 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
           onFileReferenceClick={handleFileReferenceClick}
         />
       )}
+      {/* Local .html files render as live sandboxed artifacts (own CSS/JS,
+          clicks persist to a proread-state block, live reload). Saved web
+          articles take the sanitized web-article path, not this one. */}
       {file.type === 'html' && (
-        <div
-          className="h-full overflow-auto"
-          tabIndex={0}
-          style={{ outline: 'none' }}
-          ref={(el) => {
-            if (!el) return
-            const saved = loadPosition(file.path)
-            if (saved?.scrollTop && content) {
-              requestAnimationFrame(() => { el.scrollTop = saved.scrollTop! })
-            }
+        <ArtifactViewer
+          key={file.path}
+          filePath={file.path}
+          rootDir={rootDir}
+          onOpenFile={(p, page) => {
+            const name = p.split('/').pop() || p
+            // New tab either way, so the artifact (e.g. a syllabus) stays open.
+            if (page && /\.pdf$/i.test(p) && onOpenPageInNewTab) onOpenPageInNewTab({ path: p, name, type: 'pdf' }, page)
+            else onFileSelect?.(p, name, { newTab: true })
           }}
-          onScroll={(e) => savePosition(file.path, { scrollTop: (e.target as HTMLDivElement).scrollTop })}
-        >
-          <HTMLViewer content={content} />
-        </div>
+        />
       )}
       {file.type === 'kmap' && kmapViewMode === 'json' ? (
         <CodeEditor value={kmapContent} language="json" readOnly />

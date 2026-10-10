@@ -1,5 +1,6 @@
 import { useState, useCallback, useRef, useEffect } from 'react'
 import { touchesBasename } from '../../lib/fs-change'
+import { externalDocChange } from '../../lib/md-list-renumber'
 import { CodeEditor } from './CodeEditor'
 import type { EditorView } from '@codemirror/view'
 import ReactMarkdown from 'react-markdown'
@@ -118,6 +119,8 @@ export function MarkdownViewer({ content, filePath, onChange, vimEnabled, viewMo
           view.dispatch({
             changes: { from: 0, to: view.state.doc.length, insert: text },
             selection: { anchor: Math.min(cursor, text.length) },
+            // Disk content (an agent's write) is shown exactly as written.
+            annotations: externalDocChange.of(true),
           })
         }
         currentContent.current = text

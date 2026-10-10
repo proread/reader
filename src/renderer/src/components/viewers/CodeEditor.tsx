@@ -28,6 +28,7 @@ import {
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
 import { syntaxHighlighting, defaultHighlightStyle, bracketMatching, foldGutter, foldKeymap, LanguageDescription } from '@codemirror/language'
 import { markdown } from '@codemirror/lang-markdown'
+import { renumberOrderedLists, externalDocChange } from '../../lib/md-list-renumber'
 import { json } from '@codemirror/lang-json'
 import { languages } from '@codemirror/language-data'
 import { searchKeymap, highlightSelectionMatches } from '@codemirror/search'
@@ -130,7 +131,7 @@ const centeredTheme = EditorView.theme({
  *  and reconfigures the compartment once ready. */
 function initialLanguageExtension(language: 'markdown' | 'json' | 'auto', filePath?: string): Extension {
   if (language === 'json') return json()
-  if (language === 'markdown') return markdown({ codeLanguages: languages })
+  if (language === 'markdown') return [markdown({ codeLanguages: languages }), renumberOrderedLists]
   // 'auto': languages that are already synchronously loaded (a handful of
   // built-ins) can render on first paint instead of flashing plain text.
   const desc = filePath ? LanguageDescription.matchFilename(languages, filePath) : null
@@ -316,6 +317,7 @@ export function CodeEditor({
     view.dispatch({
       changes: { from: 0, to: current.length, insert: value },
       selection: { anchor: Math.min(selection.anchor, value.length) },
+      annotations: externalDocChange.of(true),
     })
   }, [value])
 

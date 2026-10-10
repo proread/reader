@@ -649,7 +649,7 @@ function CommandPalette({
   onSearchHit: (hit: SearchHit) => void
   openAddUrl: () => void
   openTerminalTab: () => void
-  openDailyNote: () => void
+  openDailyNote: (offsetDays?: number) => void
   restoreTabs: () => void
   refreshFiles: () => void
 }) {
@@ -658,11 +658,11 @@ function CommandPalette({
   const inputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
-    if (open) {
-      setQuery('')
-      setSelectedIndex(0)
-      setTimeout(() => inputRef.current?.focus(), 0)
-    }
+    // Clear on close as well as open, so a reopened palette never shows (or
+    // appends fresh typing to) the previous query for its first frame.
+    setQuery('')
+    setSelectedIndex(0)
+    if (open) setTimeout(() => inputRef.current?.focus(), 0)
   }, [open, mode])
 
   // Full-text search mode shares its backend with the sidebar SearchPanel.
@@ -701,6 +701,8 @@ function CommandPalette({
       { id: 'new-tab', label: 'New Tab', detail: 'In the active panel (middle-click a file opens it in a new tab)', action: () => { openNewTab(); onClose() } },
       { id: 'new-terminal-tab', label: 'New Terminal Tab', detail: 'A shell in the reading pane (nvim, git, agents)', action: () => { openTerminalTab(); onClose() } },
       { id: 'daily-note', label: 'Open Daily Note', detail: "Today's note in daily_notes/ (created if missing, never overwritten)", action: () => { openDailyNote(); onClose() } },
+      { id: 'daily-note-yesterday', label: "Open Yesterday's Daily Note", detail: 'daily_notes/ (created if missing, never overwritten)', action: () => { openDailyNote(-1); onClose() } },
+      { id: 'daily-note-tomorrow', label: "Open Tomorrow's Daily Note", detail: 'daily_notes/ (created if missing, never overwritten)', action: () => { openDailyNote(1); onClose() } },
       { id: 'refresh-files', label: 'Refresh Files', detail: 'Re-read the file tree from disk', action: () => { refreshFiles(); onClose() } },
       { id: 'restore-tabs', label: 'Restore Tabs (⌘⇧T)', detail: 'Reopen the tabs from your last session in this folder (terminals restart fresh)', action: () => { restoreTabs(); onClose() } },
     )
@@ -2190,9 +2192,16 @@ export default function App() {
   const focusReaderGeneration = useRef(0)
   const focusReader = useCallback(() => {
     const generation = ++focusReaderGeneration.current
+    const startActive = document.activeElement
     const tryFocus = (attempt: number) => {
       if (generation !== focusReaderGeneration.current) return
       const root = mainAreaRef.current
+      // The user has moved on (opened the palette, clicked into the
+      // terminal or a search box) while the viewer was still loading: don't
+      // yank focus back. Keystrokes meant for the palette were landing in
+      // the editor — under vim, as commands.
+      const now = document.activeElement
+      if (now && now !== document.body && now !== startActive && !root?.contains(now)) return
       // The editor's contenteditable beats generic tabindex wrappers: a
       // querySelector with a comma list returns document order, which found
       // an inert wrapper ahead of CodeMirror.
@@ -2290,10 +2299,14 @@ export default function App() {
   // Daily note (Obsidian behavior, but in a daily_notes folder): open
   // daily_notes/YYYY-MM-DD.md, creating it only if missing — an existing
   // note is never overwritten ('wx' flag on the main side).
-  const openDailyNote = useCallback(async () => {
+  // offsetDays: 0 = today, -1 = yesterday, 1 = tomorrow (same semantics for
+  // all: created if missing, never overwritten).
+  const openDailyNote = useCallback(async (offsetDays: number = 0) => {
     if (!rootDir) return
     const now = new Date()
-    const stamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+    // Calendar-day arithmetic in local time (DST-safe, unlike adding 24h).
+    const day = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offsetDays)
+    const stamp = `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}`
     const notePath = `${rootDir}/daily_notes/${stamp}.md`
     const res = await window.electronAPI.createFileIfMissing(notePath, `# ${stamp}\n\n`)
     if (!res.ok) {
@@ -2686,7 +2699,7 @@ export default function App() {
           </svg>
         </button>
         <button
-          onClick={openDailyNote}
+          onClick={() => openDailyNote()}
           className="p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
           title="Open today's daily note"
         >

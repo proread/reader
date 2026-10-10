@@ -158,8 +158,13 @@ export function TerminalPanel({ cwd, onWriteRef, onFocusRef, autoLaunchClaude = 
     // Fit after a brief delay to ensure container is sized
     setTimeout(() => {
       fitAddon.fit()
-      // Focus the terminal so user can type immediately
-      term.focus()
+      // Focus the terminal so the user can type immediately — but only if
+      // nothing else has focus. The terminal starts up on launch and on every
+      // folder open; grabbing focus unconditionally stole keystrokes from a
+      // palette or editor the user was already typing in (Enter went to the
+      // shell instead of running the command).
+      const active = document.activeElement
+      if (!active || active === document.body) term.focus()
     }, 100)
 
     termRef.current = term

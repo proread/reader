@@ -56,6 +56,8 @@ async function main() {
     // Cmd+J: focus starts in the main area (we just clicked a tree item, but
     // the viewer/editor is what should end up focused); toggle into the
     // terminal, then back.
+    await page.getByText('script.py', { exact: true }).first().click()
+    await page.locator('[data-testid="code-editor"]').waitFor({ state: 'visible', timeout: 10000 })
     await page.locator('[data-testid="code-editor"]').click().catch(() => {})
     await page.waitForTimeout(300)
     await page.keyboard.press('Meta+J')
@@ -68,6 +70,8 @@ async function main() {
     await page.waitForTimeout(400)
     const focusedAfterSecond = await page.evaluate(() => !!document.activeElement?.closest('.xterm'))
     assert.ok(!focusedAfterSecond, 'Cmd+J from terminal did not move focus back to the main area')
+    const inEditor = await page.evaluate(() => !!document.activeElement?.closest('.cm-content'))
+    assert.ok(inEditor, 'Cmd+J back from the terminal did not put the cursor in the editor')
     console.log('Step 6: Cmd+J toggled focus back to the main area')
 
     await page.screenshot({ path: path.join(artifactsDir, 'open-any-file.png') })

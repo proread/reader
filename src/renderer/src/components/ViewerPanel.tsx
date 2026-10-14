@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { touchesBasename } from '../lib/fs-change'
 import { CodeEditor } from './viewers/CodeEditor'
 import { showToast } from '../lib/toast'
@@ -59,6 +59,56 @@ interface ViewerPanelProps {
   canGoForward?: boolean
   /** An in-document jump is about to happen (link/outline/page-entry): record the source page. */
   onJump?: (file: OpenFile, fromPage: number) => void
+}
+
+// --- Reading mode hint bar ---
+// The signifier for keyboard reading: a faint "j k" chip when idle, and the
+// full key legend (each key also clickable) while the block cursor is active.
+type ReadingActionName = 'ask' | 'explain' | 'highlight' | 'note' | 'snip' | 'copy'
+function ReadingHintBar({ active, count, onStart, onAction, onExit }: {
+  active: boolean
+  count: number
+  onStart: () => void
+  onAction: (a: ReadingActionName) => void
+  onExit: () => void
+}) {
+  const kbd: React.CSSProperties = { padding: '0 5px', borderRadius: 4, background: 'var(--muted)', fontSize: 10, fontFamily: 'ui-monospace, monospace' }
+  const barStyle: React.CSSProperties = { background: 'var(--card)', color: 'var(--card-foreground)', border: '1px solid var(--border)' }
+  if (!active) {
+    return (
+      <button
+        onClick={onStart}
+        title="Keyboard reading: j / k move a block cursor"
+        className="absolute bottom-3 right-4 z-40 flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] text-muted-foreground opacity-50 hover:opacity-100 transition-opacity shadow-sm"
+        style={barStyle}
+        data-testid="reading-hint"
+      >
+        <span style={kbd}>j</span><span style={kbd}>k</span> read by block
+      </button>
+    )
+  }
+  const items: Array<[string, string, ReadingActionName]> = [
+    ['a', 'Ask', 'ask'], ['e', 'Explain', 'explain'], ['h', 'Highlight', 'highlight'],
+    ['n', 'Note', 'note'], ['s', 'Snip', 'snip'], ['c', 'Copy', 'copy'],
+  ]
+  return (
+    <div
+      className="absolute bottom-3 left-1/2 -translate-x-1/2 z-40 flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] shadow-md whitespace-nowrap"
+      style={barStyle}
+      data-testid="reading-bar"
+      onMouseDown={(e) => e.preventDefault()}
+    >
+      <span className="text-muted-foreground px-1"><span style={kbd}>j</span> <span style={kbd}>k</span> move · <span style={kbd}>⇧J</span> <span style={kbd}>⇧K</span> extend{count > 1 ? ` (${count})` : ''}</span>
+      {items.map(([key, label, a]) => (
+        <button key={a} onClick={() => onAction(a)} className="flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-secondary">
+          {label} <span style={kbd}>{key}</span>
+        </button>
+      ))}
+      <button onClick={onExit} className="flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-secondary text-muted-foreground">
+        Exit <span style={kbd}>esc</span>
+      </button>
+    </div>
+  )
 }
 
 // --- Find Bar (Cmd+F) ---
@@ -287,6 +337,7 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
   // the selected text against the document's index, which works the same way
   // for PDFs (pdf.js text layer) and EPUBs (chapter HTML).
   const [annotationBlocks, setAnnotationBlocks] = useState<IndexBlock[]>([])
+  const blocksHashRef = useRef<string | null>(null)
   useEffect(() => {
     if (!file || !rootDir || (file.type !== 'pdf' && file.type !== 'epub')) {
       setAnnotationBlocks([])
@@ -297,6 +348,7 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
       try {
         const hash = await window.electronAPI.getFileHash(file.path)
         if (!hash || cancelled) return
+        blocksHashRef.current = hash
         const raw = await window.electronAPI.readTextFile(`${rootDir}/.proread/indexes/${hash}/blocks.json`)
         if (!cancelled) setAnnotationBlocks(JSON.parse(raw))
       } catch {
@@ -789,6 +841,200 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
     }
   }, [file, annotationBlocks, currentPage])
 
+  // ---- Keyboard reading mode ---------------------------------------------
+  //
+  // A block cursor over the document index (the same ordered blocks that
+  // citations and read-aloud use): j/k move it, J/K stretch it into a window
+  // of blocks, and single keys act on the window — ask the agent, explain,
+  // highlight, note, snip a screenshot, copy. Every action is also reachable
+  // from the hint bar, which doubles as the signifier for the keys.
+  const [readCursor, setReadCursor] = useState<{ anchor: number; head: number } | null>(null)
+  const [snipping, setSnipping] = useState(false)
+  const readSeq = useRef(0)
+  useEffect(() => { setReadCursor(null) }, [file?.path])
+  const readingSupported = !!file && (file.type === 'pdf' || file.type === 'epub') && annotationBlocks.length > 0
+
+  const readRange = readCursor
+    ? annotationBlocks.slice(Math.min(readCursor.anchor, readCursor.head), Math.max(readCursor.anchor, readCursor.head) + 1)
+    : []
+  const readHead = readCursor ? annotationBlocks[readCursor.head] : undefined
+
+  // PDF: the cursor is drawn by the viewer's highlight layer (cursor style).
+  const readingPdfHighlight = useMemo(() => {
+    if (!readCursor || !readHead || file?.type !== 'pdf' || snipping) return null
+    readSeq.current += 1
+    const bboxes = readRange
+      .filter((b) => b.bbox)
+      .map((b) => ({ x: b.bbox![0], y: b.bbox![1], width: b.bbox![2], height: b.bbox![3], page: b.page, head: b === readHead }))
+    return { bboxes, page: readHead.page, requestId: readSeq.current }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [readCursor, annotationBlocks, file?.type, snipping])
+
+  // EPUB: move to the head's chapter if needed, then mark the window's divs.
+  const [readingEpubTarget, setReadingEpubTarget] = useState<{ chunkFile: string; divId?: string; requestId: number } | null>(null)
+  useEffect(() => {
+    const container = containerRef.current
+    const clear = () => container?.querySelectorAll('.reading-cursor').forEach((el) => el.classList.remove('reading-cursor'))
+    if (file?.type !== 'epub' || !readCursor || !readHead) { clear(); return }
+    if (readHead.chunkFile && readHead.chunkFile !== epubChapterFile) {
+      setReadingEpubTarget({ chunkFile: readHead.chunkFile, divId: readHead.divId, requestId: Date.now() })
+      return
+    }
+    let tries = 0
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const paint = () => {
+      clear()
+      if (snipping) return
+      let headEl: Element | null = null
+      for (const b of readRange) {
+        if (!b.divId || b.chunkFile !== epubChapterFile) continue
+        const el = container?.querySelector(`#${CSS.escape(b.divId)}`)
+        if (el) { el.classList.add('reading-cursor'); if (b === readHead) headEl = el }
+      }
+      if (headEl) (headEl as HTMLElement).scrollIntoView({ block: 'nearest' })
+      else if (tries++ < 20) timer = setTimeout(paint, 100) // chapter still rendering
+    }
+    paint()
+    return () => { if (timer) clearTimeout(timer) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [readCursor, epubChapterFile, file?.type, annotationBlocks, snipping])
+
+  const readingContext = useCallback(() => {
+    if (!file) return ''
+    const page = file.type === 'pdf' && readHead?.page ? `, page ${readHead.page}` : ''
+    return `"${file.name}"${page}`
+  }, [file, readHead])
+  const readingText = () => readRange.map((b) => b.text).join('\n\n')
+  const readingCites = () => {
+    const hash = blocksHashRef.current
+    return hash ? readRange.map((b) => `[cite:${hash}:${b.blockId}]`).join(' ') : ''
+  }
+  const headRect = (): DOMRect | null => {
+    const el = file?.type === 'pdf'
+      ? containerRef.current?.querySelector('[data-testid="pdf-highlight"][data-head="true"]')
+      : containerRef.current?.querySelector('.reading-cursor')
+    return el ? el.getBoundingClientRect() : null
+  }
+
+  const readingAction = useCallback(async (action: 'ask' | 'explain' | 'highlight' | 'note' | 'snip' | 'copy') => {
+    if (!file || !readRange.length) return
+    const text = readingText()
+    const cites = readingCites()
+    const ctx = readingContext()
+    if (action === 'ask') {
+      const prefix = `I'm reading ${ctx}. Here's the passage ${cites}:\n\n"${text}"\n\n`
+      if (onSetChatInput) onSetChatInput(prefix)
+      else onAskAgent(prefix + 'Please explain this passage and provide any relevant context.')
+    } else if (action === 'explain') {
+      onAskAgent(`I'm reading ${ctx}. Briefly explain this passage ${cites}:\n\n"${text}"`)
+    } else if (action === 'copy') {
+      await window.electronAPI.copyToClipboard(text)
+      showToast('Copied passage', '', 2500)
+    } else if (action === 'highlight' || action === 'note') {
+      const res = await window.electronAPI.annotationAdd({ docPath: file.path, blockId: readRange[0].blockId, quote: text })
+      if (!res.ok) { showToast('Could not save highlight', res.error || 'unknown error'); return }
+      if (action === 'note' && res.id) {
+        const r = headRect()
+        setOpenAnnotation({ id: res.id, x: r ? r.left + r.width / 2 : window.innerWidth / 2, y: r ? r.bottom + 8 : 120 })
+      }
+    } else if (action === 'snip') {
+      if (!rootDir) return
+      // Bounding box of the window on screen, clipped to the pane.
+      const els = file.type === 'pdf'
+        ? Array.from(containerRef.current?.querySelectorAll('[data-testid="pdf-highlight"][data-variant="cursor"]') || [])
+        : Array.from(containerRef.current?.querySelectorAll('.reading-cursor') || [])
+      const pane = containerRef.current?.getBoundingClientRect()
+      if (!els.length || !pane) { showToast('Nothing on screen to snip', 'Scroll the passage into view first.'); return }
+      const rs = els.map((el) => el.getBoundingClientRect())
+      const pad = 6
+      const rect = {
+        x: Math.max(pane.left, Math.min(...rs.map((r) => r.left)) - pad),
+        y: Math.max(pane.top, Math.min(...rs.map((r) => r.top)) - pad),
+        right: Math.min(pane.right, Math.max(...rs.map((r) => r.right)) + pad),
+        bottom: Math.min(pane.bottom, Math.max(...rs.map((r) => r.bottom)) + pad),
+      }
+      // Hide the cursor tint so it isn't in the picture, then capture.
+      setSnipping(true)
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 30))))
+      const res = await window.electronAPI.captureRegion(
+        { x: rect.x, y: rect.y, width: rect.right - rect.x, height: rect.bottom - rect.y }, rootDir)
+      setSnipping(false)
+      if (!res.ok || !res.path) { showToast('Snip failed', res.error || ''); return }
+      const prefix = `I'm reading ${ctx}. Snapshot of the passage (image): ${res.path} ${cites}\n\n`
+      if (onSetChatInput) onSetChatInput(prefix)
+      showToast('Snip copied', 'Image on the clipboard, and its path is in the terminal.', 3500)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [file, readRange, readingContext, onSetChatInput, onAskAgent, rootDir])
+
+  const moveReadCursor = useCallback((delta: number, extend: boolean) => {
+    if (!annotationBlocks.length) return
+    setReadCursor((cur) => {
+      if (!cur) {
+        const start = firstVisibleBlockIndex(annotationBlocks)
+        return { anchor: start, head: start }
+      }
+      const head = Math.min(annotationBlocks.length - 1, Math.max(0, cur.head + delta))
+      return extend ? { anchor: cur.anchor, head } : { anchor: head, head }
+    })
+  }, [annotationBlocks, firstVisibleBlockIndex])
+
+  useEffect(() => {
+    if (!readingSupported) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return
+      const active = document.activeElement as HTMLElement | null
+      // Only the focused pane (split view has two), and never while typing.
+      if (!active || !containerRef.current?.contains(active)) return
+      if (active.closest('input, textarea, [contenteditable="true"], .cm-editor')) return
+      const k = e.key
+      let handled = true
+      if (k === 'j' || k === 'J') moveReadCursor(1, e.shiftKey)
+      else if (k === 'k' || k === 'K') moveReadCursor(-1, e.shiftKey)
+      else if (!readCursor) handled = false
+      else if (k === 'Escape') setReadCursor(null)
+      else if (k === 'a') void readingAction('ask')
+      else if (k === 'e') void readingAction('explain')
+      else if (k === 'h') void readingAction('highlight')
+      else if (k === 'n') void readingAction('note')
+      else if (k === 's') void readingAction('snip')
+      else if (k === 'c') void readingAction('copy')
+      else handled = false
+      if (handled) e.preventDefault()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [readingSupported, readCursor, moveReadCursor, readingAction])
+
+  // Mouse: with the cursor active, a plain click on a block moves it there.
+  useEffect(() => {
+    const container = containerRef.current
+    if (!container || !readCursor || !readingSupported) return
+    const onClick = (e: MouseEvent) => {
+      const sel = window.getSelection()
+      if (sel && !sel.isCollapsed) return // a text selection, not a block pick
+      const target = e.target as HTMLElement
+      let idx = -1
+      if (file?.type === 'epub') {
+        const div = target.closest('div.chunk') as HTMLElement | null
+        if (div?.id) idx = annotationBlocks.findIndex((b) => b.divId === div.id && b.chunkFile === epubChapterFile)
+      } else {
+        const pageEl = target.closest('[data-page]') as HTMLElement | null
+        const pageNum = Number(pageEl?.getAttribute('data-page'))
+        if (pageEl && pageNum) {
+          const r = pageEl.getBoundingClientRect()
+          const x = (e.clientX - r.left) / r.width
+          const y = (e.clientY - r.top) / r.height
+          idx = annotationBlocks.findIndex((b) => b.page === pageNum && b.bbox &&
+            x >= b.bbox[0] && x <= b.bbox[0] + b.bbox[2] && y >= b.bbox[1] && y <= b.bbox[1] + b.bbox[3])
+        }
+      }
+      if (idx >= 0) setReadCursor(e.shiftKey ? { anchor: readCursor.anchor, head: idx } : { anchor: idx, head: idx })
+    }
+    container.addEventListener('click', onClick)
+    return () => container.removeEventListener('click', onClick)
+  }, [readCursor, readingSupported, annotationBlocks, file?.type, epubChapterFile])
+
   // Debounced autosave for plain code/text files. The timer closes over the
   // path and value, so a pending save still writes the right file after a
   // buffer switch.
@@ -1058,10 +1304,18 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
         onAskAgent(prompt)
       }))
 
+      // Single-key accelerators while the toolbar is up (the badge is the
+      // signifier). ⌘⇧3/⌘⇧4 would be the obvious pick but macOS owns them
+      // (screenshots), so the toolbar acts as a tiny keyboard menu instead.
+      const keyActions: Record<string, () => void> = {}
       if (file.type === 'pdf' || file.type === 'epub') {
         const anchor = { x: rect.left + rect.width / 2, y: rect.bottom + 8 }
-        menu.appendChild(makeBtn('Highlight', '', () => { createHighlight(text, false) }))
-        menu.appendChild(makeBtn('Note', '', () => { createHighlight(text, true, anchor) }))
+        const hl = makeBtn('Highlight', 'H', () => { createHighlight(text, false) })
+        const nt = makeBtn('Note', 'N', () => { createHighlight(text, true, anchor) })
+        menu.appendChild(hl)
+        menu.appendChild(nt)
+        keyActions.h = () => hl.click()
+        keyActions.n = () => nt.click()
       }
 
       // Without this, mousedown on a toolbar button moves focus out of the
@@ -1070,10 +1324,23 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
 
       document.body.appendChild(menu)
 
+      const onMenuKey = (e: KeyboardEvent) => {
+        if (!menu.isConnected) { document.removeEventListener('keydown', onMenuKey, true); return }
+        if (e.metaKey || e.ctrlKey || e.altKey) return
+        const act = e.key === 'Escape' ? () => { menu.remove(); selection.removeAllRanges() } : keyActions[e.key.toLowerCase()]
+        if (!act) return
+        // Capture phase + stop: the reading-mode keys (h, n…) must not also fire.
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        act()
+        document.removeEventListener('keydown', onMenuKey, true)
+      }
+      document.addEventListener('keydown', onMenuKey, true)
       const cleanup = (e: MouseEvent) => {
         if (!menu.contains(e.target as Node)) {
           menu.remove()
           document.removeEventListener('mousedown', cleanup)
+          document.removeEventListener('keydown', onMenuKey, true)
         }
       }
       setTimeout(() => document.addEventListener('mousedown', cleanup), 0)
@@ -1112,6 +1379,15 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
   return (
     <div ref={containerRef} className="h-full relative" tabIndex={0} style={{ outline: 'none' }}>
       {findBarOpen && <FindBar onClose={() => setFindBarOpen(false)} scopeRef={containerRef} />}
+      {readingSupported && (
+        <ReadingHintBar
+          active={!!readCursor}
+          count={readRange.length}
+          onStart={() => { moveReadCursor(0, false); containerRef.current?.focus() }}
+          onAction={(a) => void readingAction(a)}
+          onExit={() => setReadCursor(null)}
+        />
+      )}
       {file.type === 'pdf' && (
         <PDFViewer
           key={`${file.path}#${file.initialPage ?? ''}`}
@@ -1121,9 +1397,10 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
           fileName={file.name}
           onPageChange={(page, _total) => onPageChange?.(page)}
           onDocumentReady={onDocumentReady}
-          highlightBboxes={speechHighlight ? speechHighlight.bboxes : highlightBboxes}
-          highlightPageNumber={speechHighlight ? speechHighlight.page : highlightPageNumber}
-          highlightRequestId={speechHighlight ? speechHighlight.requestId : highlightRequestId}
+          highlightBboxes={speechHighlight ? speechHighlight.bboxes : readingPdfHighlight ? readingPdfHighlight.bboxes : highlightBboxes}
+          highlightPageNumber={speechHighlight ? speechHighlight.page : readingPdfHighlight ? readingPdfHighlight.page : highlightPageNumber}
+          highlightRequestId={speechHighlight ? speechHighlight.requestId : readingPdfHighlight ? readingPdfHighlight.requestId : highlightRequestId}
+          highlightVariant={!speechHighlight && readingPdfHighlight ? 'cursor' : 'pulse'}
           annotationHighlights={annotationHighlights}
           onAnnotationClick={(id, x, y) => setOpenAnnotation({ id, x, y: y + 8 })}
           onToggleNotes={onToggleNotes ? () => onToggleNotes(file.path) : undefined}
@@ -1191,7 +1468,7 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
           rootDir={rootDir}
           onClose={onClose}
           sendAgentMessage={onAskAgent}
-          citationTarget={speechEpubTarget || epubCitationTarget}
+          citationTarget={speechEpubTarget || readingEpubTarget || epubCitationTarget}
           annotations={annotations}
           onToggleNotes={onToggleNotes ? () => onToggleNotes(file.path) : undefined}
           onToggleSpeech={speaking ? stopSpeech : startSpeech}
@@ -1209,7 +1486,7 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
           onClose={onClose}
           sendAgentMessage={onAskAgent}
           overrideHash={file.weblinkData.indexHash}
-          citationTarget={speechEpubTarget || epubCitationTarget}
+          citationTarget={speechEpubTarget || readingEpubTarget || epubCitationTarget}
         />
       )}
       {speaking && (

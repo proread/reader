@@ -65,6 +65,33 @@ async function main() {
     assert.equal(fs.readFileSync(notePath, 'utf-8'), agentText, 'a disk reload was renumbered')
     console.log("Step 3: an agent's file is shown exactly as written")
 
+    // Enter continues a lettered sub-list (vim insert mode), and the new
+    // item gets the next letter at the same indent.
+    const lettered = path.join(rootDir, 'lettered.md')
+    fs.writeFileSync(lettered, '# Team\n\n1. Projects\n  a. first task\n  b. second task\n')
+    await page.getByText('lettered.md', { exact: true }).first().click()
+    await page.waitForFunction(
+      () => (document.querySelector('.cm-content')?.textContent || '').includes('second task'),
+      undefined, { timeout: 15000 }
+    )
+    await page.locator('.cm-line', { hasText: 'b. second task' }).click()
+    await page.keyboard.press('Escape')
+    await page.keyboard.type('A') // vim: append at end of line
+    await page.keyboard.press('Enter')
+    await page.keyboard.type('third task')
+    await page.keyboard.press('Escape')
+    const afterEnter = await waitForFile(lettered, (t) => t.includes('third task'), 'Enter on a lettered item never saved')
+    assert.equal(afterEnter, '# Team\n\n1. Projects\n  a. first task\n  b. second task\n  c. third task\n')
+    console.log('Step 4: Enter on "  b. …" continued the list with "  c. "')
+
+    // Vim normal mode: Enter is a motion, never an edit.
+    await page.locator('.cm-line', { hasText: 'a. first task' }).click()
+    await page.keyboard.press('Escape')
+    await page.keyboard.press('Enter')
+    await page.waitForTimeout(1500)
+    assert.equal(fs.readFileSync(lettered, 'utf-8'), afterEnter, 'Enter in vim normal mode edited the file')
+    console.log('Step 5: Enter in vim normal mode moved the cursor without editing')
+
     console.log('\n✓ markdown-list-renumber e2e passed!')
   } finally {
     if (app) await Promise.race([app.close().catch(() => {}), new Promise((r) => setTimeout(r, 5000))])

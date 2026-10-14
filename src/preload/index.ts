@@ -7,13 +7,23 @@ export interface FileEntry {
   mtimeMs?: number
 }
 
+// Set by main for every window except the first: what kind of window this
+// is (a main window or a popout) and what it opens with.
+const windowInitArg = process.argv.find((a) => a.startsWith('--proread-window='))
+let windowInit: { kind?: 'main' | 'popout'; rootDir?: string | null; file?: unknown; fresh?: boolean } | null = null
+try {
+  windowInit = windowInitArg ? JSON.parse(decodeURIComponent(windowInitArg.slice('--proread-window='.length))) : null
+} catch {}
+
 contextBridge.exposeInMainWorld('electronAPI', {
+  getWindowInit: () => windowInit,
   getTestConfig: (): { e2e: boolean; rootDir: string | null; citationMessage: string | null } => ({
     e2e: process.env.LOCAL_READER_E2E === '1',
     // A dev convenience: open a folder automatically on launch. Set either
     // PROREAD_DEV_FOLDER, or put the path in local-reader/.dev-folder
     // (gitignored) — see devStartupFolder() in the main process.
-    rootDir:
+    // Startup folders are for the first window only.
+    rootDir: windowInit ? null :
       process.env.LOCAL_READER_E2E_ROOT_DIR ||
       process.argv.find((a) => a.startsWith('--proread-dev-folder='))?.slice('--proread-dev-folder='.length) ||
       null,
@@ -162,6 +172,23 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('fs:createFileIfMissing', filePath, content),
   artifactSetState: (filePath: string, json: string): Promise<{ ok: boolean; content?: string; error?: string }> =>
     ipcRenderer.invoke('artifact:setState', filePath, json),
+  captureRegion: (rect: { x: number; y: number; width: number; height: number }, rootDir: string): Promise<{ ok: boolean; path?: string; error?: string }> =>
+    ipcRenderer.invoke('capture:region', rect, rootDir),
+  // Windows: new main windows (one per folder), popouts attached to this
+  // window's library, and the popout → main-window terminal handoff.
+  newWindow: (rootDir?: string | null): Promise<{ ok: boolean; focused?: boolean }> =>
+    ipcRenderer.invoke('window:new', rootDir ?? null),
+  claimFolder: (rootDir: string): Promise<{ ok: boolean; focused?: boolean }> =>
+    ipcRenderer.invoke('window:claimFolder', rootDir),
+  popoutFile: (file: unknown): Promise<{ ok: boolean; error?: string }> =>
+    ipcRenderer.invoke('window:popout', file),
+  parentTerminalWrite: (text: string): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('window:parentTerminalWrite', text),
+  onTerminalRemoteWrite: (callback: (data: { text: string }) => void) => {
+    const listener = (_event: any, data: any) => callback(data)
+    ipcRenderer.on('terminal:remote-write', listener)
+    return () => ipcRenderer.removeListener('terminal:remote-write', listener)
+  },
   onShortcutCloseTab: (callback: () => void) => {
     ipcRenderer.on('shortcut:close-tab', callback)
     return () => ipcRenderer.removeListener('shortcut:close-tab', callback)

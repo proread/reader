@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, dialog, globalShortcut, shell, clipboard, crashReporter, protocol, screen } from 'electron'
+import { app, BrowserWindow, Menu, ipcMain, dialog, globalShortcut, shell, clipboard, crashReporter, protocol, screen } from 'electron'
 import { join, relative } from 'path'
 import * as fsPath from 'path'
 import * as fs from 'fs'
@@ -291,17 +291,69 @@ function writeAgentInstructionFiles(rootDir: string): void {
     const noticeKey = `agent-files-notice:${rootDir}`
     if (!db.getSetting(noticeKey)) {
       db.setSetting(noticeKey, '1')
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('agents:first-write', {
-          files: AGENT_INSTRUCTION_FILES.join(', '),
-        })
-      }
+      sendToLibrary(rootDir, 'agents:first-write', {
+        files: AGENT_INSTRUCTION_FILES.join(', '),
+      })
     }
   } catch {}
 }
 
-let mainWindow: BrowserWindow | null = null
-let ptyProcess: any = null
+// --- Windows ---
+// Two kinds (Obsidian's model): a MAIN window owns one library folder — at
+// most one main window per folder, so opening a folder that's already open
+// focuses its window instead. A POPOUT is a secondary window attached to a
+// main window's library: tabs + viewer only (no tree, no terminal), sharing
+// the library's watcher and index, and closing with its main window.
+type WindowKind = 'main' | 'popout'
+interface WindowInit {
+  kind?: WindowKind
+  rootDir?: string | null
+  // Popouts: the file shown in the window's first tab (renderer OpenFile shape)
+  file?: unknown
+  parentId?: number
+  // A new main window starts with no folder (it doesn't reopen the last one,
+  // which is already open in the window that saved it).
+  fresh?: boolean
+}
+interface WindowInfo {
+  win: BrowserWindow
+  kind: WindowKind
+  rootDir: string | null
+  parentId?: number // popouts: the main window's webContents id
+}
+// Keyed by webContents id — what every IPC event carries as event.sender.
+const windows = new Map<number, WindowInfo>()
+
+function liveWindows(): WindowInfo[] {
+  return [...windows.values()].filter((w) => !w.win.isDestroyed())
+}
+
+// Every window showing this library: its main window and its popouts.
+function sendToLibrary(rootDir: string, channel: string, payload: unknown): void {
+  for (const w of liveWindows()) {
+    if (w.rootDir === rootDir) {
+      try { w.win.webContents.send(channel, payload) } catch {}
+    }
+  }
+}
+
+function broadcast(channel: string, payload: unknown): void {
+  for (const w of liveWindows()) {
+    try { w.win.webContents.send(channel, payload) } catch {}
+  }
+}
+
+function mainWindowForFolder(rootDir: string, exceptId?: number): WindowInfo | undefined {
+  return liveWindows().find((w) => w.kind === 'main' && w.rootDir === rootDir && w.win.webContents.id !== exceptId)
+}
+
+function focusWindow(win: BrowserWindow): void {
+  if (process.env.LOCAL_READER_E2E === '1') return // test windows never take focus
+  if (win.isMinimized()) win.restore()
+  win.show()
+  win.focus()
+}
+
 let ptyModule: any = null
 
 // Load node-pty dynamically since it's a native module
@@ -312,19 +364,69 @@ try {
   console.error('[main] Failed to load node-pty:', err)
 }
 
-function createWindow(): void {
-  // Test runs open a real window, which would otherwise jump in front of
-  // whatever the user is doing — several times per suite. Shown without
-  // focus instead, so it still lays out and renders normally.
-  const testRun = process.env.LOCAL_READER_E2E === '1'
+const testRun = process.env.LOCAL_READER_E2E === '1'
+
+// One-time app-level setup (IPC handlers and app events must register once,
+// however many windows open).
+function setupAppOnce(): void {
+  // Test runs open real windows, which would otherwise jump in front of
+  // whatever the user is doing — several times per suite.
   if (testRun) app.dock?.hide()
   startConfigWatch()
 
-  mainWindow = new BrowserWindow({
-    width: 1400,
-    height: 900,
-    minWidth: 800,
-    minHeight: 600,
+  // Global shortcuts act on whichever window has focus.
+  app.on('browser-window-focus', () => {
+    const focused = () => BrowserWindow.getFocusedWindow()?.webContents
+    globalShortcut.register('CommandOrControl+Shift+1', () => {
+      console.log('[main] Ask shortcut triggered')
+      const wc = focused()
+      wc?.copy()
+      setTimeout(() => { if (wc && !wc.isDestroyed()) wc.send('shortcut:ask') }, 150)
+    })
+    globalShortcut.register('CommandOrControl+Shift+2', () => {
+      console.log('[main] Summarize shortcut triggered')
+      const wc = focused()
+      wc?.copy()
+      setTimeout(() => { if (wc && !wc.isDestroyed()) wc.send('shortcut:summarize') }, 150)
+    })
+  })
+
+  app.on('browser-window-blur', () => {
+    globalShortcut.unregisterAll()
+  })
+
+  // PDF page (no longer needed with react-pdf but keep for compat)
+  ipcMain.handle('pdf:getCurrentPage', async () => 0)
+
+  initBrowsingSession()
+  registerBrowserHandlers()
+
+  if (!testRun) {
+    app.dock?.setMenu(Menu.buildFromTemplate([
+      { label: 'New Window', click: () => createWindow({ kind: 'main', fresh: true }) },
+    ]))
+  }
+}
+
+function createWindow(init: WindowInit = {}): BrowserWindow {
+  const kind: WindowKind = init.kind ?? 'main'
+  const parent = init.parentId != null ? windows.get(init.parentId) : undefined
+  // Cascade new windows off the focused one so they don't stack exactly.
+  const anchor = parent?.win ?? BrowserWindow.getFocusedWindow() ?? liveWindows()[0]?.win
+  const anchorBounds = anchor && !anchor.isDestroyed() ? anchor.getBounds() : null
+  const size = kind === 'popout' ? { width: 900, height: 800 } : { width: 1400, height: 900 }
+  const position = anchorBounds ? { x: anchorBounds.x + 32, y: anchorBounds.y + 32 } : {}
+  // Only the first window gets an empty init — it's the one that restores the
+  // last folder (or takes the e2e/dev startup folder).
+  const initArg = Object.keys(init).length
+    ? [`--proread-window=${encodeURIComponent(JSON.stringify({ ...init, kind }))}`]
+    : []
+
+  const win = new BrowserWindow({
+    ...size,
+    ...position,
+    minWidth: kind === 'popout' ? 400 : 800,
+    minHeight: kind === 'popout' ? 300 : 600,
     titleBarStyle: 'hiddenInset',
     // Test runs never show the window at all. showInactive() still put it on
     // screen, just behind — which is its own kind of distracting. A hidden
@@ -334,10 +436,12 @@ function createWindow(): void {
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       // env mutations in main don't reliably reach the renderer, so pass the
-      // dev startup folder as an argument the preload can read.
-      additionalArguments: process.env.PROREAD_DEV_FOLDER
-        ? [`--proread-dev-folder=${process.env.PROREAD_DEV_FOLDER}`]
-        : [],
+      // dev startup folder (and this window's init) as arguments the preload
+      // can read.
+      additionalArguments: [
+        ...(process.env.PROREAD_DEV_FOLDER ? [`--proread-dev-folder=${process.env.PROREAD_DEV_FOLDER}`] : []),
+        ...initArg,
+      ],
       // Sandboxed: the preload uses only contextBridge + ipcRenderer (the
       // clipboard read goes through main), which is sandbox-compatible.
       sandbox: true,
@@ -355,38 +459,47 @@ function createWindow(): void {
       webviewTag: true
     }
   })
+  const wc = win.webContents
+  const wcId = wc.id
+  windows.set(wcId, {
+    win,
+    kind,
+    rootDir: init.rootDir ?? null,
+    parentId: kind === 'popout' ? init.parentId : undefined,
+  })
+  if (init.rootDir) allowServableRoot(init.rootDir)
 
   // Open external links in system browser instead of navigating the app
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+  wc.setWindowOpenHandler(({ url }) => {
     if (url.startsWith('http://') || url.startsWith('https://')) {
       shell.openExternal(url)
     }
     return { action: 'deny' }
   })
   if (!testRun) {
-    mainWindow.once('ready-to-show', () => mainWindow?.show())
+    win.once('ready-to-show', () => win.show())
 
-  // In macOS fullscreen, hovering the top edge reveals a native title bar for
-  // hiddenInset windows (traffic lights + window title) on top of the app's
-  // own auto-hidden bar. Hide the buttons and blank the title while fullscreen
-  // so the native reveal is as close to invisible as Electron allows.
-  mainWindow.on('enter-full-screen', () => {
-    try {
-      mainWindow?.setWindowButtonVisibility(false)
-      mainWindow?.setTitle('')
-    } catch {}
-    mainWindow?.webContents.send('window:fullscreen', true)
-  })
-  mainWindow.on('leave-full-screen', () => {
-    try {
-      mainWindow?.setWindowButtonVisibility(true)
-      mainWindow?.setTitle('Proread')
-    } catch {}
-    mainWindow?.webContents.send('window:fullscreen', false)
-  })
+    // In macOS fullscreen, hovering the top edge reveals a native title bar for
+    // hiddenInset windows (traffic lights + window title) on top of the app's
+    // own auto-hidden bar. Hide the buttons and blank the title while fullscreen
+    // so the native reveal is as close to invisible as Electron allows.
+    win.on('enter-full-screen', () => {
+      try {
+        win.setWindowButtonVisibility(false)
+        win.setTitle('')
+      } catch {}
+      wc.send('window:fullscreen', true)
+    })
+    win.on('leave-full-screen', () => {
+      try {
+        win.setWindowButtonVisibility(true)
+        win.setTitle('Proread')
+      } catch {}
+      wc.send('window:fullscreen', false)
+    })
   }
 
-  mainWindow.webContents.on('will-navigate', (event, url) => {
+  wc.on('will-navigate', (event, url) => {
     // Allow dev server hot reload URLs
     if (url.startsWith('http://localhost')) return
     if (url.startsWith('http://') || url.startsWith('https://')) {
@@ -398,7 +511,7 @@ function createWindow(): void {
     // contents page or an endnote link resolves to file:///…/app.asar/out/
     // renderer/part001.xhtml, which does not exist, and the window dies with
     // ERR_FILE_NOT_FOUND. Chapters are navigated in-app, never by the browser.
-    const current = mainWindow.webContents.getURL()
+    const current = wc.getURL()
     if (url !== current) {
       console.warn('[main] blocked navigation away from the app:', url)
       event.preventDefault()
@@ -406,54 +519,107 @@ function createWindow(): void {
   })
 
   // Intercept Cmd+F to prevent Electron's native find bar (we use our own)
-  mainWindow.webContents.on('before-input-event', (_event, input) => {
-    if ((input.meta || input.control) && !input.shift && !(input.meta && input.control) && input.key === 'f' && input.type === 'keyDown') {
+  wc.on('before-input-event', (_event, input) => {
+    if (input.type !== 'keyDown') return
+    const mod = (input.meta || input.control) && !(input.meta && input.control)
+    if (mod && !input.shift && input.key === 'f') {
       _event.preventDefault()
-      mainWindow?.webContents.send('shortcut:find')
+      wc.send('shortcut:find')
     }
     // Cmd+W: the default menu's Close Window accelerator would close the whole
     // app; claim it here so the renderer can close just the active tab (it
     // calls window.close() itself when nothing is left to close).
-    if ((input.meta || input.control) && !input.shift && !(input.meta && input.control) && input.key.toLowerCase() === 'w' && input.type === 'keyDown') {
+    if (mod && !input.shift && input.key.toLowerCase() === 'w') {
       _event.preventDefault()
-      mainWindow?.webContents.send('shortcut:close-tab')
+      wc.send('shortcut:close-tab')
+    }
+    // Cmd+Shift+N: a new main window (claimed here so it works with focus in
+    // the terminal or an iframe too).
+    if (mod && input.shift && input.key.toLowerCase() === 'n') {
+      _event.preventDefault()
+      createWindow({ kind: 'main', fresh: true })
     }
   })
 
-  // Register global shortcuts
-  app.on('browser-window-focus', () => {
-    globalShortcut.register('CommandOrControl+Shift+1', () => {
-      console.log('[main] Ask shortcut triggered')
-      mainWindow?.webContents.copy()
-      setTimeout(() => {
-        mainWindow?.webContents.send('shortcut:ask')
-      }, 150)
-    })
-    globalShortcut.register('CommandOrControl+Shift+2', () => {
-      console.log('[main] Summarize shortcut triggered')
-      mainWindow?.webContents.copy()
-      setTimeout(() => {
-        mainWindow?.webContents.send('shortcut:summarize')
-      }, 150)
-    })
+  win.on('closed', () => {
+    const info = windows.get(wcId)
+    windows.delete(wcId)
+    unsubscribeWatch(wcId)
+    killWindowPtys(wcId)
+    // Popouts belong to their main window's session: they close with it.
+    if (info?.kind === 'main') {
+      for (const w of liveWindows()) {
+        if (w.kind === 'popout' && w.parentId === wcId) w.win.close()
+      }
+    }
   })
-
-  app.on('browser-window-blur', () => {
-    globalShortcut.unregisterAll()
-  })
-
-  // PDF page (no longer needed with react-pdf but keep for compat)
-  ipcMain.handle('pdf:getCurrentPage', async () => 0)
-
-  initBrowsingSession()
-  registerBrowserHandlers(() => mainWindow)
 
   if (process.env.ELECTRON_RENDERER_URL) {
-    mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL)
+    win.loadURL(process.env.ELECTRON_RENDERER_URL)
   } else {
-    mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
+    win.loadFile(join(__dirname, '../renderer/index.html'))
   }
+  return win
 }
+
+// New main window. With a folder that's already open in a main window, that
+// window is focused instead (one window per folder).
+ipcMain.handle('window:new', (_event, rootDir?: string | null) => {
+  if (rootDir) {
+    const existing = mainWindowForFolder(rootDir)
+    if (existing) {
+      focusWindow(existing.win)
+      return { ok: true, focused: true }
+    }
+  }
+  createWindow({ kind: 'main', rootDir: rootDir || null, fresh: true })
+  return { ok: true, focused: false }
+})
+
+// A main window is about to show this folder. Refused (and the owning
+// window focused) when another main window already has it open.
+ipcMain.handle('window:claimFolder', (event, rootDir: string) => {
+  const info = windows.get(event.sender.id)
+  if (!info) return { ok: false }
+  const owner = mainWindowForFolder(rootDir, event.sender.id)
+  if (owner) {
+    focusWindow(owner.win)
+    return { ok: false, focused: true }
+  }
+  if (info.kind === 'main') {
+    // Popouts follow their main window: a folder switch there closes them.
+    if (info.rootDir && info.rootDir !== rootDir) {
+      for (const w of liveWindows()) {
+        if (w.kind === 'popout' && w.parentId === event.sender.id) w.win.close()
+      }
+    }
+    info.rootDir = rootDir
+    allowServableRoot(rootDir)
+  }
+  return { ok: true }
+})
+
+// Pop a file out into a window attached to this window's library. From a
+// popout, the new popout attaches to the same main window.
+ipcMain.handle('window:popout', (event, file: unknown) => {
+  const info = windows.get(event.sender.id)
+  if (!info || !info.rootDir) return { ok: false, error: 'No library open' }
+  const parentId = info.kind === 'popout' ? info.parentId : event.sender.id
+  if (parentId == null || !windows.has(parentId)) return { ok: false, error: 'No main window' }
+  createWindow({ kind: 'popout', rootDir: info.rootDir, file, parentId })
+  return { ok: true }
+})
+
+// Popouts have no terminal: "ask the agent" from one types into its main
+// window's terminal and brings that window forward.
+ipcMain.handle('window:parentTerminalWrite', (event, text: string) => {
+  const info = windows.get(event.sender.id)
+  const parent = info?.parentId != null ? windows.get(info.parentId) : undefined
+  if (!parent || parent.win.isDestroyed()) return { ok: false }
+  focusWindow(parent.win)
+  parent.win.webContents.send('terminal:remote-write', { text })
+  return { ok: true }
+})
 
 // --- File System IPC ---
 
@@ -562,6 +728,33 @@ ipcMain.handle('artifact:setState', async (_event, filePath: string, json: strin
   }
 })
 
+// Reading mode's "snip": capture a region of the window (CSS px, relative
+// to the page), copy it to the clipboard as an image, and save it as a PNG in
+// the library's .proread/snips/ so a terminal agent can read it by path.
+// Works for any viewer (PDF canvas, EPUB HTML) because it captures pixels.
+ipcMain.handle('capture:region', async (event, rect: { x: number; y: number; width: number; height: number }, rootDir: string) => {
+  try {
+    if (!isServablePath(rootDir)) return { ok: false, error: 'Not an open library' }
+    const r = {
+      x: Math.max(0, Math.round(rect.x)),
+      y: Math.max(0, Math.round(rect.y)),
+      width: Math.max(1, Math.round(rect.width)),
+      height: Math.max(1, Math.round(rect.height)),
+    }
+    const image = await event.sender.capturePage(r)
+    if (image.isEmpty()) return { ok: false, error: 'Capture was empty' }
+    clipboard.writeImage(image)
+    const dir = join(rootDir, '.proread', 'snips')
+    await fsp.mkdir(dir, { recursive: true })
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+    const file = join(dir, `snip-${stamp}.png`)
+    await fsp.writeFile(file, image.toPNG())
+    return { ok: true, path: file }
+  } catch (err: any) {
+    return { ok: false, error: String(err?.message || err) }
+  }
+})
+
 // Create a file only if it doesn't exist ('wx' = fail on existing, so an
 // existing file can never be overwritten, race-free). Used by daily notes.
 ipcMain.handle('fs:createFileIfMissing', async (_event, filePath: string, content: string) => {
@@ -626,9 +819,10 @@ async function findFileByHash(rootDir: string, hash: string, documentType: strin
   return undefined
 }
 
-ipcMain.handle('fs:rename', async (_event, oldPath: string, newPath: string) => {
+ipcMain.handle('fs:rename', async (event, oldPath: string, newPath: string) => {
   try {
     fs.renameSync(oldPath, newPath)
+    const watchedRootDir = windows.get(event.sender.id)?.rootDir ?? watchSubscriptions.get(event.sender.id)
     if (watchedRootDir) {
       const stat = fs.statSync(newPath)
       if (stat.isDirectory()) {
@@ -668,10 +862,56 @@ ipcMain.handle('fs:copyToClipboard', async (_event, text: string) => {
 })
 
 // --- File Watching ---
-let fsWatcher: fs.FSWatcher | null = null
-let watchDebounceTimer: ReturnType<typeof setTimeout> | null = null
-const watchPendingFiles = new Set<string>()
-let watchedRootDir: string | null = null
+// One recursive watcher per open library, shared by every window showing it
+// (a main window and its popouts); closed when the last subscriber leaves.
+interface LibraryWatch {
+  watcher: fs.FSWatcher
+  timer: ReturnType<typeof setTimeout> | null
+  pending: Set<string>
+  subscribers: Set<number> // webContents ids
+}
+const libraryWatches = new Map<string, LibraryWatch>()
+const watchSubscriptions = new Map<number, string>() // webContents id → rootDir
+
+function unsubscribeWatch(wcId: number): void {
+  const rootDir = watchSubscriptions.get(wcId)
+  if (!rootDir) return
+  watchSubscriptions.delete(wcId)
+  const w = libraryWatches.get(rootDir)
+  if (!w) return
+  w.subscribers.delete(wcId)
+  if (w.subscribers.size === 0) {
+    try { w.watcher.close() } catch {}
+    if (w.timer) clearTimeout(w.timer)
+    libraryWatches.delete(rootDir)
+  }
+}
+
+function startLibraryWatch(rootDir: string): LibraryWatch {
+  const w: LibraryWatch = { watcher: null as unknown as fs.FSWatcher, timer: null, pending: new Set(), subscribers: new Set() }
+  w.watcher = fs.watch(rootDir, { recursive: true }, (_eventType, filename) => {
+    // Skip hidden files and .proread internals
+    if (filename && (filename.startsWith('.') && !filename.startsWith('.proread'))) return
+    // Auto-index new .weblink files
+    if (filename && filename.endsWith('.weblink')) {
+      autoIndexWeblink(rootDir, filename)
+    }
+    // Debounce: coalesce rapid changes into one notification — but keep
+    // EVERY filename from the burst. Sending only the last one dropped a
+    // user file's change whenever the indexer wrote .proread files in the
+    // same window, so open viewers missed live reloads.
+    if (filename) w.pending.add(filename)
+    if (w.timer) clearTimeout(w.timer)
+    w.timer = setTimeout(() => {
+      w.timer = null
+      const filenames = [...w.pending]
+      w.pending.clear()
+      sendToLibrary(rootDir, 'fs:changed', { filename: filenames[filenames.length - 1] ?? filename, filenames })
+    }, 300)
+  })
+  libraryWatches.set(rootDir, w)
+  return w
+}
 const weblinkIndexingSet = new Set<string>()
 
 async function autoIndexWeblink(rootDir: string, filename: string): Promise<void> {
@@ -692,9 +932,7 @@ async function autoIndexWeblink(rootDir: string, filename: string): Promise<void
       if (result.type) content.type = result.type
       fs.writeFileSync(fullPath, JSON.stringify(content, null, 2), 'utf-8')
       console.log('[weblink-auto] Indexed successfully:', fullPath)
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('fs:changed', { filename })
-      }
+      sendToLibrary(rootDir, 'fs:changed', { filename })
     } else {
       console.error('[weblink-auto] Failed:', result.error)
     }
@@ -784,48 +1022,24 @@ function cleanupLegacyKmapMcp(rootDir?: string): void {
   } catch {}
 }
 
-ipcMain.handle('fs:watch', async (_event, dirPath: string) => {
+ipcMain.handle('fs:watch', async (event, dirPath: string) => {
   allowServableRoot(dirPath)
   cleanupLegacyKmapMcp(dirPath)
-  // Clean up existing watcher
-  if (fsWatcher) {
-    fsWatcher.close()
-    fsWatcher = null
-  }
-  watchedRootDir = dirPath
+  const wcId = event.sender.id
+  if (watchSubscriptions.get(wcId) === dirPath) return { ok: true }
+  unsubscribeWatch(wcId)
   try {
-    fsWatcher = fs.watch(dirPath, { recursive: true }, (_eventType, filename) => {
-      // Skip hidden files and .proread internals
-      if (filename && (filename.startsWith('.') && !filename.startsWith('.proread'))) return
-      // Auto-index new .weblink files
-      if (filename && filename.endsWith('.weblink') && watchedRootDir) {
-        autoIndexWeblink(watchedRootDir, filename)
-      }
-      // Debounce: coalesce rapid changes into one notification — but keep
-      // EVERY filename from the burst. Sending only the last one dropped a
-      // user file's change whenever the indexer wrote .proread files in the
-      // same window, so open viewers missed live reloads.
-      if (filename) watchPendingFiles.add(filename)
-      if (watchDebounceTimer) clearTimeout(watchDebounceTimer)
-      watchDebounceTimer = setTimeout(() => {
-        const filenames = [...watchPendingFiles]
-        watchPendingFiles.clear()
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send('fs:changed', { filename: filenames[filenames.length - 1] ?? filename, filenames })
-        }
-      }, 300)
-    })
+    const w = libraryWatches.get(dirPath) ?? startLibraryWatch(dirPath)
+    w.subscribers.add(wcId)
+    watchSubscriptions.set(wcId, dirPath)
     return { ok: true }
   } catch (err: any) {
     return { ok: false, error: err.message }
   }
 })
 
-ipcMain.handle('fs:unwatch', async () => {
-  if (fsWatcher) {
-    fsWatcher.close()
-    fsWatcher = null
-  }
+ipcMain.handle('fs:unwatch', async (event) => {
+  unsubscribeWatch(event.sender.id)
   return { ok: true }
 })
 
@@ -836,20 +1050,19 @@ ipcMain.handle('config:set', (_e, key: string, value: unknown) => {
   const res = writeConfigKey(key, value)
   // The file watcher below also fires, but broadcast immediately so the UI
   // doesn't wait on fs latency.
-  if (res.ok && mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('config:changed', readConfig())
-  }
+  if (res.ok) broadcast('config:changed', readConfig())
   return res
 })
 // The auto-hidden top bar needs the real pointer position: DOM mouse events
 // die over window-drag regions and native chrome, so the renderer polls this.
-ipcMain.handle('window:cursor', () => {
+ipcMain.handle('window:cursor', (event) => {
   try {
+    const win = BrowserWindow.fromWebContents(event.sender)
     const p = screen.getCursorScreenPoint()
-    const b = mainWindow?.getBounds()
+    const b = win?.getBounds()
     if (!b) return { inWindow: false, y: -1 }
     const inWindow = p.x >= b.x && p.x <= b.x + b.width && p.y >= b.y && p.y <= b.y + b.height
-    return { inWindow, x: p.x - b.x, y: p.y - b.y, fullscreen: !!mainWindow?.isFullScreen() }
+    return { inWindow, x: p.x - b.x, y: p.y - b.y, fullscreen: !!win?.isFullScreen() }
   } catch {
     return { inWindow: false, x: -1, y: -1, fullscreen: false }
   }
@@ -870,9 +1083,7 @@ function startConfigWatch(): void {
       if (name !== 'settings.json') return
       if (configWatchDebounce) clearTimeout(configWatchDebounce)
       configWatchDebounce = setTimeout(() => {
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send('config:changed', readConfig())
-        }
+        broadcast('config:changed', readConfig())
       }, 150)
     })
   } catch {}
@@ -1061,22 +1272,16 @@ ipcMain.handle('index:pdf', async (_event, rootDir: string, filePath: string) =>
     filePath,
     (status) => {
       console.log('[index] Progress:', filePath, status)
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('index:progress', { filePath, status })
-      }
+      sendToLibrary(rootDir, 'index:progress', { filePath, status })
     },
     () => {
       console.log('[index] Complete:', filePath)
       scheduleAgentInstructionWrite(rootDir)
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('index:complete', { filePath })
-      }
+      sendToLibrary(rootDir, 'index:complete', { filePath })
     },
     (error) => {
       console.error('[index] Failed:', filePath, error)
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('index:error', { filePath, error })
-      }
+      sendToLibrary(rootDir, 'index:error', { filePath, error })
     }
   )
   return { ok: true }
@@ -1091,21 +1296,15 @@ ipcMain.handle('index:bg-all', async (_event, rootDir: string) => {
   const { totalFiles, cloudSkipped } = await backgroundIndexAll(
     rootDir,
     (filePath, status) => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('index:progress', { filePath, status })
-      }
+      sendToLibrary(rootDir, 'index:progress', { filePath, status })
     },
     (filePath) => {
       scheduleAgentInstructionWrite(rootDir)
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('index:complete', { filePath })
-      }
+      sendToLibrary(rootDir, 'index:complete', { filePath })
     },
     (filePath, error) => {
       console.error('[bg-index] Failed:', filePath, error)
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('index:error', { filePath, error })
-      }
+      sendToLibrary(rootDir, 'index:error', { filePath, error })
     }
   )
   return { ok: true, totalFiles, cloudSkipped }
@@ -1119,26 +1318,18 @@ ipcMain.handle('index:download-cloud', async (_event, rootDir: string, filePaths
     rootDir,
     filePaths,
     (filePath, status) => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('index:progress', { filePath, status })
-      }
+      sendToLibrary(rootDir, 'index:progress', { filePath, status })
     },
     (filePath) => {
       scheduleAgentInstructionWrite(rootDir)
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('index:complete', { filePath })
-      }
+      sendToLibrary(rootDir, 'index:complete', { filePath })
     },
     (filePath, error) => {
       console.error('[cloud-index] Failed:', filePath, error)
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('index:error', { filePath, error })
-      }
+      sendToLibrary(rootDir, 'index:error', { filePath, error })
     },
     () => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('index:cloud-done', {})
-      }
+      sendToLibrary(rootDir, 'index:cloud-done', {})
     }
   )
   return { ok: true }
@@ -1157,6 +1348,21 @@ ipcMain.handle('agents:regenerate', async (_event, rootDir: string) => {
 
 // --- Terminal / PTY IPC ---
 
+// Right-panel terminal, one per window (keyed by webContents id).
+const windowPtys = new Map<number, any>()
+
+function killWindowPtys(wcId: number): void {
+  const p = windowPtys.get(wcId)
+  if (p) { try { p.kill() } catch {} }
+  windowPtys.delete(wcId)
+  for (const [id, owner] of tabPtyOwners) {
+    if (owner !== wcId) continue
+    try { tabPtys.get(id)?.kill() } catch {}
+    tabPtys.delete(id)
+    tabPtyOwners.delete(id)
+  }
+}
+
 ipcMain.on('pty:create', (event, options: { cwd?: string }) => {
   console.log('[main] pty:create called, cwd:', options.cwd)
   if (options.cwd) writeAgentInstructionFiles(options.cwd)
@@ -1167,9 +1373,13 @@ ipcMain.on('pty:create', (event, options: { cwd?: string }) => {
     return
   }
 
-  if (ptyProcess) {
-    try { ptyProcess.kill() } catch {}
+  // One right-panel terminal per window.
+  const wcId = event.sender.id
+  const previous = windowPtys.get(wcId)
+  if (previous) {
+    try { previous.kill() } catch {}
   }
+  let ptyProcess: any
 
   try {
     const shell = process.env.SHELL || '/bin/zsh'
@@ -1203,6 +1413,7 @@ ipcMain.on('pty:create', (event, options: { cwd?: string }) => {
       console.error('[main] pty spawn failed for', shell, e1)
       ptyProcess = trySpawn('/bin/zsh')
     }
+    windowPtys.set(wcId, ptyProcess)
 
     // Coalesce pty output so a high-throughput child (codex emitting a long
     // streaming response, a `cat` of a big file, etc.) doesn't flood the IPC
@@ -1218,7 +1429,7 @@ ipcMain.on('pty:create', (event, options: { cwd?: string }) => {
       if (!ptyBuf) return
       const out = ptyBuf
       ptyBuf = ''
-      if (mainWindow && !mainWindow.isDestroyed()) {
+      if (!event.sender.isDestroyed()) {
         try { event.sender.send('pty:data', out) } catch {}
       }
     }
@@ -1233,8 +1444,9 @@ ipcMain.on('pty:create', (event, options: { cwd?: string }) => {
 
     ptyProcess.onExit(({ exitCode }: { exitCode: number }) => {
       flushPty()
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        event.sender.send('pty:exit', exitCode)
+      if (windowPtys.get(wcId) === ptyProcess) windowPtys.delete(wcId)
+      if (!event.sender.isDestroyed()) {
+        try { event.sender.send('pty:exit', exitCode) } catch {}
       }
     })
   } catch (err) {
@@ -1245,6 +1457,7 @@ ipcMain.on('pty:create', (event, options: { cwd?: string }) => {
 // ── Tab terminals: id-keyed PTYs, independent of the legacy right-panel
 // singleton above. Each terminal tab owns one process for its lifetime.
 const tabPtys = new Map<number, any>()
+const tabPtyOwners = new Map<number, number>() // pty id → webContents id
 let nextTabPtyId = 1
 
 ipcMain.handle('pty-tab:create', (event, options: { cwd?: string }) => {
@@ -1268,11 +1481,13 @@ ipcMain.handle('pty-tab:create', (event, options: { cwd?: string }) => {
     })
     const id = nextTabPtyId++
     tabPtys.set(id, proc)
+    tabPtyOwners.set(id, event.sender.id)
     proc.onData((data: string) => {
       try { event.sender.send('pty-tab:data', { id, data }) } catch {}
     })
     proc.onExit(({ exitCode }: { exitCode: number }) => {
       tabPtys.delete(id)
+      tabPtyOwners.delete(id)
       try { event.sender.send('pty-tab:exit', { id, exitCode }) } catch {}
     })
     return { id }
@@ -1289,14 +1504,15 @@ ipcMain.on('pty-tab:resize', (_event, id: number, cols: number, rows: number) =>
 ipcMain.on('pty-tab:kill', (_event, id: number) => {
   try { tabPtys.get(id)?.kill() } catch {}
   tabPtys.delete(id)
+  tabPtyOwners.delete(id)
 })
 
-ipcMain.on('pty:write', (_event, data: string) => {
-  if (ptyProcess) ptyProcess.write(data)
+ipcMain.on('pty:write', (event, data: string) => {
+  windowPtys.get(event.sender.id)?.write(data)
 })
 
-ipcMain.on('pty:resize', (_event, cols: number, rows: number) => {
-  if (ptyProcess) try { ptyProcess.resize(cols, rows) } catch {}
+ipcMain.on('pty:resize', (event, cols: number, rows: number) => {
+  try { windowPtys.get(event.sender.id)?.resize(cols, rows) } catch {}
 })
 
 // --- Settings / API keys ---
@@ -1376,12 +1592,14 @@ app.whenReady().then(() => {
     }
   })
 
+  setupAppOnce()
   createWindow()
   cleanupLegacyKmapMcp()
 })
 
 app.on('window-all-closed', () => {
-  if (ptyProcess) try { ptyProcess.kill() } catch {}
+  for (const p of windowPtys.values()) try { p.kill() } catch {}
+  for (const p of tabPtys.values()) try { p.kill() } catch {}
   db.closeAll()
   app.quit()
 })

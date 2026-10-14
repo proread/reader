@@ -1,6 +1,6 @@
 import { BrowserWindow, WebContentsView, ipcMain, session, Session } from 'electron'
 
-// Embedded browser backed by a WebContentsView attached to the main window.
+// Embedded browser backed by a WebContentsView attached to an app window.
 // Uses a persistent session partition so logins (Google/YouTube, FT) survive
 // restarts, and a Chrome UA so Google doesn't reject sign-in as an
 // "insecure browser".
@@ -57,7 +57,8 @@ interface BrowserState {
   visible: boolean
 }
 
-let state: BrowserState | null = null
+// One embedded browser view per app window, keyed by BrowserWindow id.
+const states = new Map<number, BrowserState>()
 
 function sendNavState(win: BrowserWindow, view: WebContentsView): void {
   if (win.isDestroyed()) return
@@ -72,7 +73,9 @@ function sendNavState(win: BrowserWindow, view: WebContentsView): void {
 }
 
 function ensureView(win: BrowserWindow): BrowserState {
-  if (state && !state.view.webContents.isDestroyed() && state.win === win) return state
+  const winId = win.id
+  const existing = states.get(winId)
+  if (existing && !existing.view.webContents.isDestroyed()) return existing
 
   const ses = session.fromPartition(PARTITION)
   configureSession(ses)
@@ -98,9 +101,9 @@ function ensureView(win: BrowserWindow): BrowserState {
   // Tear down with the window so the detached webContents can't keep the
   // process alive after the last window closes.
   win.once('closed', () => {
-    if (state?.view === view) {
+    if (states.get(winId)?.view === view) {
       try { view.webContents.close() } catch {}
-      state = null
+      states.delete(winId)
     }
   })
 
@@ -111,7 +114,8 @@ function ensureView(win: BrowserWindow): BrowserState {
   view.webContents.on('did-start-loading', notify)
   view.webContents.on('did-stop-loading', notify)
 
-  state = { view, win, visible: false }
+  const state = { view, win, visible: false }
+  states.set(winId, state)
   return state
 }
 
@@ -122,9 +126,15 @@ function normalizeUrl(input: string): string {
   return `https://www.google.com/search?q=${encodeURIComponent(trimmed)}`
 }
 
-export function registerBrowserHandlers(getWindow: () => BrowserWindow | null): void {
-  ipcMain.handle('browser:open', (_e, url: string) => {
-    const win = getWindow()
+// Each handler acts on the browser view of the window that sent it.
+function stateFor(sender: Electron.WebContents): BrowserState | undefined {
+  const win = BrowserWindow.fromWebContents(sender)
+  return win ? states.get(win.id) : undefined
+}
+
+export function registerBrowserHandlers(): void {
+  ipcMain.handle('browser:open', (e, url: string) => {
+    const win = BrowserWindow.fromWebContents(e.sender)
     if (!win) return
     const s = ensureView(win)
     if (!s.visible) {
@@ -135,7 +145,8 @@ export function registerBrowserHandlers(getWindow: () => BrowserWindow | null): 
     sendNavState(win, s.view)
   })
 
-  ipcMain.handle('browser:setBounds', (_e, bounds: { x: number; y: number; width: number; height: number }) => {
+  ipcMain.handle('browser:setBounds', (e, bounds: { x: number; y: number; width: number; height: number }) => {
+    const state = stateFor(e.sender)
     if (!state) return
     state.view.setBounds({
       x: Math.round(bounds.x),
@@ -145,14 +156,16 @@ export function registerBrowserHandlers(getWindow: () => BrowserWindow | null): 
     })
   })
 
-  ipcMain.handle('browser:hide', () => {
+  ipcMain.handle('browser:hide', (e) => {
+    const state = stateFor(e.sender)
     if (state && state.visible) {
       state.win.contentView.removeChildView(state.view)
       state.visible = false
     }
   })
 
-  ipcMain.handle('browser:show', () => {
+  ipcMain.handle('browser:show', (e) => {
+    const state = stateFor(e.sender)
     if (state && !state.visible && !state.win.isDestroyed()) {
       state.win.contentView.addChildView(state.view)
       state.visible = true
@@ -160,21 +173,22 @@ export function registerBrowserHandlers(getWindow: () => BrowserWindow | null): 
     }
   })
 
-  ipcMain.handle('browser:close', () => {
+  ipcMain.handle('browser:close', (e) => {
+    const state = stateFor(e.sender)
     if (state) {
       if (state.visible && !state.win.isDestroyed()) state.win.contentView.removeChildView(state.view)
       state.view.webContents.close()
-      state = null
+      states.delete(state.win.id)
     }
   })
 
-  ipcMain.handle('browser:back', () => {
-    state?.view.webContents.navigationHistory.goBack()
+  ipcMain.handle('browser:back', (e) => {
+    stateFor(e.sender)?.view.webContents.navigationHistory.goBack()
   })
-  ipcMain.handle('browser:forward', () => {
-    state?.view.webContents.navigationHistory.goForward()
+  ipcMain.handle('browser:forward', (e) => {
+    stateFor(e.sender)?.view.webContents.navigationHistory.goForward()
   })
-  ipcMain.handle('browser:reload', () => {
-    state?.view.webContents.reload()
+  ipcMain.handle('browser:reload', (e) => {
+    stateFor(e.sender)?.view.webContents.reload()
   })
 }

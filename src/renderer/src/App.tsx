@@ -325,15 +325,56 @@ function FindBar({ containerRef, onClose }: {
 
 // Obsidian-style tab strip for one split panel. Always visible so the + button
 // is reachable even with a single tab.
-function TabStrip({ tabs, active, onSelect, onClose, onNew, padLeft }: {
+function TabStrip({ tabs, active, onSelect, onClose, onNew, onPopOut, padLeft }: {
   tabs: Tab[]
   active: number
   onSelect: (i: number) => void
   onClose: (i: number) => void
   onNew: () => void
+  onPopOut?: (i: number) => void
   padLeft?: number
 }) {
+  const [menu, setMenu] = useState<{ x: number; y: number; i: number } | null>(null)
+  useEffect(() => {
+    if (!menu) return
+    const close = () => setMenu(null)
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') close() }
+    window.addEventListener('mousedown', close)
+    window.addEventListener('keydown', onKey)
+    window.addEventListener('blur', close)
+    return () => {
+      window.removeEventListener('mousedown', close)
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('blur', close)
+    }
+  }, [menu])
+  const menuItems = menu ? [
+    ...(onPopOut && tabs[menu.i]?.file && tabs[menu.i].file!.type !== 'terminal'
+      ? [{ label: 'Move to New Window', keys: '⌘K O', run: () => onPopOut(menu.i) }]
+      : []),
+    { label: 'Close Tab', keys: menu.i === active ? '⌘W' : '', run: () => onClose(menu.i) },
+  ] : []
   return (
+    <>
+    {menu && (
+      <div
+        data-testid="tab-context-menu"
+        className="no-drag fixed z-[9999] min-w-[200px] rounded-md py-1 text-[12px]"
+        style={{ left: menu.x, top: menu.y, background: 'var(--card)', color: 'var(--card-foreground)', border: '1px solid var(--border)', boxShadow: '0 8px 30px rgba(0,0,0,0.35)' }}
+        onMouseDown={(e) => e.stopPropagation()}
+      >
+        {menuItems.map((it) => (
+          <button
+            key={it.label}
+            onClick={() => { setMenu(null); it.run() }}
+            className="w-full flex items-center justify-between gap-6 px-3 py-1 text-left hover:bg-secondary"
+          >
+            <span>{it.label}</span>
+            {it.keys && <span style={{ color: 'var(--muted-foreground)' }}>{it.keys}</span>}
+          </button>
+        ))}
+      </div>
+    )}
     <div
       className="drag-region h-8 flex items-end px-2 pt-0.5 shrink-0"
       style={{
@@ -346,6 +387,7 @@ function TabStrip({ tabs, active, onSelect, onClose, onNew, padLeft }: {
         <div
           key={i}
           onClick={() => onSelect(i)}
+          onContextMenu={(e) => { e.preventDefault(); setMenu({ x: e.clientX, y: e.clientY, i }) }}
           title={t.file?.path}
           className={`no-drag group relative flex items-center gap-1 pl-2.5 pr-1 h-[26px] rounded-t-md text-[11px] cursor-default min-w-0 max-w-[170px] ${
             i === active ? 'text-foreground' : 'text-muted-foreground hover:text-foreground'
@@ -389,6 +431,7 @@ function TabStrip({ tabs, active, onSelect, onClose, onNew, padLeft }: {
         </svg>
       </button>
     </div>
+    </>
   )
 }
 
@@ -620,6 +663,9 @@ function CommandPalette({
   openDailyNote,
   restoreTabs,
   refreshFiles,
+  openFolderInNewWindow,
+  popOutActiveTab,
+  isPopout,
 }: {
   open: boolean
   onClose: () => void
@@ -652,6 +698,9 @@ function CommandPalette({
   openDailyNote: (offsetDays?: number) => void
   restoreTabs: () => void
   refreshFiles: () => void
+  openFolderInNewWindow: () => void
+  popOutActiveTab: () => void
+  isPopout: boolean
 }) {
   const [query, setQuery] = useState('')
   const [selectedIndex, setSelectedIndex] = useState(0)
@@ -705,7 +754,15 @@ function CommandPalette({
       { id: 'daily-note-tomorrow', label: "Open Tomorrow's Daily Note", detail: 'daily_notes/ (created if missing, never overwritten)', action: () => { openDailyNote(1); onClose() } },
       { id: 'refresh-files', label: 'Refresh Files', detail: 'Re-read the file tree from disk', action: () => { refreshFiles(); onClose() } },
       { id: 'restore-tabs', label: 'Restore Tabs (⌘⇧T)', detail: 'Reopen the tabs from your last session in this folder (terminals restart fresh)', action: () => { restoreTabs(); onClose() } },
+      { id: 'new-window', label: 'New Window', detail: '⌘⇧N — another folder, side by side', action: () => { void window.electronAPI.newWindow(); onClose() } },
+      { id: 'open-folder-new-window', label: 'Open Folder in New Window...', detail: 'A folder already open just comes to the front', action: () => { onClose(); openFolderInNewWindow() } },
+      { id: 'move-tab-new-window', label: 'Move Tab to New Window', detail: '⌘K O — a popout window on this library', action: () => { onClose(); popOutActiveTab() } },
     )
+    if (isPopout) {
+      // A popout has no tree, terminal panel or session of its own.
+      const hidden = new Set(['folder', 'open-folder', 'toggle-sidebar', 'toggle-agent', 'terminal-fullscreen', 'restore-tabs', 'regen-agents'])
+      for (let i = items.length - 1; i >= 0; i--) if (hidden.has(items[i].id)) items.splice(i, 1)
+    }
   } else if (mode === 'file') {
     const viewable = allFiles.filter(f => getFileType(f.split('/').pop() || '') !== null)
     // Fuzzy-match on the full relative path (VS Code ⌘P style): the query is a
@@ -1418,21 +1475,41 @@ function BufferSwitcher({
 
 export default function App() {
   const testConfig = window.electronAPI.getTestConfig()
-  const [rootDir, setRootDir] = useState<string | null>(testConfig.rootDir || null)
-  const [rootDirLoaded, setRootDirLoaded] = useState(!!testConfig.rootDir)
+  // Every window but the first is told what it is: a new main window (empty,
+  // or opened on a folder) or a popout — tabs + viewer attached to a main
+  // window's library, with no file tree or terminal of its own.
+  const [windowInit] = useState(() => window.electronAPI.getWindowInit())
+  const isPopout = windowInit?.kind === 'popout'
+  const initialRoot = windowInit ? (windowInit.rootDir ?? null) : testConfig.rootDir
+  const [rootDir, setRootDir] = useState<string | null>(initialRoot || null)
+  const [rootDirLoaded, setRootDirLoaded] = useState(!!initialRoot || !!windowInit)
 
-  // Load last folder from SQLite DB on mount
+  // Load last folder from SQLite DB on mount (first window only — a later
+  // window would find that folder already open in the window that saved it).
   useEffect(() => {
-    if (testConfig.rootDir) return // already set from test config
-    window.electronAPI.getSetting(LAST_FOLDER_KEY).then(saved => {
-      if (saved) setRootDir(saved)
+    loadRecentFolders() // prime the cache
+    if (initialRoot || windowInit) return
+    window.electronAPI.getSetting(LAST_FOLDER_KEY).then(async saved => {
+      if (saved && (await window.electronAPI.claimFolder(saved)).ok) setRootDir(saved)
       setRootDirLoaded(true)
     }).catch(() => {
       setRootDirLoaded(true)
     })
-    loadRecentFolders() // prime the cache
   }, [])
-  const [openFile, setOpenFile] = useState<OpenFile | null>(null)
+
+  // A main window registers the folder it shows (one main window per folder).
+  useEffect(() => {
+    if (rootDir && !isPopout) void window.electronAPI.claimFolder(rootDir)
+  }, [rootDir, isPopout])
+
+  // Window title — what the Window menu and Mission Control list.
+  const [openFile, setOpenFile] = useState<OpenFile | null>(() => (isPopout ? (windowInit?.file as OpenFile) ?? null : null))
+  useEffect(() => {
+    const folder = rootDir ? rootDir.split('/').pop() : null
+    document.title = isPopout
+      ? [openFile?.name, folder].filter(Boolean).join(' — ') || 'Proread'
+      : folder || 'Proread'
+  }, [rootDir, isPopout, openFile?.name])
   const [currentPage, setCurrentPage] = useState<number>(0)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [urlInputOpen, setUrlInputOpen] = useState(false)
@@ -1450,8 +1527,8 @@ export default function App() {
   const [mdViewMode, setMdViewMode] = useState<'editor' | 'preview'>('editor')
   const [kmapViewMode, setKmapViewMode] = useState<'map' | 'json'>('map')
   const [allFiles, setAllFiles] = useState<string[]>([])
-  const [leftCollapsed, setLeftCollapsed] = useState(false)
-  const [rightCollapsed, setRightCollapsed] = useState(false)
+  const [leftCollapsed, setLeftCollapsed] = useState(isPopout)
+  const [rightCollapsed, setRightCollapsed] = useState(isPopout)
 
   // Window (macOS green-button) fullscreen — the traffic-light clearance in
   // the sidebar header only applies outside it. Seeded from the cursor poll's
@@ -1676,6 +1753,26 @@ export default function App() {
     if (i === active) setFile(next[a]?.file ?? null)
   }, [tabs1, tabs2, activeTab1, activeTab2])
 
+  // Move a tab into a popout window (Obsidian's "Move to new window").
+  // Terminal tabs stay: their shell is bound to this window.
+  const popOutTab = useCallback(async (panel: 1 | 2, i: number) => {
+    const f = (panel === 2 ? tabs2 : tabs1)[i]?.file
+    if (!f) return
+    if (f.type === 'terminal') {
+      showToast("Terminal tabs can't move to a new window", 'Their shell belongs to this window.', 4000)
+      return
+    }
+    // The reading position comes along through the shared position memory.
+    const { path, name, type, weblinkData } = f
+    const r = await window.electronAPI.popoutFile({ path, name, type, weblinkData })
+    if (r.ok) closeTab(panel, i)
+    else if (r.error) showToast('Could not open a new window', r.error, 4000)
+  }, [tabs1, tabs2, closeTab])
+  const popOutActiveTab = useCallback(() => {
+    const panel: 1 | 2 = splitView && activePanel === 2 ? 2 : 1
+    void popOutTab(panel, panel === 2 ? activeTab2 : activeTab1)
+  }, [splitView, activePanel, activeTab1, activeTab2, popOutTab])
+
   // ⌘W (claimed from the menu accelerator in main): close the active tab;
   // when the only tab left is already empty, close the window instead.
   useEffect(() => {
@@ -1860,7 +1957,7 @@ export default function App() {
 
   // Save folder to recents on mount + trigger background indexing
   useEffect(() => {
-    if (rootDir) {
+    if (rootDir && !isPopout) {
       addRecentFolder(rootDir)
       // Fresh folder, fresh counts — otherwise the status bar keeps totting
       // up files from the previously opened library.
@@ -1945,6 +2042,13 @@ export default function App() {
           clearCmdK()
           return
         }
+        // ⌘K O — move the active tab to a new window (VS Code's binding)
+        if (e.key.toLowerCase() === 'o') {
+          e.preventDefault()
+          popOutActiveTab()
+          clearCmdK()
+          return
+        }
         clearCmdK()
         // fall through to normal handling
       }
@@ -1972,6 +2076,11 @@ export default function App() {
         e.preventDefault()
         if (paletteOpen) closePalette()
         else openPalette('file')
+      } else if (isPopout && mod && ['b', 'l', 'j'].includes(e.key.toLowerCase())) {
+        // A popout has no file tree or terminal to toggle.
+        e.preventDefault()
+      } else if (isPopout && mod && e.shiftKey && e.key.toLowerCase() === 't') {
+        e.preventDefault()
       } else if (mod && !e.shiftKey && e.key === 'b') {
         e.preventDefault()
         setLeftCollapsed(prev => !prev)
@@ -2014,7 +2123,15 @@ export default function App() {
         e.preventDefault()
         const terminalFocused = !!(document.activeElement as HTMLElement | null)?.closest('.xterm')
         if (terminalFocused) {
-          mainAreaRef.current?.focus()
+          // Land where typing/scrolling actually happens: the editor's text
+          // (so the cursor shows in a markdown note), else the scrolling
+          // reader view, else the pane itself.
+          const root = mainAreaRef.current
+          const target =
+            root?.querySelector<HTMLElement>('.cm-content') ??
+            root?.querySelector<HTMLElement>('.overflow-auto[tabindex="0"]') ??
+            root
+          target?.focus()
         } else {
           setRightCollapsed(false)
           terminalFocusRef.current?.()
@@ -2037,7 +2154,7 @@ export default function App() {
       window.removeEventListener('keydown', handleKeyDown)
       window.removeEventListener('keyup', handleKeyUp)
     }
-  }, [paletteOpen, openPalette, closePalette, bufferSwitcherOpen, bufferSwitcherIndex, mruBuffers, selectBuffer, toggleTerminalFullscreen, newTab, openSidebarSearch, toggleSidebarSearch, splitView, activePanel, openFile, openFile2, historyGo, restoreTabs, cycleTab])
+  }, [paletteOpen, openPalette, closePalette, bufferSwitcherOpen, bufferSwitcherIndex, mruBuffers, selectBuffer, toggleTerminalFullscreen, newTab, openSidebarSearch, toggleSidebarSearch, splitView, activePanel, openFile, openFile2, historyGo, restoreTabs, cycleTab, popOutActiveTab, isPopout])
 
   // Panel widths
   const [leftWidth, setLeftWidth] = useState(240)
@@ -2047,6 +2164,22 @@ export default function App() {
   const terminalWriteRef = useRef<(text: string) => void>()
   const terminalFocusRef = useRef<() => void>()
   const mainAreaRef = useRef<HTMLDivElement>(null)
+
+  // A popout has no terminal: everything that would type into one (Ask,
+  // reading-mode snips, ⌘⇧1) goes to its main window's terminal instead.
+  useEffect(() => {
+    if (!isPopout) return
+    terminalWriteRef.current = (text) => { void window.electronAPI.parentTerminalWrite(text) }
+    terminalFocusRef.current = () => {}
+  }, [isPopout])
+  useEffect(() => {
+    if (isPopout) return
+    return window.electronAPI.onTerminalRemoteWrite(({ text }) => {
+      setRightCollapsed(false)
+      terminalWriteRef.current?.(text)
+      terminalFocusRef.current?.()
+    })
+  }, [isPopout])
 
   // Shortcuts from Electron main process (works even when iframe has focus)
   useEffect(() => {
@@ -2166,24 +2299,42 @@ export default function App() {
     window.electronAPI.indexPdf(rootDir, filePath)
   }, [openFile, rootDir])
 
+  // One main window per folder: a folder already open elsewhere focuses that
+  // window instead. An empty window that asked for it has nothing left to
+  // show, so it closes (Obsidian's behavior for an already-open vault).
+  const claimFolderHere = useCallback(async (path: string): Promise<boolean> => {
+    if (path === rootDir) return true
+    const r = await window.electronAPI.claimFolder(path)
+    if (r.ok) return true
+    if (!rootDir) window.close()
+    else showToast('Already open', `${path.split('/').pop()} is open in another window.`, 4000)
+    return false
+  }, [rootDir])
+
   const handleOpenFolder = useCallback(async () => {
     const path = await window.electronAPI.openFolder()
-    if (path) {
+    if (path && await claimFolderHere(path)) {
       setRootDir(path)
       setOpenFile(null)
       setOpenFile2(null)
       resetTabs()
       addRecentFolder(path)
     }
-  }, [resetTabs])
+  }, [resetTabs, claimFolderHere])
 
-  const switchToFolder = useCallback((path: string) => {
+  const openFolderInNewWindow = useCallback(async () => {
+    const path = await window.electronAPI.openFolder()
+    if (path) void window.electronAPI.newWindow(path)
+  }, [])
+
+  const switchToFolder = useCallback(async (path: string) => {
+    if (!(await claimFolderHere(path))) return
     setRootDir(path)
     setOpenFile(null)
     setOpenFile2(null)
     resetTabs()
     addRecentFolder(path)
-  }, [resetTabs])
+  }, [resetTabs, claimFolderHere])
 
   // After opening a file, hand keyboard focus to the document so arrow keys
   // scroll the reading pane rather than whatever was focused (the file tree).
@@ -2218,9 +2369,21 @@ export default function App() {
     setTimeout(() => tryFocus(0), 100)
   }, [])
 
-  const handleFileSelect = useCallback(async (path: string, name: string, opts?: { newTab?: boolean }) => {
+  const handleFileSelect = useCallback(async (path: string, name: string, opts?: { newTab?: boolean; newWindow?: boolean }) => {
     const type = getFileType(name)
     if (!type) return
+
+    if (opts?.newWindow) {
+      let file: OpenFile = { path, name, type }
+      if (type === 'weblink') {
+        try {
+          const data = JSON.parse(await window.electronAPI.readTextFile(path))
+          file = { path, name: data.title || name, type: data.type === 'youtube' ? 'youtube' : 'web-article', weblinkData: data }
+        } catch { return }
+      }
+      void window.electronAPI.popoutFile(file)
+      return
+    }
 
     // Clear citation highlights when manually selecting a file
     setHighlightBboxes([])
@@ -2280,7 +2443,7 @@ export default function App() {
   // Continuously save the tab layout for this library (debounced; localStorage
   // survives releases since installs never touch userData).
   useEffect(() => {
-    if (!rootDir) return
+    if (!rootDir || isPopout) return // a popout's tabs aren't the library's session
     // A single empty tab is what every fresh folder-open starts with; saving
     // it would clobber the session you'd want to restore. Empty = no save.
     const trivial = !splitView && tabs1.length === 1 && !tabs1[0]?.file
@@ -2294,7 +2457,7 @@ export default function App() {
       try { localStorage.setItem(sessionKey(rootDir), JSON.stringify(session)) } catch {}
     }, 500)
     return () => clearTimeout(t)
-  }, [rootDir, tabs1, tabs2, activeTab1, activeTab2, splitView])
+  }, [rootDir, isPopout, tabs1, tabs2, activeTab1, activeTab2, splitView])
 
   // Daily note (Obsidian behavior, but in a daily_notes folder): open
   // daily_notes/YYYY-MM-DD.md, creating it only if missing — an existing
@@ -2787,6 +2950,7 @@ export default function App() {
           onSelect={(i) => selectTab(1, i)}
           onClose={(i) => closeTab(1, i)}
           onNew={() => newTab(1)}
+          onPopOut={(i) => void popOutTab(1, i)}
           padLeft={tabsAutoHide && leftCollapsed ? AUTOHIDE_TABSTRIP_PAD : undefined}
         />
       </div>
@@ -2800,6 +2964,7 @@ export default function App() {
               onSelect={(i) => selectTab(2, i)}
               onClose={(i) => closeTab(2, i)}
               onNew={() => newTab(2)}
+              onPopOut={(i) => void popOutTab(2, i)}
             />
           </div>
         </>
@@ -2813,6 +2978,8 @@ export default function App() {
         <div className={`h-full flex items-center px-3 justify-between shrink-0 zen-fadeable${panelsFaded ? ' zen-faded' : ''}`} style={{ width: leftWidth + 4 }}>
           {sidebarHeaderInner}
         </div>
+      ) : isPopout ? (
+        <div className="h-full shrink-0" style={{ width: TRAFFIC_LIGHTS_CLEARANCE }} />
       ) : (
         <div className="h-full flex items-center shrink-0" style={{ paddingLeft: TRAFFIC_LIGHTS_CLEARANCE }}>
           <button
@@ -2825,7 +2992,7 @@ export default function App() {
         </div>
       )}
       {!centerCollapsed && tabStrips}
-      {rightCollapsed ? (
+      {isPopout ? null : rightCollapsed ? (
         <div className="h-full flex items-center px-1 shrink-0">
           <button
             onClick={() => setRightCollapsed(false)}
@@ -2988,6 +3155,9 @@ export default function App() {
         openDailyNote={openDailyNote}
         restoreTabs={restoreTabs}
         refreshFiles={() => setTreeRefreshKey(k => k + 1)}
+        openFolderInNewWindow={openFolderInNewWindow}
+        popOutActiveTab={popOutActiveTab}
+        isPopout={isPopout}
       />
 
       {/* Left panel — File Tree (collapsible). When collapsed the rail
@@ -3151,7 +3321,7 @@ export default function App() {
                 <TerminalTabView ptyId={t.file!.ptyId!} theme={effectiveTerminalTheme.theme} active={openFile?.path === t.file!.path} />
               </div>
             ))}
-            <ViewerPanel file={openFile?.type === 'terminal' ? null : openFile} onAskAgent={handleAskAgent} onSetChatInput={handleSetChatInput} onFileSelect={handleFileSelect} currentPage={currentPage} onPageChange={setCurrentPage} onDocumentReady={handleDocumentReady} highlightBboxes={highlightBboxes} highlightPageNumber={highlightPageNumber} highlightRequestId={highlightRequestId} epubCitationTarget={epubCitationTarget} vimEnabled={vimEnabled} mdViewMode={mdViewMode} kmapViewMode={kmapViewMode} onCitationClick={handleCitationClick} onClose={() => setCenterCollapsed(true)} onGoBack={() => historyGo(1, -1)} canGoBack={(tabs1[activeTab1]?.back.length ?? 0) > 0} onGoForward={() => historyGo(1, 1)} canGoForward={(tabs1[activeTab1]?.forward.length ?? 0) > 0} onJump={(f, fromPage) => pushHistory(1, { file: f, page: fromPage })} rootDir={rootDir || undefined} onToggleNotes={handleToggleNotes} onOpenPageInNewTab={(f, page) => { newTab(1); setOpenFile({ ...f, initialPage: page }) }} />
+            <ViewerPanel file={openFile?.type === 'terminal' ? null : openFile} onAskAgent={handleAskAgent} onSetChatInput={handleSetChatInput} onFileSelect={handleFileSelect} currentPage={currentPage} onPageChange={setCurrentPage} onDocumentReady={handleDocumentReady} highlightBboxes={highlightBboxes} highlightPageNumber={highlightPageNumber} highlightRequestId={highlightRequestId} epubCitationTarget={epubCitationTarget} vimEnabled={vimEnabled} mdViewMode={mdViewMode} kmapViewMode={kmapViewMode} onCitationClick={handleCitationClick} onClose={() => (isPopout ? window.close() : setCenterCollapsed(true))} onGoBack={() => historyGo(1, -1)} canGoBack={(tabs1[activeTab1]?.back.length ?? 0) > 0} onGoForward={() => historyGo(1, 1)} canGoForward={(tabs1[activeTab1]?.forward.length ?? 0) > 0} onJump={(f, fromPage) => pushHistory(1, { file: f, page: fromPage })} rootDir={rootDir || undefined} onToggleNotes={handleToggleNotes} onOpenPageInNewTab={(f, page) => { newTab(1); setOpenFile({ ...f, initialPage: page }) }} />
           </div>
           {findOpen && <FindBar containerRef={mainAreaRef} onClose={() => setFindOpen(false)} />}
                   </div>
@@ -3248,7 +3418,7 @@ export default function App() {
           <HoverRevealTabs>
             <div className="relative" style={{ background: 'var(--sidebar)', boxShadow: 'inset 0 -1px 0 0 var(--border)' }}>
               {tabStrips}
-              {leftCollapsed && (
+              {leftCollapsed && !isPopout && (
                 <button
                   onClick={() => setLeftCollapsed(false)}
                   className="no-drag absolute p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
@@ -3258,7 +3428,7 @@ export default function App() {
                   <SidebarToggleIcon open={false} />
                 </button>
               )}
-              {rightCollapsed && (
+              {rightCollapsed && !isPopout && (
                 <button
                   onClick={() => setRightCollapsed(false)}
                   className="no-drag absolute p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
@@ -3278,14 +3448,14 @@ export default function App() {
           The panel is always mounted (hidden via CSS when collapsed) so the
           terminal PTY and chat state survive collapsing with ⌘L. */}
       {/* Right resize handle (hidden when center is collapsed since right fills the space) */}
-      {!rightCollapsed && !centerCollapsed && (
+      {!rightCollapsed && !centerCollapsed && !isPopout && (
         <div
           className={`w-1 cursor-col-resize hover:bg-primary/20 transition-colors shrink-0 zen-fadeable${panelsFaded ? ' zen-faded' : ''}`}
           onMouseDown={handleRightResize}
         />
       )}
 
-          <div
+          {!isPopout && <div
             className={`flex flex-col h-full zen-fadeable${panelsFaded ? ' zen-faded' : ''}`}
             style={{
               background: 'var(--sidebar)',
@@ -3345,10 +3515,10 @@ export default function App() {
               </div>
               </div>
             </div>
-          </div>
+          </div>}
     </div>
     {/* Global Status Bar */}
-    <StatusBar
+    {!isPopout && <StatusBar
       indexStatus={indexStatus}
       rootDir={rootDir}
       totalPdfs={totalPdfs}
@@ -3358,7 +3528,7 @@ export default function App() {
           window.electronAPI.downloadCloudFiles(rootDir, cloudPending.map(f => f.path))
         }
       }}
-    />
+    />}
     </div>
   )
 }

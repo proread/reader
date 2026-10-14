@@ -8,6 +8,8 @@ interface FileEntry {
 }
 
 interface ElectronAPI {
+  // null for the first window; set for every window opened after it
+  getWindowInit: () => { kind?: 'main' | 'popout'; rootDir?: string | null; file?: unknown; fresh?: boolean } | null
   getTestConfig: () => { e2e: boolean; rootDir: string | null; citationMessage: string | null }
   openFolder: () => Promise<string | null>
   readDir: (path: string) => Promise<FileEntry[]>
@@ -39,8 +41,14 @@ interface ElectronAPI {
   onShortcutAsk: (callback: () => void) => () => void
   onShortcutFind: (callback: () => void) => () => void
   onShortcutCloseTab: (callback: () => void) => () => void
+  newWindow: (rootDir?: string | null) => Promise<{ ok: boolean; focused?: boolean }>
+  claimFolder: (rootDir: string) => Promise<{ ok: boolean; focused?: boolean }>
+  popoutFile: (file: unknown) => Promise<{ ok: boolean; error?: string }>
+  parentTerminalWrite: (text: string) => Promise<{ ok: boolean }>
+  onTerminalRemoteWrite: (callback: (data: { text: string }) => void) => () => void
   createFileIfMissing: (filePath: string, content: string) => Promise<{ ok: boolean; created: boolean; error?: string }>
   artifactSetState: (filePath: string, json: string) => Promise<{ ok: boolean; content?: string; error?: string }>
+  captureRegion: (rect: { x: number; y: number; width: number; height: number }, rootDir: string) => Promise<{ ok: boolean; path?: string; error?: string }>
   onShortcutSummarize: (callback: () => void) => () => void
   onShortcutCopied: (callback: () => void) => () => void
   // Indexing

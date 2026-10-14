@@ -124,7 +124,7 @@ async function main() {
     })
     assert.ok(selected2, 'no paragraph available for the Note flow')
     // A real click, so that an off-screen or covered toolbar fails the test.
-    await page.locator('#selection-ask-menu button', { hasText: /^Note$/ }).click()
+    await page.locator('#selection-ask-menu button', { hasText: /^Note\s*N?$/ }).click()
     const noteBox = page.getByPlaceholder(/note/i).first()
     await noteBox.waitFor({ state: 'visible', timeout: 8000 })
     await noteBox.fill('why this matters')

@@ -34,6 +34,10 @@ interface BboxHighlight {
   y: number
   width: number
   height: number
+  /** Page this box is on; defaults to highlightPageNumber (single-page highlights). */
+  page?: number
+  /** The box scrolling should keep in view (reading cursor head). */
+  head?: boolean
 }
 
 interface OutlineNode {
@@ -67,6 +71,10 @@ interface PDFViewerProps {
   initialPage?: number
   highlightPageNumber?: number
   highlightRequestId?: number
+  /** 'pulse' (default): a citation jump — pulsing wash, scrolled to center.
+   *  'cursor': the keyboard reading cursor — steady, scrolled only as far as
+   *  needed to keep it in view. */
+  highlightVariant?: 'pulse' | 'cursor'
   onClose?: () => void
   onGoBack?: () => void
   canGoBack?: boolean
@@ -102,10 +110,20 @@ type FitMode = 'none' | 'width' | 'page'
 function scrollIntoContainer(
   container: HTMLElement,
   el: HTMLElement,
-  block: 'start' | 'center'
+  block: 'start' | 'center' | 'nearest'
 ): void {
   const containerRect = container.getBoundingClientRect()
   const elRect = el.getBoundingClientRect()
+  if (block === 'nearest') {
+    const margin = 48
+    if (elRect.top < containerRect.top + margin) container.scrollTop += elRect.top - containerRect.top - margin
+    else if (elRect.bottom > containerRect.bottom - margin) {
+      // Taller than the view: align its top instead of its bottom.
+      const over = elRect.height > containerRect.height - 2 * margin
+      container.scrollTop += over ? elRect.top - containerRect.top - margin : elRect.bottom - containerRect.bottom + margin
+    }
+    return
+  }
   const delta = block === 'start'
     ? elRect.top - containerRect.top
     : (elRect.top - containerRect.top) - (containerRect.height / 2 - elRect.height / 2)
@@ -245,7 +263,7 @@ function MenuItem({ label, checked, onClick, testId }: { label: string; checked?
   )
 }
 
-export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, highlightBboxes, highlightPageNumber, highlightRequestId, annotationHighlights, onAnnotationClick, onToggleNotes, onToggleSpeech, onRegionSelected, onClose, onGoBack, canGoBack, onGoForward, canGoForward, onJump, onOpenPageInNewTab, initialPage }: PDFViewerProps) {
+export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, highlightBboxes, highlightPageNumber, highlightRequestId, highlightVariant = 'pulse', annotationHighlights, onAnnotationClick, onToggleNotes, onToggleSpeech, onRegionSelected, onClose, onGoBack, canGoBack, onGoForward, canGoForward, onJump, onOpenPageInNewTab, initialPage }: PDFViewerProps) {
   // Region capture: figures, tables and equations can't be highlighted as
   // text, so they're marked by drawing a rectangle over the rendered page.
   const [regionMode, setRegionMode] = useState(false)
@@ -424,12 +442,14 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
         citationScrollLock.current = false
         return
       }
-      const highlight = container.querySelector('[data-testid="pdf-highlight"]')
+      const highlight =
+        container.querySelector('[data-testid="pdf-highlight"][data-head="true"]') ||
+        container.querySelector('[data-testid="pdf-highlight"]')
       if (!highlight) {
         setTimeout(tryScroll, 100)
         return
       }
-      scrollIntoContainer(container, highlight as HTMLElement, 'center')
+      scrollIntoContainer(container, highlight as HTMLElement, highlightVariant === 'cursor' ? 'nearest' : 'center')
       // Update page counter to reflect the citation target page
       if (highlightPageNumber) {
         setCurrentPage(highlightPageNumber)
@@ -1101,7 +1121,8 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
         >
           {Array.from({ length: numPages }, (_, i) => i + 1).map((pageNum) => {
             const isVisible = pageNum >= visibleRange.start && pageNum <= visibleRange.end
-            const isHighlightPage = pageNum === highlightPageNumber && highlightBboxes && highlightBboxes.length > 0
+            const pageHighlights = (highlightBboxes || []).filter((b) => (b.page ?? highlightPageNumber) === pageNum)
+            const isHighlightPage = pageHighlights.length > 0
 
             return (
               <div
@@ -1214,7 +1235,7 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
                         ))
                       })}
                     {/* Transient citation-jump highlight */}
-                    {isHighlightPage && highlightBboxes!.map((bbox, i) => (
+                    {isHighlightPage && pageHighlights.map((bbox, i) => (
                       // A wash over the passage rather than a box around it: an
                       // outline advertises its own edges, which is exactly where
                       // the metric-derived box is least accurate.
@@ -1222,8 +1243,14 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
                         key={i}
                         data-testid="pdf-highlight"
                         data-highlight-page={pageNum}
-                        className="absolute bg-blue-500/20 rounded-sm animate-pulse pointer-events-none"
-                        style={highlightBand(bbox)}
+                        data-head={bbox.head ? 'true' : undefined}
+                        data-variant={highlightVariant}
+                        className={highlightVariant === 'cursor'
+                          ? 'absolute rounded-sm pointer-events-none'
+                          : 'absolute bg-blue-500/20 rounded-sm animate-pulse pointer-events-none'}
+                        style={highlightVariant === 'cursor'
+                          ? { ...highlightBand(bbox), background: 'color-mix(in srgb, var(--primary) 12%, transparent)', boxShadow: 'inset 3px 0 0 color-mix(in srgb, var(--primary) 70%, transparent)' }
+                          : highlightBand(bbox)}
                       />
                     ))}
                   </div>

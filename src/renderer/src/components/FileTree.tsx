@@ -62,7 +62,7 @@ export type IndexStatus = 'none' | 'indexing' | 'indexed'
 
 interface FileTreeProps {
   rootDir: string
-  onFileSelect: (path: string, name: string, opts?: { newTab?: boolean }) => void
+  onFileSelect: (path: string, name: string, opts?: { newTab?: boolean; newWindow?: boolean }) => void
   indexStatus?: Map<string, IndexStatus>
   refreshKey?: number
   onCreateKmap?: (docPath: string) => void
@@ -299,6 +299,7 @@ function ContextMenu({
   onAddUrl,
   sortBy,
   onSetSortBy,
+  onOpenInNewWindow,
 }: {
   state: ContextMenuState
   rootDir: string
@@ -312,6 +313,7 @@ function ContextMenu({
   onAddUrl?: (dirPath: string) => void
   sortBy?: TreeSortBy
   onSetSortBy?: (s: TreeSortBy) => void
+  onOpenInNewWindow?: (node: TreeNode) => void
 }) {
   const menuRef = useRef<HTMLDivElement>(null)
 
@@ -377,6 +379,15 @@ function ContextMenu({
           {
             label: pinned.has(state.node.path) ? 'Unpin Folder' : 'Pin Folder',
             action: () => { togglePin(state.node.path); onClose() },
+          },
+          { type: 'separator' as const },
+        ]
+      : []),
+    ...(!state.node.isDirectory && onOpenInNewWindow
+      ? [
+          {
+            label: 'Open in New Window',
+            action: () => { onOpenInNewWindow(state.node); onClose() },
           },
           { type: 'separator' as const },
         ]
@@ -613,7 +624,7 @@ function DirectoryNode({
   onCreateKmap,
 }: {
   node: TreeNode
-  onFileSelect: (path: string, name: string, opts?: { newTab?: boolean }) => void
+  onFileSelect: (path: string, name: string, opts?: { newTab?: boolean; newWindow?: boolean }) => void
   depth: number
   indexStatus?: Map<string, IndexStatus>
   refreshKey?: number
@@ -1054,6 +1065,7 @@ function DirectoryNode({
           onAddUrl={onAddUrl}
           sortBy={sortBy}
           onSetSortBy={onSetSortBy}
+          onOpenInNewWindow={(n) => onFileSelect(n.path, n.name, { newWindow: true })}
         />
       )}
     </div>

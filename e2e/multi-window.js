@@ -83,7 +83,8 @@ async function main() {
 
     // ---------- Terminals are per window ----------
     await waitFor(async () => (await termText(win2)).length > 0, 'window 2 terminal ready', 20000)
-    await win2.evaluate(() => window.electronAPI.writePty("echo WIN2_ONLY'_'MARK\r"))
+    await win2.locator('[data-terminal-panel] .xterm').first().click()
+    await win2.keyboard.type("echo WIN2_ONLY'_'MARK\n")
     await waitFor(async () => (await termText(win2)).includes('WIN2_ONLY_MARK'), 'output in window 2 terminal')
     assert.ok(!(await termText(win1)).includes('WIN2_ONLY_MARK'), 'window 2 terminal output leaked into window 1')
     console.log('Step 4: each main window has its own terminal')

@@ -24,16 +24,37 @@ next to them, and the indexes live in a folder you can delete.
 
 ## Install
 
-Download the latest `.dmg` from [Releases](../../releases), open it, and drag
-Proread to Applications.
-
-First launch only, because the build isn't notarized yet:
+Builds are published as `.dmg` files on this repo's [Releases](../../releases)
+page, so you need access to the repo. Download the newest one, open it, and drag
+Proread to Applications. Then, first launch only, because the build isn't
+notarized yet:
 
 ```bash
 xattr -cr /Applications/Proread.app
 ```
 
-Then open Proread from Applications as normal.
+Or let a terminal agent do all of it: point it at this section, or run these
+steps yourself. They need the [GitHub CLI](https://cli.github.com) logged in
+(`gh auth login`) as an account that can see this repo. The same steps update
+an existing install.
+
+```bash
+# Newest release, alphas included (`gh release download` alone skips pre-releases)
+tag=$(gh release list --repo proread/reader --limit 1 --json tagName -q '.[0].tagName')
+dir=$(mktemp -d)
+gh release download "$tag" --repo proread/reader --pattern '*.dmg' --dir "$dir"
+
+# Quit Proread if it's running, then replace the app with the new build
+osascript -e 'quit app "Proread"' 2>/dev/null; sleep 2
+hdiutil attach -nobrowse -quiet -mountpoint "$dir/mnt" "$dir"/Proread-*.dmg
+rm -rf /Applications/Proread.app
+ditto "$dir/mnt/Proread.app" /Applications/Proread.app
+hdiutil detach -quiet "$dir/mnt"
+
+xattr -cr /Applications/Proread.app
+defaults read /Applications/Proread.app/Contents/Info.plist CFBundleShortVersionString   # installed version
+open -a Proread
+```
 
 ### To use an agent
 

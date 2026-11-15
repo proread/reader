@@ -815,6 +815,7 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
                 onClick={() => goToPage(currentPage - 1)}
                 disabled={currentPage <= 1}
                 className="p-1 rounded hover:bg-secondary disabled:opacity-30 transition-colors"
+                title="Previous page"
               >
                 <ChevronLeft className="w-4 h-4" />
               </button>
@@ -833,6 +834,7 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
                 onClick={() => goToPage(currentPage + 1)}
                 disabled={currentPage >= numPages}
                 className="p-1 rounded hover:bg-secondary disabled:opacity-30 transition-colors"
+                title="Next page"
               >
                 <ChevronRight className="w-4 h-4" />
               </button>
@@ -870,6 +872,7 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
             <button
               onClick={handleZoomOut}
               className="p-1 rounded hover:bg-secondary transition-colors"
+              title="Zoom out"
             >
               <Minus className="w-3.5 h-3.5" />
             </button>
@@ -877,6 +880,7 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
             <button
               onClick={resetZoom}
               className="text-[11px] text-muted-foreground w-12 text-center hover:text-foreground transition-colors"
+              title="Reset zoom"
             >
               {Math.round(effectiveScale * 100)}%
             </button>
@@ -884,6 +888,7 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
             <button
               onClick={handleZoomIn}
               className="p-1 rounded hover:bg-secondary transition-colors"
+              title="Zoom in"
             >
               <Plus className="w-3.5 h-3.5" />
             </button>

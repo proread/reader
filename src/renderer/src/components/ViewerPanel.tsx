@@ -734,19 +734,27 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
     else { audio.pause(); setSpeechPaused(true) }
   }, [])
 
-  const [openAnnotation, setOpenAnnotation] = useState<{ id: string; x: number; y: number } | null>(null)
+  const [openAnnotation, setOpenAnnotation] = useState<{ id: string; x: number; y: number; focusNote?: boolean } | null>(null)
   const annotationPopoverRef = useRef<HTMLDivElement | null>(null)
 
   // Dismiss the annotation popover the way every other popover behaves:
   // click anywhere outside it, or press Escape.
   useEffect(() => {
     if (!openAnnotation) return
+    // The note and tags fields save on blur, and unmounting doesn't blur —
+    // so blur first, or whatever was typed is lost on Escape / click-away.
+    const dismiss = () => {
+      const el = annotationPopoverRef.current
+      const active = document.activeElement as HTMLElement | null
+      if (el && active && el.contains(active)) active.blur()
+      setOpenAnnotation(null)
+    }
     const onDown = (e: MouseEvent) => {
       const el = annotationPopoverRef.current
-      if (el && !el.contains(e.target as Node)) setOpenAnnotation(null)
+      if (el && !el.contains(e.target as Node)) dismiss()
     }
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpenAnnotation(null)
+      if (e.key === 'Escape') dismiss()
     }
     // Deferred, so the click that opened it doesn't immediately close it.
     const id = setTimeout(() => {
@@ -837,7 +845,7 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
     // popover you get by clicking an existing highlight, anchored where the
     // selection was.
     if (withNote && res.id && at) {
-      setOpenAnnotation({ id: res.id, x: at.x, y: at.y })
+      setOpenAnnotation({ id: res.id, x: at.x, y: at.y, focusNote: true })
     }
   }, [file, annotationBlocks, currentPage])
 
@@ -935,7 +943,7 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
       if (!res.ok) { showToast('Could not save highlight', res.error || 'unknown error'); return }
       if (action === 'note' && res.id) {
         const r = headRect()
-        setOpenAnnotation({ id: res.id, x: r ? r.left + r.width / 2 : window.innerWidth / 2, y: r ? r.bottom + 8 : 120 })
+        setOpenAnnotation({ id: res.id, x: r ? r.left + r.width / 2 : window.innerWidth / 2, y: r ? r.bottom + 8 : 120, focusNote: true })
       }
     } else if (action === 'snip') {
       if (!rootDir) return
@@ -1170,7 +1178,12 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
         )
         const blocks: IndexBlock[] = JSON.parse(raw)
         const out: typeof annotationHighlights = []
-        for (const a of anns) {
+        for (let annIdx = 0; annIdx < anns.length; annIdx++) {
+          const a = anns[annIdx]
+          // Hand-written entries have no id; give them a unique synthetic one
+          // (no '-' so PDFViewer's id.split('-')[0] recovers it) so highlight
+          // keys don't collide when two of them land on the same block.
+          const hid = a.id || `handwritten${annIdx}`
           // Region annotations carry their own page + bbox, so they need no
           // index lookup — and survive re-indexing unchanged.
           if (a.region) {
@@ -1182,7 +1195,7 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
             if (!b.bbox || b.page === undefined) continue
             const [x, y, width, height] = b.bbox
             out.push({
-              id: `${a.id}-${b.blockId}`,
+              id: `${hid}-${b.blockId}`,
               page: b.page,
               bbox: { x, y, width, height },
               color: colorFor(a.color),
@@ -1402,7 +1415,12 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
           highlightRequestId={speechHighlight ? speechHighlight.requestId : readingPdfHighlight ? readingPdfHighlight.requestId : highlightRequestId}
           highlightVariant={!speechHighlight && readingPdfHighlight ? 'cursor' : 'pulse'}
           annotationHighlights={annotationHighlights}
-          onAnnotationClick={(id, x, y) => setOpenAnnotation({ id, x, y: y + 8 })}
+          onAnnotationClick={(id, x, y) => {
+            // Hand-written entries paint under a synthetic id and can't be
+            // edited (nothing to write back to), so a click on one is a no-op
+            // rather than an armed popover that renders nothing.
+            if (annotations.some((a) => a.id && a.id === id)) setOpenAnnotation({ id, x, y: y + 8 })
+          }}
           onToggleNotes={onToggleNotes ? () => onToggleNotes(file.path) : undefined}
           onToggleSpeech={speaking ? stopSpeech : startSpeech}
           onRegionSelected={createRegion}
@@ -1523,7 +1541,9 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
       )}
       {openAnnotation && (() => {
         const a = annotations.find((x) => x.id === openAnnotation.id)
-        if (!a || !file) return null
+        // Hand-written entries have no id, so edits couldn't be saved back to
+        // them — show nothing rather than a popover that silently discards.
+        if (!a || !a.id || !file) return null
         const refresh = () => setOpenAnnotation(null)
         return (
           <div
@@ -1562,6 +1582,7 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
             </div>
             <textarea
               data-testid="annotation-note"
+              autoFocus={!!openAnnotation.focusNote}
               defaultValue={a.note}
               placeholder="Note…"
               className="w-full text-xs rounded p-1.5 mb-2 outline-none"

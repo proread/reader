@@ -887,11 +887,33 @@ function unsubscribeWatch(wcId: number): void {
   }
 }
 
+/**
+ * Watcher events nobody listens for. Every fs:changed reloads the file tree
+ * and re-walks the library for ⌘P, so the indexer's own writes (index
+ * folders, search.db and its journal, index_state.json — several per
+ * document) used to trigger that churn throughout a bulk index.
+ * Hidden entries at the library root are skipped (as before), plus OS/VCS
+ * noise at any depth (.DS_Store, .git). Nested dot-folders a user or agent
+ * edits in (notes/.drafts, .claude/skills) still notify, so open files there
+ * keep live-reloading. The rest of .proread — at the root or in a nested
+ * library — stays visible: the tree shows it, and snips/pins written there
+ * should appear without a manual refresh. Trade-off: an expanded
+ * .proread/indexes folder in the tree no longer live-updates.
+ */
+function isIgnoredWatchPath(filename: string): boolean {
+  const parts = filename.split(/[\\/]/)
+  if (parts[0].startsWith('.') && parts[0] !== '.proread') return true
+  if (parts.some((p) => p === '.DS_Store' || p === '.git')) return true
+  const at = parts.indexOf('.proread')
+  if (at === -1 || parts.length < at + 2) return false
+  if (parts[at + 1] === 'indexes') return true
+  return parts.length === at + 2 && /^(search\.db|chat\.db|index_state\.json)/.test(parts[at + 1])
+}
+
 function startLibraryWatch(rootDir: string): LibraryWatch {
   const w: LibraryWatch = { watcher: null as unknown as fs.FSWatcher, timer: null, pending: new Set(), subscribers: new Set() }
   w.watcher = fs.watch(rootDir, { recursive: true }, (_eventType, filename) => {
-    // Skip hidden files and .proread internals
-    if (filename && (filename.startsWith('.') && !filename.startsWith('.proread'))) return
+    if (filename && isIgnoredWatchPath(filename)) return
     // Auto-index new .weblink files
     if (filename && filename.endsWith('.weblink')) {
       autoIndexWeblink(rootDir, filename)

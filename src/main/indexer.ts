@@ -791,6 +791,7 @@ export function indexFile(
       if (
         err instanceof PdfUnreadableError ||
         err?.name === 'PdfUnreadableError' ||
+        err?.name === 'EpubUnreadableError' ||
         /No OPF file|Missing spine or manifest|end of central directory|corrupt|Invalid PDF/i.test(message)
       ) {
         try { recordFailed(rootDir, filePath, message) } catch {}

@@ -92,6 +92,15 @@ export function EpubViewer({ filePath, fileName, rootDir, onClose, sendAgentMess
     // hostile book can't run script (on* handlers survive innerHTML).
     try {
       const doc = new DOMParser().parseFromString(chunkHtml, 'text/html')
+      // Book-relative image srcs ("../images/x.png") would otherwise be
+      // fetched against the app's own index.html (a failed file:// request
+      // per image) before the effect below swaps in the data URI.
+      doc.querySelectorAll('img[src]').forEach((img) => {
+        const src = img.getAttribute('src') || ''
+        if (src.startsWith('data:') || src.startsWith('http')) return
+        img.setAttribute('data-epub-src', src)
+        img.removeAttribute('src')
+      })
       return { __html: DOMPurify.sanitize(doc.body.innerHTML) }
     } catch {
       return { __html: DOMPurify.sanitize(chunkHtml) }
@@ -669,7 +678,7 @@ export function EpubViewer({ filePath, fileName, rootDir, onClose, sendAgentMess
 
     const imgs = contentRef.current.querySelectorAll('img')
     imgs.forEach(async (img) => {
-      const src = img.getAttribute('src')
+      const src = img.getAttribute('data-epub-src') || img.getAttribute('src')
       if (src && !src.startsWith('data:') && !src.startsWith('http')) {
         const dataUri = await window.electronAPI.epubImage(rootDir, fileHash, src)
         if (dataUri) {
@@ -683,6 +692,11 @@ export function EpubViewer({ filePath, fileName, rootDir, onClose, sendAgentMess
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (!metadata) return
+      // Arrow keys inside a text field (sidebar search, note editor, palette)
+      // move the caret — they must not flip the chapter underneath.
+      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return
+      const t = e.target as HTMLElement | null
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return
       if (e.key === 'ArrowLeft' && currentChunk > 0) {
         loadChapter(currentChunk - 1)
       } else if (e.key === 'ArrowRight' && currentChunk < metadata.chunks.length - 1) {

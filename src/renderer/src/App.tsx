@@ -951,11 +951,11 @@ function CommandPalette({
                 color: 'var(--foreground)',
                 background: i === selectedIndex ? 'var(--accent)' : 'transparent',
                 border: 'none', cursor: 'pointer',
-                display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12,
               }}
             >
-              <span>{item.label}</span>
-              {item.detail && <span style={{ fontSize: 10, color: 'var(--muted-foreground)' }}>{item.detail}</span>}
+              <span style={{ flexShrink: 0, maxWidth: '70%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.label}</span>
+              {item.detail && <span style={{ flex: 1, minWidth: 0, textAlign: 'right', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 10, color: 'var(--muted-foreground)' }}>{item.detail}</span>}
             </button>
           ))}
         </div>
@@ -1007,6 +1007,17 @@ function SettingsModal({ open, onClose, theme, setTheme, vimEnabled, setVimEnabl
   useEffect(() => {
     if (editing) setTimeout(() => inputRef.current?.focus(), 50)
   }, [editing])
+
+  // Escape closes, like every other overlay (the key editor handles its own
+  // Escape first, so only close when no key is being edited).
+  useEffect(() => {
+    if (!open) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !editing) onClose()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [open, editing, onClose])
 
   if (!open) return null
 
@@ -1104,7 +1115,8 @@ function SettingsModal({ open, onClose, theme, setTheme, vimEnabled, setVimEnabl
               >
                 <span style={{
                   position: 'absolute', top: 2, left: terminalThemeFollow ? 18 : 2,
-                  width: 16, height: 16, borderRadius: 8, background: 'white', transition: 'left 0.2s',
+                  width: 16, height: 16, borderRadius: 8, transition: 'left 0.2s',
+                  background: terminalThemeFollow ? 'var(--primary-foreground)' : 'var(--muted-foreground)',
                 }} />
               </button>
             </div>
@@ -1167,7 +1179,8 @@ function SettingsModal({ open, onClose, theme, setTheme, vimEnabled, setVimEnabl
               >
                 <span style={{
                   position: 'absolute', top: 2, left: tabsAutoHide ? 18 : 2,
-                  width: 16, height: 16, borderRadius: 8, background: 'white', transition: 'left 0.2s',
+                  width: 16, height: 16, borderRadius: 8, transition: 'left 0.2s',
+                  background: tabsAutoHide ? 'var(--primary-foreground)' : 'var(--muted-foreground)',
                 }} />
               </button>
             </div>
@@ -3495,7 +3508,7 @@ export default function App() {
                 {terminalFullscreen && (
                   <button
                     onClick={toggleTerminalFullscreen}
-                    title="Exit terminal fullscreen (⌘⇧F)"
+                    title="Exit terminal fullscreen (⌘⇧J)"
                     style={{
                       position: 'absolute',
                       top: 8,
@@ -3509,7 +3522,7 @@ export default function App() {
                       border: '1px solid rgba(255,255,255,0.12)',
                     }}
                   >
-                    ⌘⇧F to exit
+                    ⌘⇧J to exit
                   </button>
                 )}
               </div>

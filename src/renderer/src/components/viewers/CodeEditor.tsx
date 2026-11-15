@@ -26,9 +26,11 @@ import {
   type ViewUpdate,
 } from '@codemirror/view'
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
-import { syntaxHighlighting, defaultHighlightStyle, bracketMatching, foldGutter, foldKeymap, LanguageDescription } from '@codemirror/language'
+import { syntaxHighlighting, defaultHighlightStyle, HighlightStyle, bracketMatching, foldGutter, foldKeymap, LanguageDescription } from '@codemirror/language'
+import { tags as t } from '@lezer/highlight'
 import { markdown } from '@codemirror/lang-markdown'
 import { renumberOrderedLists, externalDocChange, letteredListKeymap } from '../../lib/md-list-renumber'
+import { appIsDark, useAppIsDark } from '../../lib/app-theme'
 import { json } from '@codemirror/lang-json'
 import { languages } from '@codemirror/language-data'
 import { searchKeymap, highlightSelectionMatches } from '@codemirror/search'
@@ -121,6 +123,38 @@ const appTheme = EditorView.theme({
   '&.cm-focused': { outline: 'none' },
 })
 
+/**
+ * defaultHighlightStyle is a light-background palette (#00f definitions, #708
+ * keywords, #404740 markdown markers) and is close to unreadable on the dark
+ * themes. In dark themes this style takes over instead — the same One Dark
+ * hues the markdown preview's code blocks use, with markers and comments on
+ * the theme's muted foreground.
+ */
+const DARK = {
+  keyword: 'hsl(286, 60%, 67%)',
+  string: 'hsl(95, 38%, 62%)',
+  number: 'hsl(29, 54%, 61%)',
+  fn: 'hsl(207, 82%, 66%)',
+  prop: 'hsl(355, 65%, 65%)',
+  url: 'hsl(187, 47%, 55%)',
+}
+const darkHighlightStyle = HighlightStyle.define([
+  { tag: [t.meta, t.processingInstruction, t.comment], color: 'var(--muted-foreground)' },
+  { tag: t.comment, fontStyle: 'italic' },
+  { tag: t.link, textDecoration: 'underline' },
+  { tag: t.heading, textDecoration: 'underline', fontWeight: 'bold' },
+  { tag: t.emphasis, fontStyle: 'italic' },
+  { tag: t.strong, fontWeight: 'bold' },
+  { tag: t.strikethrough, textDecoration: 'line-through' },
+  { tag: [t.keyword, t.modifier, t.operatorKeyword], color: DARK.keyword },
+  { tag: [t.atom, t.bool, t.number, t.contentSeparator, t.labelName, t.typeName, t.namespace, t.className], color: DARK.number },
+  { tag: [t.url], color: DARK.url },
+  { tag: [t.string, t.inserted, t.literal, t.regexp, t.escape, t.special(t.string)], color: DARK.string },
+  { tag: [t.definition(t.variableName), t.function(t.variableName), t.macroName, t.special(t.variableName)], color: DARK.fn },
+  { tag: [t.definition(t.propertyName), t.propertyName, t.tagName, t.deleted, t.invalid], color: DARK.prop },
+], { themeType: 'dark' })
+
+
 const centeredTheme = EditorView.theme({
   '.cm-scroller': { justifyContent: 'center' },
   '.cm-content': { maxWidth: '46rem', width: '100%' },
@@ -185,6 +219,7 @@ export function CodeEditor({
 
   const vimCompartment = useRef(new Compartment())
   const languageCompartment = useRef(new Compartment())
+  const darkCompartment = useRef(new Compartment())
   // The last value handed down by the parent. Typing makes the document differ
   // from that value continuously, so "document !== prop" cannot be the signal
   // to overwrite — that resets the buffer on every render and eats keystrokes.
@@ -212,6 +247,8 @@ export function CodeEditor({
       bracketMatching(),
       foldGutter(),
       syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
+      syntaxHighlighting(darkHighlightStyle),
+      darkCompartment.current.of(EditorView.darkTheme.of(appIsDark())),
       languageCompartment.current.of(initialLanguageExtension(language, filePath)),
       EditorView.lineWrapping,
       citationHighlighter,
@@ -285,6 +322,14 @@ export function CodeEditor({
       effects: vimCompartment.current.reconfigure(vimEnabled ? vim({ status: true }) : []),
     })
   }, [vimEnabled])
+
+  // Follow app theme switches live (the dark highlight style keys off this).
+  // Only reconfigures when dark/light actually flips, not on every <html>
+  // class change.
+  const isDark = useAppIsDark()
+  useEffect(() => {
+    viewRef.current?.dispatch({ effects: darkCompartment.current.reconfigure(EditorView.darkTheme.of(isDark)) })
+  }, [isDark])
 
   // 'auto' language: load the matched CodeMirror language package (most of
   // them ship as lazy chunks) and swap it into the compartment once ready.

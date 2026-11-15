@@ -202,16 +202,24 @@ function blockAnchorsQuote(blockText: string, quote: string): boolean {
   return false
 }
 
+/** Minimum normalized length for placing a quote that has no [cite:] id. */
+const MIN_UNCITED_QUOTE_CHARS = 24
+
 /**
  * Which blocks does this annotation cover? Starts at the cited block and walks
  * forward while the quote is still being consumed, so multi-block highlights
  * resolve without any range syntax in the file.
  */
 export function blocksForAnnotation(annotation: Annotation, blocks: IndexBlock[]): IndexBlock[] {
-  if (!annotation.cite) return []
-  let startIdx = blocks.findIndex((b) => b.blockId === annotation.cite!.blockId)
-
+  // A hand-written entry (quote, no [cite:] line) has no id to start from,
+  // but the quote alone is enough to locate it below — the EPUB painter
+  // already shows such entries, so PDFs shouldn't silently drop them.
+  // With no id, placement rests on content alone — so require a quote long
+  // enough to be distinctive; a short phrase ("the model") would otherwise
+  // paint the first block anywhere in the document that happens to contain it.
   const quote = normalizeForMatch(annotation.quote)
+  if (!annotation.cite && quote.length < MIN_UNCITED_QUOTE_CHARS) return []
+  let startIdx = annotation.cite ? blocks.findIndex((b) => b.blockId === annotation.cite!.blockId) : -1
   // Re-indexing renumbers blocks (segmentation changes shift every id after
   // them), so the recorded blockId can point at the wrong block — or at
   // nothing. The quote is the durable anchor: when the id-resolved block

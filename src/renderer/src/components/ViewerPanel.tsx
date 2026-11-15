@@ -6,6 +6,7 @@ import { MarkdownViewer } from './viewers/MarkdownViewer'
 import { ArtifactViewer } from './viewers/ArtifactViewer'
 import { PDFViewer } from './viewers/PDFViewer'
 import { EpubViewer } from './viewers/EpubViewer'
+import { FoliateEpubView } from './viewers/FoliateEpubView'
 import { KmapViewer } from './viewers/KmapViewer'
 import { BrowserViewer } from './viewers/BrowserViewer'
 import { savePosition, loadPosition } from '../lib/scroll-memory'
@@ -22,6 +23,8 @@ interface OpenFile {
   type: string
   /** Open a PDF at this page instead of the remembered position (new-tab links). */
   initialPage?: number
+  /** Changes when history restores a position in an already-open document. */
+  navSeq?: number
   weblinkData?: { url: string; type: string; title: string; indexHash: string; videoId?: string }
 }
 
@@ -57,8 +60,24 @@ interface ViewerPanelProps {
   onOpenPageInNewTab?: (file: OpenFile, page: number) => void
   onGoForward?: () => void
   canGoForward?: boolean
-  /** An in-document jump is about to happen (link/outline/page-entry): record the source page. */
-  onJump?: (file: OpenFile, fromPage: number) => void
+  /** An in-document jump is about to happen (link/outline/page-entry): record
+   *  where it came from — a page (PDF) or a serialized Locator (EPUB). */
+  onJump?: (file: OpenFile, fromPage?: number, fromLocator?: string) => void
+}
+
+/**
+ * Which EPUB renderer to use: the classic chunked view, or the original book
+ * in the isolated reader frame. A rollout switch in settings.json
+ * ("epub.engine"), re-read live.
+ */
+function useEpubEngine(): 'classic' | 'foliate' {
+  const [engine, setEngine] = useState<'classic' | 'foliate'>('classic')
+  useEffect(() => {
+    const apply = (data: { config: Record<string, unknown> }): void => setEngine(data.config['epub.engine'] === 'foliate' ? 'foliate' : 'classic')
+    window.electronAPI.getConfig().then(apply).catch(() => {})
+    return window.electronAPI.onConfigChanged(apply)
+  }, [])
+  return engine
 }
 
 // --- Reading mode hint bar ---
@@ -307,6 +326,9 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
   const [loading, setLoading] = useState(false)
   const containerRef = useRef<HTMLDivElement>(null)
   const [findBarOpen, setFindBarOpen] = useState(false)
+  const epubEngine = useEpubEngine()
+  /** The EPUB is shown by the reader frame, which has its own search and chrome. */
+  const foliateEpub = file?.type === 'epub' && epubEngine === 'foliate'
 
   // (ref_filename) clicks in markdown preview: resolve against the md file's
   // directory, mirroring KmapViewer's resolution.
@@ -860,7 +882,9 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
   const [snipping, setSnipping] = useState(false)
   const readSeq = useRef(0)
   useEffect(() => { setReadCursor(null) }, [file?.path])
-  const readingSupported = !!file && (file.type === 'pdf' || file.type === 'epub') && annotationBlocks.length > 0
+  // The block cursor here walks index blocks painted in the app document. An
+  // EPUB in the reader frame has its own cursor, driven over the bridge.
+  const readingSupported = !!file && (file.type === 'pdf' || file.type === 'epub') && annotationBlocks.length > 0 && !foliateEpub
 
   const readRange = readCursor
     ? annotationBlocks.slice(Math.min(readCursor.anchor, readCursor.head), Math.max(readCursor.anchor, readCursor.head) + 1)
@@ -1099,10 +1123,12 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
       // Let Monaco handle its own find
       if (file?.type === 'markdown' && mdViewMode === 'editor') return
       if (file?.type === 'kmap' && kmapViewMode === 'json') return
+      // The reader frame searches the whole book itself (it listens too).
+      if (foliateEpub) return
       setFindBarOpen(prev => !prev)
     })
     return removeFind
-  }, [file, mdViewMode, kmapViewMode])
+  }, [file, mdViewMode, kmapViewMode, foliateEpub])
 
   // Close find bar when switching files
   useEffect(() => { setFindBarOpen(false) }, [file])
@@ -1478,7 +1504,21 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
           <CodeEditor key={file.path} value={content} filePath={file.path} language="auto" vimEnabled={vimEnabled} onChange={handleCodeChange} />
         )
       )}
-      {file.type === 'epub' && rootDir && (
+      {file.type === 'epub' && rootDir && foliateEpub && (
+        <FoliateEpubView
+          key={file.path}
+          filePath={file.path}
+          fileName={file.name}
+          rootDir={rootDir}
+          onClose={onClose}
+          onToggleNotes={onToggleNotes ? () => onToggleNotes(file.path) : undefined}
+          onGoBack={onGoBack}
+          canGoBack={canGoBack}
+          onJump={(fromLocator) => onJump?.(file, undefined, fromLocator)}
+          navSeq={file.navSeq}
+        />
+      )}
+      {file.type === 'epub' && rootDir && !foliateEpub && (
         <EpubViewer
           key={file.path}
           filePath={file.path}

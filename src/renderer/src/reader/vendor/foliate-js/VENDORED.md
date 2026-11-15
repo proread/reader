@@ -19,7 +19,13 @@ scrolling across chapters) is contained to the reader folder.
 
 ## Local patches
 
-Upstream files are unmodified. Added files:
+One upstream file is modified:
+
+| File | Change |
+|---|---|
+| `paginator.js` | `Paginator.render` returns early when the section document has no `documentElement`/`body` yet. A `ResizeObserver` callback (for example when the contents panel opens) can fire while the next section is still loading, and upstream then throws (`Cannot destructure property 'style' of 'el' as it is null`, or `Cannot read properties of null (reading 'createTreeWalker')`). |
+
+Added files:
 
 | File | Why |
 |---|---|

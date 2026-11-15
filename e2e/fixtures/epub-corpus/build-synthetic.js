@@ -92,15 +92,21 @@ aside[epub|type~="footnote"] { font-size: 0.85em; }
 `
     const ch = (k, body) => ({ id: `c${k}`, href: `text/chapter-${k}.xhtml`, type: X, content: xhtml(`Chapter ${k}`, body, '<link rel="stylesheet" href="../styles/book.css"/>') })
     const repeated = 'The same sentence appears in more than one chapter of this book.'
+    // Each section runs to several screens, as real chapters do, so a link to
+    // a fragment has somewhere to scroll to.
+    const filler = (k, sec, from) => Array.from({ length: 9 }, (_, n) =>
+      para(from + n, `Chapter ${k}, section ${sec}, continues with remark ${k * 1000 + sec * 100 + n}.`)).join('\n')
     const body = (k, extra = '') => `<h1 id="c${k}-title">Chapter ${k}: ${['Harbour', 'Lantern', 'Storm', 'Ledger', 'Signal', 'Return'][k - 1]}</h1>
 <section id="c${k}-s1"><h2>${k}.1 Opening</h2>
 ${para(1, `Chapter ${k} opens with observation ${k * 100 + 1}.`)}
 <p>${repeated}</p>
-${para(2, `It continues with <em>emphasised</em> detail ${k * 100 + 2} and a <a href="chapter-${(k % 6) + 1}.xhtml#c${(k % 6) + 1}-s2">cross reference</a>.`)}</section>
+${para(2, `It continues with <em>emphasised</em> detail ${k * 100 + 2} and a <a href="chapter-${(k % 6) + 1}.xhtml#c${(k % 6) + 1}-s2">cross reference</a>.`)}
+${filler(k, 1, 10)}</section>
 <section id="c${k}-s2"><h2>${k}.2 Detail</h2>
 ${para(3, `Section two of chapter ${k} records measurement ${k * 100 + 3}.`)}${extra}
 <blockquote><p>Quoted material for chapter ${k}, set apart from the running text.</p></blockquote>
-<figure><img src="../images/plate ${k}.png" alt="Plate ${k}"/><figcaption>Plate ${k}.</figcaption></figure></section>`
+<figure><img src="../images/plate ${k}.png" alt="Plate ${k}"/><figcaption>Plate ${k}.</figcaption></figure>
+${filler(k, 2, 30)}</section>`
     const notes = `<p>A claim with a footnote.<a epub:type="noteref" href="#fn1" id="fnref1">1</a> A claim with an endnote.<a epub:type="noteref" href="notes.xhtml#en1" id="enref1">2</a></p>
 <aside epub:type="footnote" id="fn1"><p>1. This is the footnote text for the first claim.</p></aside>`
     const items = [

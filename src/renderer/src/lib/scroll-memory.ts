@@ -4,7 +4,8 @@
 interface ViewerPosition {
   page?: number       // PDF current page
   scrollTop?: number  // Generic scroll container scrollTop
-  chunkIndex?: number // EPUB current chunk index
+  chunkIndex?: number // EPUB current chunk index (classic viewer)
+  locator?: string    // EPUB position as a serialized Locator (reader frame)
 }
 
 const positions = new Map<string, ViewerPosition>()

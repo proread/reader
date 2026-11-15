@@ -556,7 +556,7 @@ async function addRecentFolder(path: string) {
 type PaletteMode = 'root' | 'theme' | 'terminal-theme' | 'folder' | 'file' | 'search'
 
 /** One retraceable location: a file plus where in it the reader was. */
-type HistoryLoc = { file: OpenFile; page?: number; scrollTop?: number }
+type HistoryLoc = { file: OpenFile; page?: number; scrollTop?: number; /** EPUB position (serialized Locator). */ locator?: string }
 /** A pane tab: its buffer plus Chrome-style back/forward location stacks. */
 type Tab = { file: OpenFile | null; back: HistoryLoc[]; forward: HistoryLoc[] }
 const emptyTab = (): Tab => ({ file: null, back: [], forward: [] })
@@ -1866,7 +1866,7 @@ export default function App() {
     const f = panel === 2 ? openFile2 : openFile
     if (!f) return null
     const pos = loadPosition(f.path)
-    return { file: f, page: pos?.page, scrollTop: pos?.scrollTop }
+    return { file: f, page: pos?.page, scrollTop: pos?.scrollTop, locator: pos?.locator }
   }, [openFile, openFile2])
 
   const pushHistory = useCallback((panel: 1 | 2, loc: HistoryLoc | null) => {
@@ -1894,8 +1894,8 @@ export default function App() {
     }))
     // Restore: seed scroll-memory with the recorded position, then reopen with
     // a nonce so a same-file PDF remounts at the target page.
-    if (loc.page !== undefined || loc.scrollTop !== undefined) {
-      savePosition(loc.file.path, { page: loc.page, scrollTop: loc.scrollTop })
+    if (loc.page !== undefined || loc.scrollTop !== undefined || loc.locator !== undefined) {
+      savePosition(loc.file.path, { page: loc.page, scrollTop: loc.scrollTop, locator: loc.locator })
     }
     const restored: OpenFile = { ...loc.file, initialPage: loc.page, navSeq: Date.now() }
     ;(panel === 2 ? setOpenFile2 : setOpenFile)(restored)
@@ -3334,7 +3334,7 @@ export default function App() {
                 <TerminalTabView ptyId={t.file!.ptyId!} theme={effectiveTerminalTheme.theme} active={openFile?.path === t.file!.path} />
               </div>
             ))}
-            <ViewerPanel file={openFile?.type === 'terminal' ? null : openFile} onAskAgent={handleAskAgent} onSetChatInput={handleSetChatInput} onFileSelect={handleFileSelect} currentPage={currentPage} onPageChange={setCurrentPage} onDocumentReady={handleDocumentReady} highlightBboxes={highlightBboxes} highlightPageNumber={highlightPageNumber} highlightRequestId={highlightRequestId} epubCitationTarget={epubCitationTarget} vimEnabled={vimEnabled} mdViewMode={mdViewMode} kmapViewMode={kmapViewMode} onCitationClick={handleCitationClick} onClose={() => (isPopout ? window.close() : setCenterCollapsed(true))} onGoBack={() => historyGo(1, -1)} canGoBack={(tabs1[activeTab1]?.back.length ?? 0) > 0} onGoForward={() => historyGo(1, 1)} canGoForward={(tabs1[activeTab1]?.forward.length ?? 0) > 0} onJump={(f, fromPage) => pushHistory(1, { file: f, page: fromPage })} rootDir={rootDir || undefined} onToggleNotes={handleToggleNotes} onOpenPageInNewTab={(f, page) => { newTab(1); setOpenFile({ ...f, initialPage: page }) }} />
+            <ViewerPanel file={openFile?.type === 'terminal' ? null : openFile} onAskAgent={handleAskAgent} onSetChatInput={handleSetChatInput} onFileSelect={handleFileSelect} currentPage={currentPage} onPageChange={setCurrentPage} onDocumentReady={handleDocumentReady} highlightBboxes={highlightBboxes} highlightPageNumber={highlightPageNumber} highlightRequestId={highlightRequestId} epubCitationTarget={epubCitationTarget} vimEnabled={vimEnabled} mdViewMode={mdViewMode} kmapViewMode={kmapViewMode} onCitationClick={handleCitationClick} onClose={() => (isPopout ? window.close() : setCenterCollapsed(true))} onGoBack={() => historyGo(1, -1)} canGoBack={(tabs1[activeTab1]?.back.length ?? 0) > 0} onGoForward={() => historyGo(1, 1)} canGoForward={(tabs1[activeTab1]?.forward.length ?? 0) > 0} onJump={(f, fromPage, fromLocator) => pushHistory(1, { file: f, page: fromPage, locator: fromLocator })} rootDir={rootDir || undefined} onToggleNotes={handleToggleNotes} onOpenPageInNewTab={(f, page) => { newTab(1); setOpenFile({ ...f, initialPage: page }) }} />
           </div>
           {findOpen && <FindBar containerRef={mainAreaRef} onClose={() => setFindOpen(false)} />}
                   </div>
@@ -3421,7 +3421,7 @@ export default function App() {
                   canGoBack={(tabs2[activeTab2]?.back.length ?? 0) > 0}
                   onGoForward={() => historyGo(2, 1)}
                   canGoForward={(tabs2[activeTab2]?.forward.length ?? 0) > 0}
-                  onJump={(f, fromPage) => pushHistory(2, { file: f, page: fromPage })}
+                  onJump={(f, fromPage, fromLocator) => pushHistory(2, { file: f, page: fromPage, locator: fromLocator })}
                 />
               </div>
             </div>

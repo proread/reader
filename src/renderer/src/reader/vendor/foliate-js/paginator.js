@@ -753,6 +753,9 @@ export class Paginator extends HTMLElement {
     }
     render() {
         if (!this.#view) return
+        // Proread patch (see VENDORED.md): a resize can arrive while the next
+        // section's document is still loading; there is nothing to lay out yet.
+        if (!this.#view.document?.documentElement || !this.#view.document.body) return
         this.#view.render(this.#beforeRender({
             vertical: this.#vertical,
             rtl: this.#rtl,

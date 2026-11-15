@@ -106,6 +106,17 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('index:epub-chunk', rootDir, fileHash, chunkFilename),
   epubImage: (rootDir: string, fileHash: string, imagePath: string): Promise<string | null> =>
     ipcRenderer.invoke('index:epub-image', rootDir, fileHash, imagePath),
+  readingStateGet: (rootDir: string, docHash: string): Promise<Record<string, unknown>> =>
+    ipcRenderer.invoke('reading:get', rootDir, docHash),
+  readingStateSet: (rootDir: string, docHash: string, state: Record<string, unknown>): Promise<{ ok: boolean; error?: string }> =>
+    ipcRenderer.invoke('reading:set', rootDir, docHash, state),
+  /** While on, ⌘+ / ⌘− / ⌘0 arrive as text-size shortcuts instead of zooming the window. */
+  claimTextSize: (on: boolean): void => ipcRenderer.send('view:claim-text-size', on),
+  onTextSizeShortcut: (callback: (direction: -1 | 0 | 1) => void) => {
+    const listener = (_event: unknown, direction: -1 | 0 | 1): void => callback(direction)
+    ipcRenderer.on('shortcut:text-size', listener)
+    return () => ipcRenderer.removeListener('shortcut:text-size', listener)
+  },
   /** Bytes of an EPUB inside the opened library, for the reader frame. */
   epubReadBook: (filePath: string): Promise<Uint8Array> => ipcRenderer.invoke('epub:read-book', filePath),
   epubSummaryRead: (rootDir: string, fileHash: string, summaryType: string, chunkFilename: string): Promise<string | null> =>

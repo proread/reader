@@ -19,6 +19,7 @@ export interface FoliateBook {
   transformTarget?: EventTarget
   resolveHref: (href: string) => { index: number; anchor: (doc: Document) => Element | Range | null } | null
   splitTOCHref: (href: string) => [string, string | null]
+  getTOCFragment: (doc: Document, id: string) => Element | null
   isExternal?: (href: string) => boolean
   destroy?: () => void
 }

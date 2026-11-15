@@ -14,7 +14,11 @@ import './vendor/foliate-js/view.js'
 import type { View, FoliateBook, FoliateTocItem, FoliateLocation } from './vendor/foliate-js/view.js'
 import { EPUB } from './vendor/foliate-js/epub.js'
 import { configure, ZipReader, BlobReader, TextWriter, BlobWriter, type ZipEntry } from './vendor/foliate-js/vendor/zip.js'
-import { CHANNEL, cleanPrefs, cleanLocator, isForwardableKey, type ReaderPrefs, type ReaderMessage, type TocItem } from './bridge'
+import { Overlayer } from './vendor/foliate-js/overlayer.js'
+import { TOCProgress } from './vendor/foliate-js/progress.js'
+import { FootnoteHandler, type FootnoteRenderDetail } from './vendor/foliate-js/footnotes.js'
+import { CHANNEL, MAX_SEARCH_HITS, cleanPrefs, cleanLocator, isForwardableKey, type ReaderPrefs, type ReaderMessage, type SearchHit, type TocItem } from './bridge'
+import { textIndex, findInIndex, containsQuote, rangeMatchesQuote } from './locate'
 import { checkArchive, isSafeEntryName } from './limits'
 import { isDocumentType, sanitizeCss, sanitizeMarkup } from './sanitize'
 import { readerStyles } from './theme'
@@ -41,6 +45,8 @@ let docHash = ''
 let prefs: ReaderPrefs = cleanPrefs(null)
 /** Set when the next relocate comes from a jump, not from reading on. */
 let jumpPending = false
+/** Maps a position to its contents entry (see currentTocItem). */
+let tocProgress: TOCProgress | null = null
 
 // --- opening ---------------------------------------------------------------
 
@@ -117,11 +123,32 @@ async function open(bytes: ArrayBuffer, hash: string, initial: Locator | null): 
     const href = String((e as CustomEvent).detail?.href_ ?? '')
     post({ type: 'open-external', url: href })
   })
-  view.addEventListener('link', () => { jumpPending = true })
+  view.addEventListener('link', (e) => {
+    // A note reference opens in place; anything else is a jump inside the book.
+    const handled = footnotes.handle(book!, e)
+    if (handled) {
+      // If the note can't be shown in place, fall back to going there.
+      const href = String((e as CustomEvent).detail?.href ?? '')
+      handled.catch(() => { closeNote(); jumpPending = true; view?.goTo(href).catch(fail) })
+    } else jumpPending = true
+  })
 
   await view.open(book)
+  tocProgress = null
+  if (book.toc?.length) {
+    const progress = new TOCProgress()
+    await progress.init({ toc: book.toc, ids: book.sections.map((s) => s.id), splitHref: book.splitTOCHref.bind(book), getFragment: book.getTOCFragment.bind(book) })
+    tocProgress = progress
+  }
   applyPrefs()
-  await view.init({ lastLocation: initial?.cfi || null, showTextStart: true })
+  // Restore the saved position through the Locator (CFI if it still matches
+  // the text, else the quote); a new book starts at the main text.
+  let restored = false
+  if (initial) {
+    try { restored = await goToLocator(initial, false) } catch { restored = false }
+  }
+  if (!restored) await view.init({ lastLocation: null, showTextStart: true })
+  jumpPending = false
 
   post({
     type: 'ready',
@@ -135,6 +162,8 @@ async function open(bytes: ArrayBuffer, hash: string, initial: Locator | null): 
 }
 
 function close(): void {
+  closeNote()
+  searchSeq++
   try { view?.close() } catch {}
   view?.remove()
   try { book?.destroy?.() } catch {}
@@ -150,11 +179,227 @@ function applyPrefs(): void {
   document.body.style.color = prefs.theme.foreground
   const renderer = view?.renderer
   if (!renderer) return
-  renderer.setAttribute('flow', prefs.flow)
-  renderer.setAttribute('max-inline-size', '720px')
-  renderer.setAttribute('max-column-count', '1')
-  renderer.setAttribute('gap', '6%')
+  // Setting an attribute re-renders the book even when the value is the
+  // same, so only touch what changed.
+  const set = (name: string, value: string): void => { if (renderer.getAttribute(name) !== value) renderer.setAttribute(name, value) }
+  set('flow', prefs.flow)
+  set('max-inline-size', '720px')
+  set('max-column-count', '1')
+  set('gap', '6%')
   renderer.setStyles?.(readerStyles(prefs))
+  styleNote()
+}
+
+/**
+ * The contents entry for where the TOP of the visible text is. (foliate's own
+ * answer is the last entry that has started anywhere on screen, which names
+ * the wrong section whenever two headings are visible at once.)
+ */
+function currentTocItem(index: number, range: Range | undefined): { label?: string; href?: string } | null {
+  if (!tocProgress) return null
+  let top: Range | undefined
+  if (range) { top = range.cloneRange(); top.collapse(true) }
+  try { return tocProgress.getProgress(index, top) ?? null } catch { return null }
+}
+
+// --- notes (footnotes / endnotes) opened in place ---------------------------
+//
+// A note reference shows its note in a card over the page instead of jumping
+// to another chapter, so the reader never loses their place. The card holds a
+// second foliate view of just the note, built from the same (sanitized) book.
+
+const footnotes = new FootnoteHandler()
+/** Space foliate reserves above and below a note's text inside its card. */
+const NOTE_MARGIN = 14
+let note: { card: HTMLElement; backdrop: HTMLElement; view: View } | null = null
+
+function styleNote(): void {
+  if (!note) return
+  note.card.style.background = prefs.theme.background
+  note.card.style.color = prefs.theme.foreground
+  note.card.style.borderColor = prefs.theme.dark ? 'rgba(255,255,255,0.16)' : 'rgba(0,0,0,0.14)'
+  note.view.renderer?.setAttribute('flow', 'scrolled')
+  note.view.renderer?.setAttribute('max-inline-size', '640px')
+  note.view.renderer?.setAttribute('margin', String(NOTE_MARGIN))
+  note.view.renderer?.setStyles?.(readerStyles(prefs))
+}
+
+function closeNote(): boolean {
+  if (!note) return false
+  try { note.view.close() } catch {}
+  note.card.remove()
+  note.backdrop.remove()
+  note = null
+  return true
+}
+
+// foliate builds the note's view detached, then announces it twice: once
+// before it navigates (the view must be in the document by then, or its
+// frame never loads) and once when the note is ready to show.
+footnotes.addEventListener('before-render', (e) => {
+  const noteView = (e as CustomEvent).detail.view as View
+  noteView.renderer?.setAttribute('margin', String(NOTE_MARGIN))
+  closeNote()
+  const backdrop = document.createElement('div')
+  backdrop.id = 'note-backdrop'
+  backdrop.addEventListener('pointerdown', () => closeNote())
+  const card = document.createElement('div')
+  card.id = 'note-card'
+  card.setAttribute('role', 'dialog')
+  card.setAttribute('aria-label', 'Note')
+  card.style.visibility = 'hidden' // shown once the note itself has rendered
+  card.append(noteView)
+  document.body.append(backdrop, card)
+  note = { card, backdrop, view: noteView }
+  styleNote()
+  // Links inside the note: a back-link (or any in-book link) closes the card
+  // and goes there in the main view; external ones are offered to the app.
+  noteView.addEventListener('link', (ev) => {
+    ev.preventDefault()
+    const href = String((ev as CustomEvent).detail?.href ?? '')
+    closeNote()
+    jumpPending = true
+    view?.goTo(href).catch(fail)
+  })
+  noteView.addEventListener('external-link', (ev) => {
+    ev.preventDefault()
+    post({ type: 'open-external', url: String((ev as CustomEvent).detail?.href_ ?? '') })
+  })
+  noteView.addEventListener('load', (ev) => (ev as CustomEvent).detail.doc.addEventListener('keydown', forwardKey))
+})
+
+footnotes.addEventListener('render', (e) => {
+  const { view: noteView } = (e as CustomEvent).detail as FootnoteRenderDetail
+  if (note?.view !== noteView) return // superseded by a newer note
+  styleNote()
+  // Size the card to the note: a one-line footnote should not open a
+  // half-screen panel. Measured after layout settles, capped so a long
+  // endnote scrolls inside the card.
+  const card = note.card
+  const fit = (): void => {
+    if (note?.card !== card) return
+    const doc = noteView.renderer?.getContents()[0]?.doc
+    const content = doc?.body ? Math.ceil(doc.body.getBoundingClientRect().height) : 0
+    const max = Math.min(Math.round(window.innerHeight * 0.42), 340)
+    card.style.height = `${Math.min(max, Math.max(56, content + NOTE_MARGIN * 2 + 8))}px`
+    card.style.visibility = 'visible'
+  }
+  requestAnimationFrame(() => requestAnimationFrame(fit))
+})
+
+// --- locating a passage -----------------------------------------------------
+
+function sectionIndexOf(href: string | undefined): number {
+  if (!book || !href) return -1
+  const path = href.split('#')[0]
+  const direct = book.sections.findIndex((s) => s.id === path)
+  if (direct !== -1) return direct
+  // Index artifacts and older locators may carry a path relative to the
+  // package document, or just a file name: match on the trailing segments.
+  const tail = book.sections.findIndex((s) => typeof s.id === 'string' && (s.id.endsWith(`/${path}`) || path.endsWith(`/${s.id}`)))
+  if (tail !== -1) return tail
+  try { return book.resolveHref(href)?.index ?? -1 } catch { return -1 }
+}
+
+const renderedDoc = (index: number): Document | null => view?.renderer.getContents().find((c) => c.index === index)?.doc ?? null
+
+/**
+ * Go to a Locator. The quote decides where it is: a cached CFI is used only
+ * if the text there still starts like the quote; otherwise the quote is
+ * searched for in the locator's own section, then in every other section.
+ */
+async function goToLocator(l: Locator, flash: boolean): Promise<boolean> {
+  if (!view || !book) return false
+  const quote = l.quote
+  const hasQuote = !!quote.exact.trim()
+
+  // 1. Cached CFI, trusted only while the text still matches.
+  if (l.cfi) {
+    const resolved = view.resolveNavigation(l.cfi)
+    if (resolved && resolved.index >= 0 && resolved.index < book.sections.length) {
+      await view.renderer.goTo({ index: resolved.index, anchor: resolved.anchor })
+      const doc = renderedDoc(resolved.index)
+      const at = doc && resolved.anchor ? resolved.anchor(doc) : null
+      const range = at && 'startContainer' in at ? at : null
+      if (!hasQuote || (range && rangeMatchesQuote(range, quote))) {
+        if (flash && range) flashRange(resolved.index, hasQuote ? findInIndex(textIndex(doc!), quote)?.range ?? range : range)
+        return true
+      }
+    }
+  }
+  if (!hasQuote) {
+    const index = sectionIndexOf(l.href)
+    if (index === -1) return false
+    await view.renderer.goTo({ index })
+    return true
+  }
+
+  // 2. By quote: the named section first, then the rest of the book.
+  const first = sectionIndexOf(l.href)
+  const order = [...(first !== -1 ? [first] : []), ...book.sections.map((_, i) => i).filter((i) => i !== first)]
+  for (const index of order) {
+    const section = book.sections[index]
+    if (!section?.createDocument) continue
+    let found = false
+    try { found = containsQuote(textIndex(await section.createDocument()), quote) } catch { /* unreadable section: skip */ }
+    if (!found) continue
+    let landed: Range | null = null
+    await view.renderer.goTo({
+      index,
+      anchor: (doc: Document) => {
+        landed = findInIndex(textIndex(doc), quote)?.range ?? null
+        return landed ?? 0
+      },
+    })
+    if (landed && flash) flashRange(index, landed)
+    return true
+  }
+  // 3. Not found anywhere: at least open the section it was said to be in.
+  if (first !== -1) await view.renderer.goTo({ index: first })
+  return false
+}
+
+const FLASH_KEY = 'proread-flash'
+let flashTimer: number | undefined
+
+/** Briefly outline a passage (a citation or search result that was jumped to). */
+function flashRange(index: number, range: Range): void {
+  const overlayer = view?.renderer.getContents().find((c) => c.index === index)?.overlayer
+  if (!overlayer) return
+  window.clearTimeout(flashTimer)
+  try { overlayer.remove(FLASH_KEY) } catch {}
+  overlayer.add(FLASH_KEY, range, Overlayer.outline, { color: prefs.theme.link, width: 2 })
+  flashTimer = window.setTimeout(() => { try { overlayer.remove(FLASH_KEY) } catch {} }, 1800)
+}
+
+// --- search -----------------------------------------------------------------
+
+let searchSeq = 0
+
+async function runSearch(query: string, requestId: number): Promise<void> {
+  const seq = ++searchSeq
+  if (!view || !book) return
+  view.clearSearch()
+  const q = query.trim()
+  if (!q) { post({ type: 'search-results', requestId, items: [], done: true }); return }
+  let sent = 0
+  for await (const result of view.search({ query: q })) {
+    if (seq !== searchSeq) return // superseded by a newer query
+    if (result === 'done') break
+    const r = result as { label?: string; subitems?: { cfi: string; excerpt: { pre: string; match: string; post: string } }[] }
+    if (!r.subitems?.length) continue
+    const items: SearchHit[] = r.subitems.slice(0, MAX_SEARCH_HITS - sent).map((hit) => {
+      const section = view!.resolveNavigation(hit.cfi)
+      const id = section ? book!.sections[section.index]?.id : undefined
+      const locator: Locator = { docHash, cfi: hit.cfi, quote: { exact: hit.excerpt.match, prefix: hit.excerpt.pre.slice(-32), suffix: hit.excerpt.post.slice(0, 32) } }
+      if (typeof id === 'string') locator.href = id
+      return { label: String(r.label ?? ''), pre: hit.excerpt.pre, match: hit.excerpt.match, post: hit.excerpt.post, locator }
+    })
+    sent += items.length
+    post({ type: 'search-results', requestId, items, done: false })
+    if (sent >= MAX_SEARCH_HITS) break
+  }
+  if (seq === searchSeq) post({ type: 'search-results', requestId, items: [], done: true })
 }
 
 // --- events from the book --------------------------------------------------
@@ -166,6 +411,18 @@ function onSectionLoad(doc: Document): void {
 }
 
 function forwardKey(e: KeyboardEvent): void {
+  if (e.key === 'Escape' && closeNote()) { e.preventDefault(); return }
+  // Page turns belong to the reader itself (scrolling handles itself).
+  if (prefs.flow === 'paginated' && view && !e.metaKey && !e.ctrlKey && !e.altKey) {
+    const forward = e.key === 'ArrowRight' || e.key === 'PageDown' || (e.key === ' ' && !e.shiftKey)
+    const back = e.key === 'ArrowLeft' || e.key === 'PageUp' || (e.key === ' ' && e.shiftKey)
+    if (forward || back) {
+      e.preventDefault()
+      const rtl = book?.dir === 'rtl' && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')
+      void (forward !== rtl ? view.next() : view.prev())
+      return
+    }
+  }
   if (!isForwardableKey(e.key, e.metaKey, e.ctrlKey)) return
   const target = e.target as HTMLElement | null
   if (target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return
@@ -177,19 +434,20 @@ const QUOTE_CHARS = 160
 
 function onRelocate(loc: FoliateLocation): void {
   if (!view || !book) return
-  const index = (loc.section?.current ?? 1) - 1
+  const index = loc.section?.current ?? 0 // zero-based spine index
   const section = book.sections[Math.max(0, index)]
   const exact = (loc.range?.toString() ?? '').replace(/\s+/g, ' ').trim().slice(0, QUOTE_CHARS)
   const locator: Locator = { docHash, quote: { exact }, progression: loc.fraction ?? 0 }
   if (loc.cfi) locator.cfi = loc.cfi
   if (section && typeof section.id === 'string') locator.href = section.id
+  const tocItem = currentTocItem(Math.max(0, index), loc.range) ?? loc.tocItem
   post({
     type: 'relocate',
     info: {
       locator,
       fraction: loc.fraction ?? 0,
-      tocLabel: String(loc.tocItem?.label ?? '').trim(),
-      tocHref: String(loc.tocItem?.href ?? ''),
+      tocLabel: String(tocItem?.label ?? '').trim(),
+      tocHref: String(tocItem?.href ?? ''),
       sectionIndex: Math.max(0, index),
       sectionCount: book.sections.length,
       jump: jumpPending,
@@ -220,15 +478,15 @@ async function handle(d: Record<string, unknown>): Promise<void> {
       return
     case 'goTo': {
       if (!view) return
-      jumpPending = true
+      closeNote()
+      jumpPending = d.silent !== true
       const requestId = typeof d.requestId === 'number' ? d.requestId : 0
       let found = false
       if (typeof d.href === 'string') found = !!(await view.goTo(d.href))
       else if (typeof d.fraction === 'number') { await view.goToFraction(Math.min(1, Math.max(0, d.fraction))); found = true }
       else {
         const l = cleanLocator(d.locator)
-        if (l?.cfi) found = !!(await view.goTo(l.cfi))
-        else if (l?.href) found = !!(await view.goTo(l.href))
+        if (l) found = await goToLocator(l, d.flash === true)
       }
       if (requestId) post({ type: 'located', requestId, found })
       return
@@ -239,15 +497,39 @@ async function handle(d: Record<string, unknown>): Promise<void> {
     case 'prev':
       await view?.prev()
       return
+    case 'search':
+      await runSearch(typeof d.query === 'string' ? d.query.slice(0, 200) : '', typeof d.requestId === 'number' ? d.requestId : 0)
+      return
+    case 'search-clear':
+      searchSeq++
+      view?.clearSearch()
+      return
+    case 'dismiss':
+      closeNote()
+      return
   }
 }
 
 window.addEventListener('keydown', forwardKey)
-window.addEventListener('error', (e) => fail(e.error ?? e.message))
-window.addEventListener('unhandledrejection', (e) => fail(e.reason))
+// Only a failed open is reported to the app (see handle().catch(fail)). A stray
+// error from the engine while a book is on screen must not replace the book
+// with an error page.
+window.addEventListener('error', (e) => console.warn('[reader]', e.error ?? e.message))
+window.addEventListener('unhandledrejection', (e) => console.warn('[reader]', e.reason))
 
 const style = document.createElement('style')
-style.textContent = 'html, body { height: 100%; margin: 0; overflow: hidden; } foliate-view { display: block; width: 100%; height: 100%; }'
+style.textContent = `
+html, body { height: 100%; margin: 0; overflow: hidden; }
+body > foliate-view { display: block; width: 100%; height: 100%; }
+#note-backdrop { position: fixed; inset: 0; z-index: 10; }
+#note-card {
+  position: fixed; z-index: 11; left: 50%; bottom: 16px; transform: translateX(-50%);
+  width: min(680px, calc(100% - 32px)); height: min(42vh, 340px);
+  border: 1px solid; border-radius: 10px; overflow: hidden;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35);
+}
+#note-card > foliate-view { display: block; width: 100%; height: 100%; }
+`
 document.head.append(style)
 
 post({ type: 'hello' })

@@ -49,9 +49,13 @@ export interface Rect { x: number; y: number; width: number; height: number }
 export type AppMessage =
   | { type: 'open'; bytes: ArrayBuffer; docHash: string; prefs: ReaderPrefs; locator?: Locator | null }
   | { type: 'prefs'; prefs: ReaderPrefs }
-  | { type: 'goTo'; locator?: Locator; href?: string; fraction?: number; flash?: boolean; requestId?: number }
+  /** `silent`: a restore (history, reopen), not a jump the reader made — it must not push history. */
+  | { type: 'goTo'; locator?: Locator; href?: string; fraction?: number; flash?: boolean; silent?: boolean; requestId?: number }
   | { type: 'next' }
   | { type: 'prev' }
+  | { type: 'search'; query: string; requestId: number }
+  | { type: 'search-clear' }
+  | { type: 'dismiss' }
 
 // --- reader → app ----------------------------------------------------------
 
@@ -68,6 +72,15 @@ export interface RelocateInfo {
   jump: boolean
 }
 
+export interface SearchHit {
+  /** Contents entry the match is under. */
+  label: string
+  pre: string
+  match: string
+  post: string
+  locator: Locator
+}
+
 export type ReaderMessage =
   | { type: 'hello' }
   | { type: 'ready'; title: string; author: string; language: string; fixedLayout: boolean; toc: TocItem[]; sectionCount: number }
@@ -76,6 +89,7 @@ export type ReaderMessage =
   | { type: 'key'; key: string; meta: boolean; ctrl: boolean; shift: boolean; alt: boolean }
   | { type: 'open-external'; url: string }
   | { type: 'located'; requestId: number; found: boolean }
+  | { type: 'search-results'; requestId: number; items: SearchHit[]; done: boolean }
 
 // --- cleaning --------------------------------------------------------------
 
@@ -86,6 +100,7 @@ const MAX_TEXT = 4000
 const MAX_LABEL = 500
 const MAX_TOC_ITEMS = 5000
 const MAX_TOC_DEPTH = 12
+export const MAX_SEARCH_HITS = 500
 
 /**
  * Make book-derived text safe to show or hand on: drop control characters
@@ -132,7 +147,7 @@ function cleanToc(v: unknown, depth: number, budget: { left: number }): TocItem[
  * Keys the reader may forward to the app, so shortcuts keep working while
  * focus is inside the book. Anything else typed in the book stays there.
  */
-const PLAIN_KEYS = new Set(['j', 'k', 'J', 'K', 'a', 'e', 'h', 'n', 's', 'c', 'Escape', 'ArrowLeft', 'ArrowRight'])
+const PLAIN_KEYS = new Set(['j', 'k', 'J', 'K', 'a', 'e', 'h', 'n', 's', 'c', 'Escape'])
 const CHORD_KEYS = new Set(['k', 'j', 'l', 'b', 'p', 'f', 'w', 't', '=', '+', '-', '0', ',', '1', '2', 'Tab', '[', ']'])
 
 export function isForwardableKey(key: string, meta: boolean, ctrl: boolean): boolean {
@@ -203,6 +218,17 @@ export function validateReaderMessage(data: unknown): ReaderMessage | null {
     }
     case 'located':
       return { type: 'located', requestId: finite(d.requestId, 0, Number.MAX_SAFE_INTEGER, 0), found: bool(d.found) }
+    case 'search-results': {
+      const items: SearchHit[] = []
+      for (const raw of Array.isArray(d.items) ? d.items.slice(0, MAX_SEARCH_HITS) : []) {
+        if (!raw || typeof raw !== 'object') continue
+        const r = raw as Record<string, unknown>
+        const locator = cleanLocator(r.locator)
+        if (!locator) continue
+        items.push({ label: cleanText(r.label, MAX_LABEL), pre: cleanText(r.pre, 200), match: cleanText(r.match, 300), post: cleanText(r.post, 200), locator })
+      }
+      return { type: 'search-results', requestId: finite(d.requestId, 0, Number.MAX_SAFE_INTEGER, 0), items, done: bool(d.done) }
+    }
     default:
       return null
   }

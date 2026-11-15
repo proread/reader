@@ -17,6 +17,7 @@ import { readConfig, writeConfigKey, ensureConfigFile, configPath } from './conf
 import { installFileLogger, getLogFilePath } from './file_logger'
 import { registerBrowserHandlers, initBrowsingSession } from './browser'
 import { addAnnotation, updateAnnotation, deleteAnnotation, type AnnotationInput } from './annotations'
+import { readReadingState, writeReadingState } from './reading-state'
 
 // Bump V8 main-process heap from default ~1.4GB → 4GB. Buys time while we
 // hunt the leak that causes OOM ~5min after launch on big libraries.
@@ -253,6 +254,32 @@ ipcMain.handle('epub:read-book', async (_event, filePath: string) => {
     throw new Error(`book too large to open (${Math.round(size / 1048576)} MB; limit ${MAX_READER_EPUB_BYTES / 1048576} MB)`)
   }
   return fsp.readFile(filePath)
+})
+
+// Per-book reading state (position, flow, text size) in the opened library.
+// The handlers only touch `.proread/reading/` under a folder the user opened,
+// and the state module validates the hash and every field.
+ipcMain.handle('reading:get', async (_event, rootDir: string, docHash: string) => {
+  if (typeof rootDir !== 'string' || !isServablePath(rootDir)) return {}
+  return readReadingState(rootDir, String(docHash))
+})
+ipcMain.handle('reading:set', async (_event, rootDir: string, docHash: string, state: unknown) => {
+  try {
+    if (typeof rootDir !== 'string' || !isServablePath(rootDir)) throw new Error('folder is not an opened library')
+    if (JSON.stringify(state ?? {}).length > 16_000) throw new Error('reading state too large')
+    writeReadingState(rootDir, String(docHash), state)
+    return { ok: true }
+  } catch (err: any) {
+    return { ok: false, error: String(err?.message || err) }
+  }
+})
+
+// Windows whose active view wants ⌘+ / ⌘− / ⌘0 as "text size" (an EPUB is
+// showing) instead of the default menu's whole-window zoom.
+const textSizeClaims = new Set<number>()
+ipcMain.on('view:claim-text-size', (event, on: boolean) => {
+  if (on) textSizeClaims.add(event.sender.id)
+  else textSizeClaims.delete(event.sender.id)
 })
 
 const userPath = resolveUserPath()
@@ -649,6 +676,12 @@ function createWindow(init: WindowInit = {}): BrowserWindow {
     if (mod && !input.shift && input.key === 'f') {
       _event.preventDefault()
       wc.send('shortcut:find')
+    }
+    // ⌘+ / ⌘− / ⌘0 change the book's text size while an EPUB is showing
+    // (claimed before the default menu zooms the whole window).
+    if (mod && textSizeClaims.has(wc.id) && ['=', '+', '-', '0'].includes(input.key)) {
+      _event.preventDefault()
+      wc.send('shortcut:text-size', input.key === '-' ? -1 : input.key === '0' ? 0 : 1)
     }
     // Cmd+W: the default menu's Close Window accelerator would close the whole
     // app; claim it here so the renderer can close just the active tab (it

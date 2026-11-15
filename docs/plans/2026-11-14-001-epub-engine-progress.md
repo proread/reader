@@ -58,3 +58,39 @@ where the implementation departed from the plan's details.
   Node 20.18 (it needs `require(esm)`).
 - Text size uses `font-size: N%` on the book's root element. Books that set
   body text in fixed px units will not scale; revisit if the corpus shows it.
+
+## U5. The EPUB view: navigation, contents, footnotes, prefs, reading state (done)
+
+- `FoliateEpubView` is mounted for EPUBs when `settings.json` has
+  `"epub.engine": "foliate"`; the default is still `"classic"`.
+- Contents come from the book's nav document with nesting. The entry marked
+  current is the one containing the top of the visible text (foliate's own
+  answer names the last heading visible anywhere on screen).
+- Footnotes and endnotes open in a card sized to the note; the page does not
+  move. A back-link inside the note closes the card and goes there.
+- Position is a Locator saved to `.proread/reading/<hash>.json` with text size
+  and scroll/page mode. Restore prefers the cached CFI only while the text
+  there still matches the quote; otherwise the quote is searched for.
+- In-book jumps (contents, links, search results) push the app's existing
+  back/forward history with a Locator. Restores are sent with `silent` so they
+  never push history themselves.
+- ⌘+ / ⌘− / ⌘0 change text size while an EPUB is showing (main claims them
+  before the default menu zooms the window).
+- Departure from the plan (search): one code path instead of two. In-book
+  search always runs foliate's whole-book search, with results streamed in. It
+  needs no index, so it works on a book that was just opened, and results carry
+  exact positions. The plan's FTS path for indexed books was not built; revisit
+  only if the scorecard shows search is slow on very large books.
+- Vendored patch: `Paginator.render` returns early while a section document is
+  still loading (a resize in that window threw upstream). Recorded in
+  `VENDORED.md`.
+- Bug caught by the e2e: foliate's `section.current` is zero-based. Treating it
+  as one-based made the header and the saved position name the previous
+  chapter.
+- The test DOM (happy-dom) has an unreliable `Range`, so quote matching is unit
+  tested on flat text and node offsets, and Range behaviour is covered in
+  Chromium by `e2e/epub-foliate-reading.js`.
+- The synthetic `rich-book.epub` now has chapters several screens long, so a
+  link to a fragment has somewhere to scroll to.
+- Still classic-only until later units: highlights and the selection toolbar
+  (U6), citations (U7), keyboard reading mode and read-aloud (U8).

@@ -91,6 +91,7 @@ interface ElectronAPI {
   epubMetadata: (rootDir: string, fileHash: string) => Promise<any>
   epubChunk: (rootDir: string, fileHash: string, chunkFilename: string) => Promise<string | null>
   epubImage: (rootDir: string, fileHash: string, imagePath: string) => Promise<string | null>
+  epubReadBook: (filePath: string) => Promise<Uint8Array>
   epubSummaryRead: (rootDir: string, fileHash: string, summaryType: string, chunkFilename: string) => Promise<string | null>
   epubSummaryPrompt: (rootDir: string, fileHash: string, chunkFilename: string) => Promise<{ ok: boolean; prompt?: string; outputPath?: string; error?: string }>
   epubSummaryDelete: (rootDir: string, fileHash: string, summaryType: string, chunkFilename: string) => Promise<{ ok: boolean }>

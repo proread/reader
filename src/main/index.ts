@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, ipcMain, dialog, globalShortcut, shell, clipboard, crashReporter, protocol, screen } from 'electron'
+import { app, BrowserWindow, Menu, ipcMain, dialog, globalShortcut, shell, clipboard, crashReporter, protocol, screen, net } from 'electron'
 import { join, relative } from 'path'
 import * as fsPath from 'path'
 import * as fs from 'fs'
@@ -115,6 +115,10 @@ protocol.registerSchemesAsPrivileged([
   // again separates any hostile markup that reaches the DOM from the disk.
   // The handler only serves paths inside folders the user has opened.
   { scheme: 'proread-file', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
+  // The EPUB reader page lives on its own origin (see serveReader below):
+  // book content must never share an origin with the app window, which holds
+  // electronAPI. `standard` gives it real origin semantics; nothing else.
+  { scheme: 'proread-reader', privileges: { standard: true, secure: true } },
 ])
 
 // Roots the proread-file scheme may serve from: every folder opened this
@@ -130,6 +134,126 @@ function isServablePath(target: string): boolean {
   }
   return false
 }
+
+// --- EPUB reader origin ------------------------------------------------------
+//
+// proread-reader://app/reader.html is the page that renders EPUBs (foliate-js).
+// It is embedded in the app window as an iframe on a DIFFERENT origin, with no
+// preload and no electronAPI, and talks to the app only over postMessage. A
+// book is untrusted input: foliate renders each section in a same-origin blob
+// iframe whose sandbox it documents as ineffective, so the boundary that keeps
+// a hostile book away from the terminal bridge is this origin plus the policy
+// below — which the section documents inherit.
+//
+// The policy allows the reader's own scripts and nothing else: no inline or
+// book script, no network of any kind (remote images, fonts, @import beacons,
+// fetch of proread-file://), no forms, no plugins. Only the app may embed it.
+const READER_CSP = [
+  "default-src 'none'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline' blob:",
+  'img-src blob: data:',
+  'font-src blob: data:',
+  'media-src blob: data:',
+  "connect-src 'none'",
+  'frame-src blob:',
+  "object-src 'none'",
+  "form-action 'none'",
+  "base-uri 'none'",
+  // Only the app window may embed the page: file: in a packaged build, the
+  // local dev server in development.
+  'frame-ancestors file: http://localhost:*',
+].join('; ')
+
+/** Paths the reader origin may load in a packaged build. */
+const READER_PROD_PATH = /^\/(reader\.html|assets\/[A-Za-z0-9._-]+)$/
+
+/**
+ * In dev the page and its modules come from the vite dev server, proxied so
+ * they keep the reader origin. Only what the reader entry needs is reachable:
+ * its own sources, the shared modules it imports, and vite's dependency and
+ * client paths — not the app's sources, and not arbitrary /@fs/ files.
+ */
+function isAllowedDevReaderPath(pathname: string): boolean {
+  if (pathname === '/reader.html') return true
+  const repo = fsPath.resolve(__dirname, '../..')
+  const prefixes = [
+    '/src/reader/',
+    '/@vite/',
+    '/@id/',
+    '/node_modules/.vite/',
+    `/@fs${repo}/src/renderer/src/reader/`,
+    `/@fs${repo}/src/shared/`,
+    `/@fs${repo}/resources/sidecar-core.mjs`,
+    `/@fs${repo}/node_modules/`,
+  ]
+  return prefixes.some((p) => pathname.startsWith(p))
+}
+
+const READER_TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json',
+  '.woff2': 'font/woff2',
+}
+
+async function serveReader(request: Request): Promise<Response> {
+  const notFound = () => new Response('not found', { status: 404, headers: { 'Content-Security-Policy': READER_CSP } })
+  try {
+    const url = new URL(request.url)
+    if (url.host !== 'app' || request.method !== 'GET') return notFound()
+    const pathname = decodeURIComponent(url.pathname)
+    // The URL parser has already collapsed dot segments; refuse anything that
+    // still smells like traversal after decoding rather than reason about it.
+    if (pathname.includes('..') || pathname.includes('\\') || pathname.includes('\0')) return notFound()
+
+    let body: Uint8Array<ArrayBuffer>
+    let type: string
+    const devServer = process.env.ELECTRON_RENDERER_URL
+    if (devServer) {
+      if (!isAllowedDevReaderPath(pathname)) return notFound()
+      const upstream = await net.fetch(new URL(pathname + url.search, devServer).toString())
+      if (!upstream.ok) return notFound()
+      body = new Uint8Array(await upstream.arrayBuffer())
+      type = upstream.headers.get('content-type') || 'application/octet-stream'
+    } else {
+      if (!READER_PROD_PATH.test(pathname)) return notFound()
+      const file = join(__dirname, '../renderer', pathname)
+      body = new Uint8Array(await fsp.readFile(file))
+      type = READER_TYPES[fsPath.extname(file).toLowerCase()] || 'application/octet-stream'
+    }
+    return new Response(body, {
+      status: 200,
+      headers: {
+        'Content-Type': type,
+        'Content-Security-Policy': READER_CSP,
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'no-store',
+      },
+    })
+  } catch (err: any) {
+    console.error('[proread-reader] could not serve:', err?.message)
+    return notFound()
+  }
+}
+
+/** Largest EPUB handed to the reader frame (it is read whole into memory). */
+const MAX_READER_EPUB_BYTES = 250 * 1024 * 1024
+
+// Bytes of an EPUB for the reader frame. Narrower than fs:readFile on
+// purpose: only .epub files inside an opened library, with a size cap checked
+// before anything is read.
+ipcMain.handle('epub:read-book', async (_event, filePath: string) => {
+  if (typeof filePath !== 'string' || !/\.epub$/i.test(filePath)) throw new Error('not an EPUB file')
+  if (!isServablePath(filePath)) throw new Error('file is outside the opened library')
+  const { size } = await fsp.stat(filePath)
+  if (size > MAX_READER_EPUB_BYTES) {
+    throw new Error(`book too large to open (${Math.round(size / 1048576)} MB; limit ${MAX_READER_EPUB_BYTES / 1048576} MB)`)
+  }
+  return fsp.readFile(filePath)
+})
 
 const userPath = resolveUserPath()
 process.env.PATH = userPath
@@ -1613,6 +1737,8 @@ app.whenReady().then(() => {
       return new Response('not found', { status: 404 })
     }
   })
+
+  protocol.handle('proread-reader', serveReader)
 
   setupAppOnce()
   createWindow()

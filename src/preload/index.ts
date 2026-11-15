@@ -106,6 +106,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('index:epub-chunk', rootDir, fileHash, chunkFilename),
   epubImage: (rootDir: string, fileHash: string, imagePath: string): Promise<string | null> =>
     ipcRenderer.invoke('index:epub-image', rootDir, fileHash, imagePath),
+  /** Bytes of an EPUB inside the opened library, for the reader frame. */
+  epubReadBook: (filePath: string): Promise<Uint8Array> => ipcRenderer.invoke('epub:read-book', filePath),
   epubSummaryRead: (rootDir: string, fileHash: string, summaryType: string, chunkFilename: string): Promise<string | null> =>
     ipcRenderer.invoke('epub:summary-read', rootDir, fileHash, summaryType, chunkFilename),
   epubSummaryPrompt: (rootDir: string, fileHash: string, chunkFilename: string): Promise<{ ok: boolean; prompt?: string; outputPath?: string; error?: string }> =>

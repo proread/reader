@@ -41,6 +41,9 @@ reintroduce an in-process agent SDK.
 - **React 19** + **Tailwind CSS v4** (`@custom-variant dark`, oklch CSS variables) — no ShadCN
 - **CodeMirror 6** (`@codemirror/*`, `@replit/codemirror-vim`) for code/markdown editing — not Monaco
 - **react-pdf** / `pdfjs-dist` for PDF viewing
+- **foliate-js** (MIT, vendored at a pinned commit in
+  `src/renderer/src/reader/vendor/foliate-js/` — see its `VENDORED.md` for the commit and
+  local patches) renders EPUBs from the original file. Not epub.js, not Readium.
 - **react-markdown** + remark-gfm + remark-math + rehype-katex for markdown preview
 - **better-sqlite3** for settings/conversations/search index (falls back to shelling out to
   the `sqlite3` binary if the native ABI doesn't match the invoking Node)
@@ -48,6 +51,7 @@ reintroduce an in-process agent SDK.
   addon had a glyph-corruption bug with em-dashes)
 - **reactflow** for the concept-map (kmap) viewer
 - EPUB/URL indexing: `jszip`, `cheerio`, `jsdom`, `@mozilla/readability`
+- **vitest** for unit tests (`npm test`); happy-dom for the DOM ones
 
 ## Key Files
 | Purpose | Path |
@@ -58,7 +62,13 @@ reintroduce an in-process agent SDK.
 | App root + state | `src/renderer/src/App.tsx` |
 | File tree sidebar | `src/renderer/src/components/FileTree.tsx` |
 | Viewer router | `src/renderer/src/components/ViewerPanel.tsx` |
-| Per-format viewers | `src/renderer/src/components/viewers/` (PDFViewer, EpubViewer, MarkdownViewer, HTMLViewer, CodeEditor, KmapViewer, BrowserViewer) |
+| Per-format viewers | `src/renderer/src/components/viewers/` (PDFViewer, FoliateEpubView, EpubViewer, MarkdownViewer, HTMLViewer, CodeEditor, KmapViewer, BrowserViewer) |
+| EPUB view (app side: chrome, reading state, bridge) | `src/renderer/src/components/viewers/FoliateEpubView.tsx` |
+| EPUB reader frame (isolated page that renders the book) | `src/renderer/src/reader/` — `host.ts` (entry), `bridge.ts` (validated messages), `annotations.ts`, `cursor.ts`, `speech.ts`, `locate.ts`, `sanitize.ts`, `theme.ts` |
+| Chunked index view for web articles + YouTube transcripts (not EPUBs, despite the name) | `src/renderer/src/components/viewers/EpubViewer.tsx` |
+| Locator model + quote matching (shared by app, reader frame, tests) | `src/shared/locator.ts`, `src/shared/cite.ts` |
+| Annotation sidecar format (one implementation for app, renderer, CLI) | `resources/sidecar-core.mjs` |
+| Per-book reading state (`.proread/reading/<hash>.json`) | `src/main/reading-state.ts` |
 | Terminal panel (agent launch, PTY, citation links) | `src/renderer/src/components/TerminalPanel.tsx` |
 | Indexing orchestration + agent-instructions generation | `src/main/indexer.ts` |
 | Per-format indexers | `src/main/epub-indexer.ts`, `src/main/pdf-indexer.ts`, `src/main/url-indexer.ts` |
@@ -68,7 +78,7 @@ reintroduce an in-process agent SDK.
 
 ## IPC Pattern
 All communication between renderer and main goes through IPC, namespaced by domain
-(`fs:`, `index:`, `pty:`, `settings:`, `browser:`, `annotations:`, `epub:`, `url:`,
+(`fs:`, `index:`, `pty:`, `settings:`, `browser:`, `annotations:`, `epub:`, `reading:`, `url:`,
 `agents:`, `tts:`):
 1. **Main process** (`src/main/index.ts`): registers `ipcMain.handle('channel', handler)` or `ipcMain.on('channel', handler)`
 2. **Preload** (`src/preload/index.ts`): exposes methods via `contextBridge.exposeInMainWorld('electronAPI', { ... })`
@@ -114,17 +124,43 @@ npx tsc --noEmit # type check
 **Do NOT restart the dev server for code changes — electron-vite has HMR.**
 **Do not run `npm run dist`/`pack` unless explicitly asked.**
 
+## EPUB Reading
+- An EPUB is rendered from the **original file** by foliate-js inside a sandboxed iframe on
+  its own origin (`proread-reader://app/reader.html`, strict CSP, no `electronAPI`). Book
+  content is untrusted: every message from the frame is validated in `reader/bridge.ts`
+  before the app acts on it, and the frame never writes anything.
+- The search index (`epub-indexer.ts`) is **not** what the reader shows. It exists for
+  `proread search`, citations and agents. Reading, highlighting, keyboard reading and
+  read-aloud all work before a book is indexed.
+- Positions and highlights are **Locators**: the quote is the authority; the CFI, chapter
+  href and index block id are hints that speed up and disambiguate. Never anchor anything
+  to a CFI or block id alone.
+- Agents cite EPUB passages by the block's content id (`[cite:HASH:b-…]`), never the
+  `div_id` (it repeats in every chapter).
+- The app and the frame talk only through `AppMessage` / `ReaderMessage` in `bridge.ts`.
+  New capabilities go there, with validation and a test in `bridge.test.ts`.
+
 ## File Watching
 - `fs.watch` with `{ recursive: true }` on macOS watches the root directory
 - Changes are debounced and sent to renderer via `fs:changed` IPC event
 - `FileTree` auto-refreshes on disk add/remove/rename; manual refresh button also available
 
 ## Tests
+- `npm test` runs the vitest unit tests (`*.test.ts` beside the code they cover): parsers,
+  the Locator and sidecar formats, the reader bridge, quote matching, and highlight
+  placement over the EPUB corpus.
 - `e2e/` contains Playwright-driven scenario scripts (`.js`, not `.spec.ts` — one file per
-  scenario, e.g. `epub-highlight-flow.js`, `pdf-indexing.js`, `citation-flow.js`,
-  `kmap-ask-node.js`, `search-cli.js`, `stale-index-rebuild.js`) plus shared `e2e/helpers/`.
+  scenario, e.g. `epub-foliate-reading.js`, `epub-foliate-highlights.js`, `pdf-indexing.js`,
+  `citation-flow.js`, `kmap-ask-node.js`, `search-cli.js`) plus shared `e2e/helpers/`.
   These are scripted runners rather than a standard `playwright test` suite — check a
-  script's own header/invocation before assuming how to run it.
+  script's own header/invocation before assuming how to run it. They run against the
+  built app: `npx electron-vite build` first.
+- EPUB tests use a hash-pinned corpus (`e2e/fixtures/epub-corpus/`, fetched with
+  `npm run corpus:fetch`, not committed) plus small synthetic books that are committed.
+  `e2e/epub-scorecard.js` scores the reader over that corpus against the committed baseline
+  of the viewer it replaced (`docs/testing/epub-scorecard.md`).
+- An Electron test instance that lingers after `app.close()` stops later launches from
+  opening a window: use `shutdown(app)` from `e2e/helpers/reader-frames.js`.
 
 # Git
 1. Never add yourself as a coauthor when committing.

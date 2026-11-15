@@ -254,3 +254,44 @@ where the implementation departed from the plan's details.
 - e2e migration: the new view has its own scripts (`epub-foliate-*`), written
   with U5–U8. The classic-EPUB steps in the older scripts are removed in U10
   with the classic view itself, rather than being ported twice.
+
+## U10. Cutover and classic EPUB removal (done)
+
+- EPUBs always open in the reader frame. The `epub.engine` switch is gone
+  (config, hook, mount). An old `settings.json` that still has the key is
+  read without error and the key is left in the file (`e2e/epub-cutover.js`).
+- Removed with it: the classic EPUB mount; the index-block reading cursor and
+  read-aloud follow-along for EPUB (both are PDF-only now; EPUBs use the
+  reader's own); highlight painting, notes / listen / back buttons and the
+  chapter-change callback in `EpubViewer.tsx`; the DOM highlight painter
+  (`paintQuote`); the `.reading-cursor` style.
+- `EpubViewer.tsx` stays as the chunked index view for web articles and
+  YouTube transcripts, summary layer included (`e2e/browser-feature.js`
+  passes). The indexer and the `epub-chunk` / `epub-image` / summary IPC stay
+  for the same reason, and for search and citations.
+- Tests: `e2e/epub-highlight-flow.js` and `e2e/epub-internal-links.js`
+  (classic view) are deleted, superseded by `epub-foliate-highlights.js` and
+  `epub-foliate-reading.js`; the EPUB steps are removed from
+  `reading-mode.js` and `highlight-rendering.js`. The fixture generator
+  (`e2e/epub-fixture-highlights.js`) needed the classic view and is deleted;
+  its output (the fixture sidecars and `baseline.json`) stays, and the script
+  is in history at 78654c3. The scorecard now measures the reader only,
+  against the committed classic baseline.
+- Final verification on the cutover build: type checks at the existing
+  baseline (node 0 errors; web 5 pre-existing, none in changed code), 167 unit
+  tests, scorecard **gate: pass** on all 20 books, hostile-EPUB fixture
+  passes, and these e2e scripts pass: epub-cutover, epub-foliate-reading,
+  -highlights, -citations, -reading-mode, -read-aloud, epub-reader-frame,
+  reading-mode, highlight-rendering, epub-indexing, stale-index-rebuild,
+  search-cli, notes-pane, notes-sidecar, browser-feature, md-preview-citation,
+  annotation-capture.
+- CLAUDE.md and README describe EPUB reading as it now works.
+
+### Not done
+
+- Manual dogfood on three real books from the user's own library (the plan's
+  last verification row). The run was told not to open the user's real
+  libraries, so this is left for the user. AE1–AE7 each have an automated
+  test.
+- Known pre-existing failures, unrelated and untouched: `moved-file-citation`,
+  `pdf-toolbar-responsive`, `pdf-toolbar-not-clipped`.

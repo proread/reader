@@ -1,4 +1,4 @@
-// E2E: read-aloud in the reader frame (epub.engine = foliate).
+// E2E: read-aloud in the reader frame.
 //
 // Listening reads the book block by block from what is on screen, marks the
 // word being spoken in the book, carries on into the next chapter (skipping
@@ -16,7 +16,7 @@ const assert = require('node:assert/strict')
 const JSZip = require('jszip')
 const { pathToFileURL } = require('node:url')
 const { _electron: electron } = require('playwright')
-const { sectionFrames, waitForSection, userDataWithFoliate, sleep, shutdown } = require('./helpers/reader-frames')
+const { sectionFrames, waitForSection, freshUserData, sleep, shutdown } = require('./helpers/reader-frames')
 
 const APP = path.resolve(__dirname, '..')
 
@@ -101,7 +101,7 @@ async function main() {
   const book = path.join(rootDir, 'aloud.epub')
   await buildBook(book)
   seedCache(rootDir, core.fileHash(fs, crypto, book))
-  const userData = userDataWithFoliate()
+  const userData = freshUserData()
 
   const app = await electron.launch({
     cwd: APP, args: ['.'],

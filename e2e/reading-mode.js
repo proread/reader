@@ -1,19 +1,18 @@
-// E2E: keyboard reading mode (block cursor) in PDFs and EPUBs, plus the
-// selection toolbar's single-key accelerators.
+// E2E: keyboard reading mode (block cursor) in a PDF.
 //
-// PDF:  j starts a cursor on a block, J extends it to the next block (across a
-//       page boundary), c copies the window's text, h highlights it into the
-//       sidecar, s snips a screenshot into .proread/snips, Esc exits.
-// EPUB: j / J paint the window on the chapter's paragraphs; c copies them.
-// Toolbar: with text selected, "h" highlights the SELECTION (not the cursor)
-//       and the badge shows the key.
+// j starts a cursor on a block, J extends it to the next block (across a page
+// boundary), c copies the window's text, h highlights it into the sidecar, s
+// snips a screenshot into .proread/snips, Esc exits.
+//
+// EPUBs have their own block cursor inside the reader frame: see
+// e2e/epub-foliate-reading-mode.js. The selection toolbar's H / N keys are
+// covered there too (e2e/epub-foliate-highlights.js).
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const { _electron: electron } = require('playwright')
 const { buildPdf } = require('./helpers/build-pdf')
-const { buildEpubFile } = require('./helpers/build-epub')
 
 async function waitFor(pred, what, ms = 15000) {
   const dl = Date.now() + ms
@@ -27,7 +26,6 @@ async function waitFor(pred, what, ms = 15000) {
 async function main() {
   const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'local-reader-e2e-reading-'))
   fs.writeFileSync(path.join(rootDir, 'paper.pdf'), buildPdf(['Alpha opening block', 'Beta second block', 'Gamma third block']), 'binary')
-  await buildEpubFile(path.join(rootDir, 'book.epub'))
   const appDir = path.resolve(__dirname, '..')
 
   let app
@@ -40,8 +38,8 @@ async function main() {
     page = await app.firstWindow()
     await page.waitForLoadState('domcontentloaded')
     const idx = path.join(rootDir, '.proread', 'indexes')
-    await waitFor(() => fs.existsSync(idx) && fs.readdirSync(idx).filter((h) => fs.existsSync(path.join(idx, h, 'blocks.json'))).length >= 2,
-      'both documents indexed', 180000)
+    await waitFor(() => fs.existsSync(idx) && fs.readdirSync(idx).filter((h) => fs.existsSync(path.join(idx, h, 'blocks.json'))).length >= 1,
+      'the document is indexed', 180000)
     const clipboard = () => app.evaluate(({ clipboard }) => clipboard.readText())
 
     // ---------------- PDF ----------------
@@ -86,37 +84,6 @@ async function main() {
     await page.getByTestId('reading-bar').waitFor({ state: 'detached', timeout: 5000 })
     assert.equal(await cursor.count(), 0)
     console.log('Step 6: Esc left reading mode')
-
-    // ---------------- EPUB ----------------
-    await page.getByText('book.epub', { exact: true }).first().click()
-    await page.locator('div.chunk p').first().waitFor({ timeout: 15000 })
-    await page.locator('div.chunk p').first().click()
-    await page.keyboard.press('j')
-    await waitFor(async () => (await page.locator('.reading-cursor').count()) === 1, 'epub cursor')
-    await page.keyboard.press('Shift+J')
-    await waitFor(async () => (await page.locator('.reading-cursor').count()) === 2, 'epub window of two')
-    await page.keyboard.press('c')
-    await waitFor(async () => /Paragraph \d+:[\s\S]*Paragraph \d+:/.test(await clipboard()), 'copied two paragraphs')
-    console.log('Step 7: EPUB block cursor + window; c copied two paragraphs')
-    await page.keyboard.press('Escape')
-
-    // ---------------- Selection toolbar keys ----------------
-    await page.evaluate(() => {
-      const p = Array.from(document.querySelectorAll('div.chunk p')).find((el) => (el.textContent || '').length > 120)
-      const r = document.createRange()
-      r.selectNodeContents(p)
-      const s = window.getSelection()
-      s.removeAllRanges()
-      s.addRange(r)
-      p.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }))
-    })
-    const menu = page.locator('#selection-ask-menu')
-    await menu.waitFor({ timeout: 5000 })
-    assert.match(await menu.innerText(), /Highlight\s*H[\s\S]*Note\s*N/, 'toolbar badges missing')
-    await page.keyboard.press('h')
-    await page.locator('mark[data-annotation-id]').first().waitFor({ timeout: 10000 })
-    assert.equal(await page.getByTestId('reading-bar').count(), 0, 'toolbar key also started reading mode')
-    console.log('Step 8: selection toolbar shows H/N badges; h highlighted the selection')
 
     console.log('\n✓ reading-mode e2e passed!')
   } catch (err) {

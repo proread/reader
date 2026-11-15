@@ -1,4 +1,4 @@
-// E2E: reading an EPUB in the reader frame (epub.engine = foliate).
+// E2E: reading an EPUB in the reader frame.
 //
 // Contents with real nesting, links that land, footnotes that open in place,
 // text size and scroll/page mode, in-book search, history, and a position
@@ -10,7 +10,7 @@ const os = require('node:os')
 const path = require('node:path')
 const assert = require('node:assert/strict')
 const { _electron: electron } = require('playwright')
-const { readerFrame, sectionFrames, waitForSection, visibleText, userDataWithFoliate, sleep } = require('./helpers/reader-frames')
+const { readerFrame, sectionFrames, waitForSection, visibleText, freshUserData, sleep } = require('./helpers/reader-frames')
 
 const SYN = path.join(__dirname, 'fixtures', 'epub-corpus', 'synthetic')
 
@@ -49,7 +49,7 @@ async function readState(rootDir) {
 async function main() {
   const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'proread-foliate-reading-'))
   fs.copyFileSync(path.join(SYN, 'rich-book.epub'), path.join(rootDir, 'rich-book.epub'))
-  const userData = userDataWithFoliate()
+  const userData = freshUserData()
 
   let { app, page } = await launch(rootDir, userData)
   try {
@@ -124,7 +124,20 @@ async function main() {
     await page.getByTestId('epub-search-hit').first().click()
     await waitForSection(page, (t) => /measurement 503/.test(t))
     await waitTitle(page, /5\.2 Detail|Chapter 5/)
-    assert.match(await visibleText(page), /measurement 503|Section two of chapter 5/)
+    // The match is on screen (it may wrap across the first visible line, so
+    // the text "at the top" can begin part-way through it).
+    const matchOnScreen = await (await waitForSection(page, (t) => /measurement 503/.test(t))).evaluate(() => {
+      const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
+      for (let n = w.nextNode(); n; n = w.nextNode()) {
+        const i = n.data.indexOf('measurement 503')
+        if (i === -1) continue
+        const r = document.createRange(); r.setStart(n, i); r.setEnd(n, i + 15)
+        const f = window.frameElement.getBoundingClientRect()
+        return [...r.getClientRects()].some((rect) => f.top + rect.bottom > 0 && f.top + rect.top < window.parent.innerHeight)
+      }
+      return false
+    })
+    assert.ok(matchOnScreen, `the search match is on screen; top of view: ${await visibleText(page)}`)
     // A phrase that appears in every chapter is found in every chapter.
     await page.getByTestId('epub-search-input').fill('The same sentence appears')
     await page.getByTestId('epub-search-input').press('Enter')

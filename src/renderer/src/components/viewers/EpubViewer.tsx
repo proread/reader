@@ -1,6 +1,5 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import DOMPurify from 'dompurify'
-import { paintQuote } from '../../lib/annotations'
 import { savePosition, loadPosition } from '../../lib/scroll-memory'
 
 interface EpubChunk {
@@ -30,27 +29,19 @@ interface EpubViewerProps {
   overrideHash?: string
   openInBrowserUrl?: string
   citationTarget?: { chunkFile: string; divId?: string; requestId: number }
-  /** Sidecar annotations, painted onto the rendered chapter text. */
-  annotations?: import('../../lib/annotations').Annotation[]
-  /** Open the notes sidecar beside the book. */
-  onToggleNotes?: () => void
-  onGoBack?: () => void
-  canGoBack?: boolean
-  onToggleSpeech?: () => void
-  /** The chapter file now on screen — chunk div ids repeat across chapters. */
-  onChapterChange?: (chunkFile: string) => void
 }
 
-export function EpubViewer({ filePath, fileName, rootDir, onClose, sendAgentMessage, overrideHash, openInBrowserUrl, citationTarget , annotations, onToggleNotes, onToggleSpeech, onChapterChange, onGoBack, canGoBack}: EpubViewerProps) {
+/**
+ * The chunked index view: a document shown from its search index, one chunk
+ * ("chapter") at a time, with the optional agent-written summary layer.
+ *
+ * Web articles and YouTube transcripts are read this way. EPUB books are not:
+ * they are rendered from the original file by FoliateEpubView. The name is
+ * historical (web pages are indexed with the same pipeline EPUBs are).
+ */
+export function EpubViewer({ filePath, fileName, rootDir, onClose, sendAgentMessage, overrideHash, openInBrowserUrl, citationTarget }: EpubViewerProps) {
   const [metadata, setMetadata] = useState<EpubMetadata | null>(null)
   const [currentChunk, setCurrentChunk] = useState(0)
-
-  // Chunk ids like "zoom-original-p-3" restart in every chapter, so anything
-  // resolving a visible div back to an index block needs the chapter too.
-  useEffect(() => {
-    const chunk = metadata?.chunks?.[currentChunk]
-    if (chunk?.filename) onChapterChange?.(chunk.filename)
-  }, [currentChunk, metadata, onChapterChange])
   const [chunkHtml, setChunkHtml] = useState<string>('')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -614,64 +605,6 @@ export function EpubViewer({ filePath, fileName, rootDir, onClose, sendAgentMess
     return () => clearTimeout(timer)
   }, [chunkHtml, zoomLevel, loading, reverseMap])
 
-  // Paint sidecar highlights onto the rendered chapter.
-  //
-  // Self-healing: React re-applies dangerouslySetInnerHTML on this container
-  // (and async work like image rewriting mutates it too), which silently
-  // discards our <mark> elements. Rather than chase every mutation source, a
-  // MutationObserver repaints whenever the marks vanish while annotations
-  // still exist. Repainting is idempotent and only fires when the count drops
-  // to zero, so it can't feed back on itself.
-  useEffect(() => {
-    const container = contentRef.current
-    if (!container || loading || !chunkHtml) return
-
-    const repaint = () => {
-      container.querySelectorAll('mark[data-annotation-id]').forEach((mark) => {
-        const parent = mark.parentNode
-        if (!parent) return
-        parent.replaceChild(document.createTextNode(mark.textContent || ''), mark)
-        parent.normalize()
-      })
-      if (!annotations?.length) return
-
-      for (const a of annotations) {
-        if (!a.quote) continue
-        // The citation names the block, but ids in the rendered chapter are
-        // div ids — so scan the chunks and let the quote find its own home.
-        const scopes = Array.from(container.querySelectorAll('div.chunk'))
-        const searchIn = scopes.length ? scopes : [container as Element]
-        for (const scope of searchIn) {
-          if (paintQuote(scope, a.quote, { id: a.id, color: a.color })) break
-        }
-      }
-    }
-
-    repaint()
-
-    // The container is rebuilt a few times right after a chapter renders
-    // (React re-applying the HTML, async image rewriting). Re-assert the
-    // highlights over that settling window so they appear immediately rather
-    // than whenever the next mutation happens to fire.
-    const timers = [120, 400, 900, 1800, 3000].map((ms) =>
-      setTimeout(() => {
-        if (!contentRef.current || !annotations?.length) return
-        if (contentRef.current.querySelectorAll('mark[data-annotation-id]').length === 0) repaint()
-      }, ms)
-    )
-
-    // And keep them alive for any later rebuild.
-    const observer = new MutationObserver(() => {
-      if (!contentRef.current || !annotations?.length) return
-      if (contentRef.current.querySelectorAll('mark[data-annotation-id]').length === 0) repaint()
-    })
-    observer.observe(container, { childList: true, subtree: true })
-    return () => {
-      timers.forEach(clearTimeout)
-      observer.disconnect()
-    }
-  }, [chunkHtml, loading, annotations, zoomLevel])
-
   // Rewrite image srcs to data URIs
   useEffect(() => {
     if (!contentRef.current || !fileHash) return
@@ -722,20 +655,6 @@ export function EpubViewer({ filePath, fileName, rootDir, onClose, sendAgentMess
       {/* Toolbar */}
       <div className="drag-region h-8 flex items-center justify-between px-4 bg-card shrink-0">
         <div className="no-drag flex items-center gap-2 min-w-0">
-          {/* Same place as the PDF viewer's: books opened from a note need a
-              way back, and this toolbar replaces the panel header that
-              normally carries it. */}
-          {canGoBack && onGoBack && (
-            <button
-              onClick={onGoBack}
-              className="p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors shrink-0"
-              title="Go back (previous file)"
-            >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <polyline points="15 18 9 12 15 6" />
-              </svg>
-            </button>
-          )}
           <button
             onClick={() => setShowToc(t => !t)}
             className="p-1 rounded hover:bg-secondary transition-colors shrink-0"
@@ -766,36 +685,6 @@ export function EpubViewer({ filePath, fileName, rootDir, onClose, sendAgentMess
                 </svg>
               </button>
             </>
-          )}
-
-          {onToggleSpeech && (
-            <button
-              onClick={onToggleSpeech}
-              data-testid="speech-toggle-button"
-              className="p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
-              title="Listen (read aloud)"
-            >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
-                <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
-                <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
-              </svg>
-            </button>
-          )}
-          {onToggleNotes && (
-            <button
-              onClick={onToggleNotes}
-              data-testid="notes-toggle"
-              className="p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
-              title="Notes & highlights (split view)"
-            >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-                <polyline points="14 2 14 8 20 8" />
-                <line x1="8" y1="13" x2="16" y2="13" />
-                <line x1="8" y1="17" x2="13" y2="17" />
-              </svg>
-            </button>
           )}
 
           <div className="w-px h-4 bg-border mx-0.5" />

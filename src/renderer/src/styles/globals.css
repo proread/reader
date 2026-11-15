@@ -291,14 +291,6 @@ body {
   transition: background 500ms ease, box-shadow 500ms ease;
 }
 
-/* Keyboard reading cursor (EPUB): same no-layout-shift wash + accent bar as
-   .highlight-chunk, but steady and a touch stronger so it reads as "here". */
-.reading-cursor {
-  background: var(--reading-highlight);
-  box-shadow: inset 3px 0 0 0 color-mix(in srgb, var(--primary) 70%, transparent);
-  border-radius: 3px;
-}
-
 :root {
   --reading-highlight: color-mix(in srgb, var(--primary) 10%, transparent);
   --reading-highlight-accent: color-mix(in srgb, var(--primary) 45%, transparent);

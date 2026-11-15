@@ -1,4 +1,4 @@
-// E2E: keyboard reading in the reader frame (epub.engine = foliate).
+// E2E: keyboard reading in the reader frame.
 //
 // j / k move a block cursor over the book's own paragraphs (Shift extends),
 // across chapter boundaries; a asks about the window with a citation, c
@@ -14,7 +14,7 @@ const path = require('node:path')
 const assert = require('node:assert/strict')
 const { pathToFileURL } = require('node:url')
 const { _electron: electron } = require('playwright')
-const { readerFrame, waitForSection, userDataWithFoliate, sleep, shutdown } = require('./helpers/reader-frames')
+const { readerFrame, waitForSection, freshUserData, sleep, shutdown } = require('./helpers/reader-frames')
 
 const APP = path.resolve(__dirname, '..')
 const SYN = path.join(__dirname, 'fixtures', 'epub-corpus', 'synthetic')
@@ -73,7 +73,7 @@ async function main() {
   const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'proread-foliate-readmode-'))
   const book = path.join(rootDir, 'rich-book.epub')
   fs.copyFileSync(path.join(SYN, 'rich-book.epub'), book)
-  const userData = userDataWithFoliate()
+  const userData = freshUserData()
 
   const app = await electron.launch({
     cwd: APP, args: ['.'],

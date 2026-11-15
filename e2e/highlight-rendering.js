@@ -1,12 +1,12 @@
-// E2E: sidecar annotations are painted into the PDF and EPUB viewers, and
-// repaint when an agent edits the sidecar while the document is open.
+// E2E: sidecar annotations are painted into the PDF viewer, and repaint when
+// an agent edits the sidecar while the document is open. (EPUB highlights are
+// drawn inside the reader frame: see e2e/epub-foliate-highlights.js.)
 const assert = require('node:assert/strict')
 const crypto = require('node:crypto')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const { _electron: electron } = require('playwright')
-const { buildEpubFile } = require('./helpers/build-epub')
 
 function escapePdfText(text) {
   return text.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)')
@@ -94,9 +94,6 @@ async function main() {
   const { execFileSync } = require('node:child_process')
   const run = (args, input) => execFileSync('node', [cli, ...args], { input, encoding: 'utf-8' })
 
-  // A synthetic EPUB too, so both viewers are covered
-  await buildEpubFile(path.join(fx.rootDir, 'book.epub'))
-
   // A highlight on the PDF, before the app opens
   run(['notes', 'add', '--file', fx.pdfPath, '--block', 'pdf-block-0', '--quote', 'TARGET CITATION BLOCK HERE',
        '--tags', 'keyclaim'])
@@ -135,39 +132,6 @@ async function main() {
     )
     assert.ok(colors.some((c) => c && c.includes('175, 82, 222')), `expected a purple #ai highlight, got ${colors}`)
     console.log('Step 2: sidecar edit repainted live, agent highlight is purple')
-
-    // --- EPUB: quote painted into the chapter text ---
-    { // synthetic EPUB (always present)
-      const epubPath = path.join(fx.rootDir, 'book.epub')
-      const idxRoot = path.join(fx.rootDir, '.proread', 'indexes')
-      const deadline = Date.now() + 180000
-      let blocksFile = null
-      while (Date.now() < deadline && !blocksFile) {
-        for (const h of (fs.existsSync(idxRoot) ? fs.readdirSync(idxRoot) : [])) {
-          const cand = path.join(idxRoot, h, 'blocks.json')
-          const meta = path.join(idxRoot, h, 'metadata.json')
-          if (fs.existsSync(cand) && fs.existsSync(meta)) {
-            try {
-              if (JSON.parse(fs.readFileSync(meta, 'utf-8')).documentType === 'epub') blocksFile = cand
-            } catch {}
-          }
-        }
-        if (!blocksFile) await new Promise((r) => setTimeout(r, 500))
-      }
-      assert.ok(blocksFile, 'EPUB never indexed')
-      const blocks = JSON.parse(fs.readFileSync(blocksFile, 'utf-8'))
-      const target = blocks.find((b) => b.chapter === 0 && b.text.length > 80) || blocks[0]
-      const quote = target.text.slice(0, 60)
-      run(['notes', 'add', '--file', epubPath, '--block', target.blockId, '--quote', quote, '--color', 'green'])
-
-      await page.getByText('book.epub', { exact: true }).first().click()
-      const mark = page.locator('mark[data-annotation-id]')
-      await mark.first().waitFor({ state: 'visible', timeout: 30000 })
-      const epubColor = await mark.first().getAttribute('data-annotation-color')
-      assert.equal(epubColor, 'green', `expected green, got ${epubColor}`)
-      await page.screenshot({ path: path.join(artifactsDir, 'highlights-epub.png') })
-      console.log('Step 3: EPUB quote painted into the chapter text')
-    }
 
     console.log('\n\u2713 Highlight rendering passed!')
   } catch (error) {

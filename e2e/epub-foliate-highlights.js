@@ -1,4 +1,4 @@
-// E2E: highlights and notes in the reader frame (epub.engine = foliate).
+// E2E: highlights and notes in the reader frame.
 //
 // Select → Highlight writes the sidecar with the quote and where it sits in
 // the book; it is drawn over the same words, survives a restart, opens its
@@ -14,7 +14,7 @@ const assert = require('node:assert/strict')
 const { execFileSync } = require('node:child_process')
 const { pathToFileURL } = require('node:url')
 const { _electron: electron } = require('playwright')
-const { readerFrame, waitForSection, userDataWithFoliate, sleep, shutdown } = require('./helpers/reader-frames')
+const { readerFrame, waitForSection, freshUserData, sleep, shutdown } = require('./helpers/reader-frames')
 
 const APP = path.resolve(__dirname, '..')
 const SYN = path.join(__dirname, 'fixtures', 'epub-corpus', 'synthetic')
@@ -141,7 +141,7 @@ async function main() {
   const book = path.join(rootDir, 'rich-book.epub')
   const sidecar = book + '.md'
   fs.copyFileSync(path.join(SYN, 'rich-book.epub'), book)
-  const userData = userDataWithFoliate()
+  const userData = freshUserData()
 
   let { app, page } = await launch(rootDir, userData)
   try {

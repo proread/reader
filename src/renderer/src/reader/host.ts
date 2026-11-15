@@ -568,7 +568,15 @@ async function handle(d: Record<string, unknown>): Promise<void> {
       const requestId = typeof d.requestId === 'number' ? d.requestId : 0
       let found = false
       if (typeof d.href === 'string') found = !!(await view.goTo(d.href))
-      else if (typeof d.fraction === 'number') { await view.goToFraction(Math.min(1, Math.max(0, d.fraction))); found = true }
+      else if (typeof d.fraction === 'number') {
+        await view.goToFraction(Math.min(1, Math.max(0, d.fraction)))
+        // A jump to a fraction leaves the engine anchored to the fraction, so
+        // a later resize or text-size change would re-apply it to a page that
+        // has re-flowed. Anchor to the text that is now on screen instead.
+        const range = view.lastLocation?.range
+        if (range) { try { await view.renderer.scrollToAnchor?.(range) } catch { /* stay put */ } }
+        found = true
+      }
       else {
         const l = cleanLocator(d.locator)
         if (l) found = await goToLocator(l, d.flash === true)

@@ -28,12 +28,6 @@ export interface ProreadConfig {
   'tree.sortBy': string
   /** Unreal Speech API key for read-aloud (the app's only API key). */
   'speech.unrealSpeechApiKey': string
-  /**
-   * EPUB renderer: "classic" (chunked index view) or "foliate" (the original
-   * book in the isolated reader frame). A rollout switch, not a preference —
-   * it goes away once foliate is the only renderer.
-   */
-  'epub.engine': string
 }
 
 export const CONFIG_DEFAULTS: ProreadConfig = {
@@ -44,7 +38,6 @@ export const CONFIG_DEFAULTS: ProreadConfig = {
   'tabs.autoHide': false,
   'tree.sortBy': 'name',
   'speech.unrealSpeechApiKey': '',
-  'epub.engine': 'classic',
 }
 
 export function configPath(): string {

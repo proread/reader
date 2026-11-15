@@ -68,21 +68,6 @@ interface ViewerPanelProps {
   onJump?: (file: OpenFile, fromPage?: number, fromLocator?: string) => void
 }
 
-/**
- * Which EPUB renderer to use: the classic chunked view, or the original book
- * in the isolated reader frame. A rollout switch in settings.json
- * ("epub.engine"), re-read live.
- */
-function useEpubEngine(): 'classic' | 'foliate' {
-  const [engine, setEngine] = useState<'classic' | 'foliate'>('classic')
-  useEffect(() => {
-    const apply = (data: { config: Record<string, unknown> }): void => setEngine(data.config['epub.engine'] === 'foliate' ? 'foliate' : 'classic')
-    window.electronAPI.getConfig().then(apply).catch(() => {})
-    return window.electronAPI.onConfigChanged(apply)
-  }, [])
-  return engine
-}
-
 // --- Reading mode hint bar ---
 // The signifier for keyboard reading: a faint "j k" chip when idle, and the
 // full key legend (each key also clickable) while the block cursor is active.
@@ -333,9 +318,8 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
   // highlight that only knows its index block can be looked for in the right
   // chapter first.
   const [chunkHrefs, setChunkHrefs] = useState<Map<string, string>>(new Map())
-  const epubEngine = useEpubEngine()
-  /** The EPUB is shown by the reader frame, which has its own search and chrome. */
-  const foliateEpub = file?.type === 'epub' && epubEngine === 'foliate'
+  /** EPUBs are shown by the reader frame, which has its own search and chrome. */
+  const isEpub = file?.type === 'epub'
 
   // (ref_filename) clicks in markdown preview: resolve against the md file's
   // directory, mirroring KmapViewer's resolution.
@@ -363,8 +347,8 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
   }, [file, onFileSelect])
 
   // Turn a text selection into a highlight. The block is resolved by matching
-  // the selected text against the document's index, which works the same way
-  // for PDFs (pdf.js text layer) and EPUBs (chapter HTML).
+  // the selected text against the document's index (for EPUBs the index only
+  // supplies the citation's block id; the quote itself is the anchor).
   const [annotationBlocks, setAnnotationBlocks] = useState<IndexBlock[]>([])
   const blocksHashRef = useRef<string | null>(null)
   useEffect(() => {
@@ -409,7 +393,6 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
   // painted into the chapter rather than only into the transport.
   const spokenScopeRef = useRef<Element | null>(null)
   const spokenTextRef = useRef('')
-  const spokenDivIdRef = useRef<string | null>(null)
   const spokenPageRef = useRef<number | null>(null)
   // An EPUB in the reader frame marks the spoken word itself; this is where
   // each word (as offsets into the part being spoken) is handed to it.
@@ -418,16 +401,6 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
   // EPUB in the reader frame.
   const readerApiRef = useRef<ReaderApi | null>(null)
 
-  /** The element that actually scrolls the chapter, for keeping up with the reader. */
-  const findScroller = useCallback((): HTMLElement | null => {
-    const container = containerRef.current
-    if (!container) return null
-    let node: HTMLElement | null = container.querySelector('div.epub-content')
-    while (node && node !== container && node.scrollHeight <= node.clientHeight + 1) {
-      node = node.parentElement
-    }
-    return node
-  }, [])
   // Synthesis of the next passage runs while the current one plays; without it
   // every paragraph break is a silent round-trip to the API.
   const prefetchRef = useRef<Map<string, Promise<any>>>(new Map())
@@ -443,17 +416,6 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
     page?: number
     requestId: number
   } | null>(null)
-  // Which chapter the EPUB viewer is showing, so a visible div can be resolved
-  // to the right block: chunk ids repeat across chapters.
-  const [epubChapterFile, setEpubChapterFile] = useState<string | null>(null)
-  const handleChapterChange = useCallback((chunkFile: string) => setEpubChapterFile(chunkFile), [])
-
-  const [speechEpubTarget, setSpeechEpubTarget] = useState<{
-    chunkFile: string
-    divId?: string
-    requestId: number
-  } | null>(null)
-
   useEffect(() => {
     let cancelled = false
     ;(async () => {
@@ -542,25 +504,22 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
           setSpokenWord(range)
           spokenSinkRef.current?.(range)
 
-          // The chapter may still have been loading when this passage began,
-          // and React re-applies the chapter HTML, so the element is resolved
-          // lazily and re-resolved whenever it goes stale.
+          // PDF: pdf.js renders a text layer over the page image, and that is
+          // the only place the passage exists as selectable text. The page may
+          // still have been rendering when this passage began, so the element
+          // is resolved lazily and re-resolved whenever it goes stale. (An
+          // EPUB marks the word itself, through the sink above.)
           let scope = spokenScopeRef.current
           if (!scope || !scope.isConnected) {
             const container = containerRef.current
-            if (spokenDivIdRef.current) {
-              // EPUB: the chapter div holding this passage.
-              scope = container?.querySelector(`#${CSS.escape(spokenDivIdRef.current)}`) || null
-            } else if (spokenPageRef.current) {
-              // PDF: pdf.js renders a text layer over the page image, and that
-              // is the only place the passage exists as selectable text.
+            if (spokenPageRef.current) {
               const page = container?.querySelector(`[data-page="${spokenPageRef.current}"]`)
               scope = page?.querySelector('.textLayer') || page || null
             }
             spokenScopeRef.current = scope
           }
           if (scope && paintSpokenWord(scope, text, range.start, range.end)) {
-            scrollSpokenWordIntoView(scope, findScroller())
+            scrollSpokenWordIntoView(scope, null)
           }
         }
       } else {
@@ -603,7 +562,7 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
       }
       audio.play().catch((e) => reject(e))
     })
-  }, [synthesize, findScroller])
+  }, [synthesize])
 
   const stopSpeech = useCallback(() => {
     speakingRef.current = false
@@ -617,11 +576,9 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
     setSpeechText('')
     setSpeechAt(null)
     setSpeechHighlight(null)
-    setSpeechEpubTarget(null)
     setSpokenWord(null)
     clearSpokenWord()
     spokenScopeRef.current = null
-    spokenDivIdRef.current = null
     spokenPageRef.current = null
     spokenSinkRef.current = null
     readerApiRef.current?.speechStop()
@@ -632,44 +589,14 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
   // book that keeps talking.
   useEffect(() => stopSpeech, [file?.path, stopSpeech])
 
-  /** Where to start reading: the top of what the reader is currently looking at. */
+  /** Where to start reading or the block cursor in a PDF: the page being looked at. */
   const firstVisibleBlockIndex = useCallback((blocks: IndexBlock[]): number => {
     if (file?.type === 'pdf' && currentPage && currentPage > 0) {
       const idx = blocks.findIndex((b) => (b.page || 0) >= currentPage)
       return idx >= 0 ? idx : 0
     }
-    const container = containerRef.current
-    if (container) {
-      // The element that actually scrolls, not the content inside it: the
-      // content's own rect sits thousands of pixels above the viewport once
-      // scrolled, which made every chunk look visible and always started
-      // reading at the top of the chapter.
-      let scroller: HTMLElement | null = container.querySelector('div.epub-content')
-      while (scroller && scroller !== container && scroller.scrollHeight <= scroller.clientHeight + 1) {
-        scroller = scroller.parentElement
-      }
-      const top = (scroller || container).getBoundingClientRect().top
-      const chunks = Array.from(container.querySelectorAll('div.chunk')) as HTMLElement[]
-      const visible = chunks.find((el) => el.getBoundingClientRect().bottom > top + 8)
-      if (visible?.id) {
-        // Ids like "zoom-original-p-3" exist in every chapter, so matching on
-        // the id alone starts reading from whichever chapter happens to hold
-        // the first one. Scope it to the chapter on screen.
-        const inChapter = epubChapterFile
-          ? blocks.findIndex((b) => b.chunkFile === epubChapterFile && b.divId === visible.id)
-          : -1
-        if (inChapter >= 0) return inChapter
-        const anywhere = blocks.findIndex((b) => b.divId === visible.id)
-        if (anywhere >= 0) return anywhere
-      }
-      // No id match: at least start at the top of the chapter being read.
-      if (epubChapterFile) {
-        const chapterStart = blocks.findIndex((b) => b.chunkFile === epubChapterFile)
-        if (chapterStart >= 0) return chapterStart
-      }
-    }
     return 0
-  }, [file, currentPage, epubChapterFile])
+  }, [file, currentPage])
 
   const startSpeech = useCallback(async () => {
     if (speakingRef.current) { stopSpeech(); return }
@@ -698,12 +625,9 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
       if (file?.type === 'pdf' && block.bbox) {
         const [x, y, w, h] = block.bbox
         setSpeechHighlight({ bboxes: [{ x, y, width: w, height: h }], page: block.page, requestId })
-      } else if (block.chunkFile) {
-        setSpeechEpubTarget({ chunkFile: block.chunkFile, divId: block.divId, requestId })
       }
       // Resolved lazily while speaking; the page or chapter may not be on
       // screen yet when the passage starts.
-      spokenDivIdRef.current = block.divId || null
       spokenPageRef.current = block.page || null
       spokenScopeRef.current = null
 
@@ -1002,9 +926,9 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
   const [snipping, setSnipping] = useState(false)
   const readSeq = useRef(0)
   useEffect(() => { setReadCursor(null) }, [file?.path])
-  // The block cursor here walks index blocks painted in the app document. An
-  // EPUB in the reader frame has its own cursor, driven over the bridge.
-  const readingSupported = !!file && (file.type === 'pdf' || file.type === 'epub') && annotationBlocks.length > 0 && !foliateEpub
+  // This cursor walks a PDF's index blocks, drawn by the PDF viewer. An EPUB
+  // has its own cursor inside the reader frame (see further down).
+  const readingSupported = !!file && file.type === 'pdf' && annotationBlocks.length > 0
 
   const readRange = readCursor
     ? annotationBlocks.slice(Math.min(readCursor.anchor, readCursor.head), Math.max(readCursor.anchor, readCursor.head) + 1)
@@ -1022,35 +946,6 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [readCursor, annotationBlocks, file?.type, snipping])
 
-  // EPUB: move to the head's chapter if needed, then mark the window's divs.
-  const [readingEpubTarget, setReadingEpubTarget] = useState<{ chunkFile: string; divId?: string; requestId: number } | null>(null)
-  useEffect(() => {
-    const container = containerRef.current
-    const clear = () => container?.querySelectorAll('.reading-cursor').forEach((el) => el.classList.remove('reading-cursor'))
-    if (file?.type !== 'epub' || !readCursor || !readHead) { clear(); return }
-    if (readHead.chunkFile && readHead.chunkFile !== epubChapterFile) {
-      setReadingEpubTarget({ chunkFile: readHead.chunkFile, divId: readHead.divId, requestId: Date.now() })
-      return
-    }
-    let tries = 0
-    let timer: ReturnType<typeof setTimeout> | null = null
-    const paint = () => {
-      clear()
-      if (snipping) return
-      let headEl: Element | null = null
-      for (const b of readRange) {
-        if (!b.divId || b.chunkFile !== epubChapterFile) continue
-        const el = container?.querySelector(`#${CSS.escape(b.divId)}`)
-        if (el) { el.classList.add('reading-cursor'); if (b === readHead) headEl = el }
-      }
-      if (headEl) (headEl as HTMLElement).scrollIntoView({ block: 'nearest' })
-      else if (tries++ < 20) timer = setTimeout(paint, 100) // chapter still rendering
-    }
-    paint()
-    return () => { if (timer) clearTimeout(timer) }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [readCursor, epubChapterFile, file?.type, annotationBlocks, snipping])
-
   const readingContext = useCallback(() => {
     if (!file) return ''
     const page = file.type === 'pdf' && readHead?.page ? `, page ${readHead.page}` : ''
@@ -1062,9 +957,7 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
     return hash ? readRange.map((b) => `[cite:${hash}:${b.blockId}]`).join(' ') : ''
   }
   const headRect = (): DOMRect | null => {
-    const el = file?.type === 'pdf'
-      ? containerRef.current?.querySelector('[data-testid="pdf-highlight"][data-head="true"]')
-      : containerRef.current?.querySelector('.reading-cursor')
+    const el = containerRef.current?.querySelector('[data-testid="pdf-highlight"][data-head="true"]')
     return el ? el.getBoundingClientRect() : null
   }
 
@@ -1092,9 +985,7 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
     } else if (action === 'snip') {
       if (!rootDir) return
       // Bounding box of the window on screen, clipped to the pane.
-      const els = file.type === 'pdf'
-        ? Array.from(containerRef.current?.querySelectorAll('[data-testid="pdf-highlight"][data-variant="cursor"]') || [])
-        : Array.from(containerRef.current?.querySelectorAll('.reading-cursor') || [])
+      const els = Array.from(containerRef.current?.querySelectorAll('[data-testid="pdf-highlight"][data-variant="cursor"]') || [])
       const pane = containerRef.current?.getBoundingClientRect()
       if (!els.length || !pane) { showToast('Nothing on screen to snip', 'Scroll the passage into view first.'); return }
       const rs = els.map((el) => el.getBoundingClientRect())
@@ -1167,31 +1058,26 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
       if (sel && !sel.isCollapsed) return // a text selection, not a block pick
       const target = e.target as HTMLElement
       let idx = -1
-      if (file?.type === 'epub') {
-        const div = target.closest('div.chunk') as HTMLElement | null
-        if (div?.id) idx = annotationBlocks.findIndex((b) => b.divId === div.id && b.chunkFile === epubChapterFile)
-      } else {
-        const pageEl = target.closest('[data-page]') as HTMLElement | null
-        const pageNum = Number(pageEl?.getAttribute('data-page'))
-        if (pageEl && pageNum) {
-          const r = pageEl.getBoundingClientRect()
-          const x = (e.clientX - r.left) / r.width
-          const y = (e.clientY - r.top) / r.height
-          idx = annotationBlocks.findIndex((b) => b.page === pageNum && b.bbox &&
-            x >= b.bbox[0] && x <= b.bbox[0] + b.bbox[2] && y >= b.bbox[1] && y <= b.bbox[1] + b.bbox[3])
-        }
+      const pageEl = target.closest('[data-page]') as HTMLElement | null
+      const pageNum = Number(pageEl?.getAttribute('data-page'))
+      if (pageEl && pageNum) {
+        const r = pageEl.getBoundingClientRect()
+        const x = (e.clientX - r.left) / r.width
+        const y = (e.clientY - r.top) / r.height
+        idx = annotationBlocks.findIndex((b) => b.page === pageNum && b.bbox &&
+          x >= b.bbox[0] && x <= b.bbox[0] + b.bbox[2] && y >= b.bbox[1] && y <= b.bbox[1] + b.bbox[3])
       }
       if (idx >= 0) setReadCursor(e.shiftKey ? { anchor: readCursor.anchor, head: idx } : { anchor: idx, head: idx })
     }
     container.addEventListener('click', onClick)
     return () => container.removeEventListener('click', onClick)
-  }, [readCursor, readingSupported, annotationBlocks, file?.type, epubChapterFile])
+  }, [readCursor, readingSupported, annotationBlocks])
 
   // ---- Keyboard reading for an EPUB in the reader frame ---------------------
   // The cursor lives in the book (it walks the book's own paragraphs); the app
   // is told what it covers and acts on that.
   const [readerCursor, setReaderCursor] = useState<ReaderCursor | null>(null)
-  useEffect(() => { setReaderCursor(null) }, [file?.path, foliateEpub])
+  useEffect(() => { setReaderCursor(null) }, [file?.path, isEpub])
 
   const readerReadingAction = useCallback(async (action: ReadingActionName) => {
     const cur = readerCursor
@@ -1242,7 +1128,7 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
   }, [file, readerCursor, findBlockForQuote, onSetChatInput, onAskAgent, createReaderHighlight, rootDir])
 
   useEffect(() => {
-    if (!foliateEpub) return
+    if (!isEpub) return
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return
       const active = document.activeElement as HTMLElement | null
@@ -1274,7 +1160,7 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
     // view's own Escape handling (search, contents, footnote card) sees it.
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [foliateEpub, readerCursor, readerReadingAction])
+  }, [isEpub, readerCursor, readerReadingAction])
 
   // Debounced autosave for plain code/text files. The timer closes over the
   // path and value, so a pending save still writes the right file after a
@@ -1333,11 +1219,11 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
       if (file?.type === 'markdown' && mdViewMode === 'editor') return
       if (file?.type === 'kmap' && kmapViewMode === 'json') return
       // The reader frame searches the whole book itself (it listens too).
-      if (foliateEpub) return
+      if (isEpub) return
       setFindBarOpen(prev => !prev)
     })
     return removeFind
-  }, [file, mdViewMode, kmapViewMode, foliateEpub])
+  }, [file, mdViewMode, kmapViewMode, isEpub])
 
   // Close find bar when switching files
   useEffect(() => { setFindBarOpen(false) }, [file])
@@ -1626,7 +1512,7 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
   }, [annotationBlocks, chunkHrefs])
 
   useEffect(() => {
-    if (!file || !rootDir || !foliateEpub) { setChunkHrefs(new Map()); return }
+    if (!file || !rootDir || !isEpub) { setChunkHrefs(new Map()); return }
     let cancelled = false
     ;(async () => {
       try {
@@ -1641,9 +1527,9 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
     })()
     return () => { cancelled = true }
     // annotationBlocks: re-read once the book has (re)indexed.
-  }, [file, rootDir, foliateEpub, annotationBlocks.length])
+  }, [file, rootDir, isEpub, annotationBlocks.length])
 
-  // Selection in the app document → toolbar (PDF, markdown, HTML, classic EPUB)
+  // Selection in the app document → toolbar (PDF, markdown, HTML, web articles)
   useEffect(() => {
     const handleMouseUp = () => {
       const selection = window.getSelection()
@@ -1652,7 +1538,7 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
       if (text.length < 5) return
       const rect = selection.getRangeAt(0).getBoundingClientRect()
       openSelectionMenu(text, rect, {
-        highlight: file.type === 'pdf' || file.type === 'epub' ? (withNote, anchor) => { void createHighlight(text, withNote, anchor) } : undefined,
+        highlight: file.type === 'pdf' ? (withNote, anchor) => { void createHighlight(text, withNote, anchor) } : undefined,
         clear: () => selection.removeAllRanges(),
       })
     }
@@ -1699,7 +1585,7 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
           onExit={() => setReadCursor(null)}
         />
       )}
-      {foliateEpub && (
+      {isEpub && (
         <ReadingHintBar
           active={!!readerCursor}
           count={readerCursor?.blocks.length ?? 0}
@@ -1785,7 +1671,7 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
           <CodeEditor key={file.path} value={content} filePath={file.path} language="auto" vimEnabled={vimEnabled} onChange={handleCodeChange} />
         )
       )}
-      {file.type === 'epub' && rootDir && foliateEpub && (
+      {file.type === 'epub' && rootDir && (
         <FoliateEpubView
           key={file.path}
           filePath={file.path}
@@ -1809,23 +1695,6 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
           }}
         />
       )}
-      {file.type === 'epub' && rootDir && !foliateEpub && (
-        <EpubViewer
-          key={file.path}
-          filePath={file.path}
-          fileName={file.name}
-          rootDir={rootDir}
-          onClose={onClose}
-          sendAgentMessage={onAskAgent}
-          citationTarget={speechEpubTarget || readingEpubTarget || epubCitationTarget}
-          annotations={annotations}
-          onToggleNotes={onToggleNotes ? () => onToggleNotes(file.path) : undefined}
-          onToggleSpeech={speaking ? stopSpeech : startSpeech}
-          onChapterChange={handleChapterChange}
-          onGoBack={onGoBack}
-          canGoBack={canGoBack}
-        />
-      )}
       {file.type === 'web-article' && rootDir && file.weblinkData && (
         <EpubViewer
           key={file.path}
@@ -1835,7 +1704,7 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
           onClose={onClose}
           sendAgentMessage={onAskAgent}
           overrideHash={file.weblinkData.indexHash}
-          citationTarget={speechEpubTarget || readingEpubTarget || epubCitationTarget}
+          citationTarget={epubCitationTarget}
         />
       )}
       {speaking && (

@@ -66,12 +66,13 @@ async function visibleText(page) {
 }
 
 /**
- * A user-data dir whose settings.json selects the reader-frame EPUB engine.
- * Pass the returned dir as LOCAL_READER_E2E_USER_DATA.
+ * A fresh, empty user-data dir, so a test never reads or writes the real
+ * app's settings. Pass it as LOCAL_READER_E2E_USER_DATA. `settings` is
+ * written to settings.json when given.
  */
-function userDataWithFoliate(extra = {}) {
+function freshUserData(settings) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'proread-e2e-userdata-'))
-  fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ 'epub.engine': 'foliate', ...extra }, null, 2))
+  if (settings) fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify(settings, null, 2))
   return dir
 }
 
@@ -88,4 +89,4 @@ async function shutdown(app) {
   try { if (proc && proc.exitCode === null) proc.kill('SIGKILL') } catch { /* already gone */ }
 }
 
-module.exports = { readerFrame, sectionFrames, waitForSection, visibleText, userDataWithFoliate, sleep, shutdown }
+module.exports = { readerFrame, sectionFrames, waitForSection, visibleText, freshUserData, sleep, shutdown }

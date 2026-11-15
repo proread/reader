@@ -1,4 +1,4 @@
-// E2E: citations into an EPUB shown by the reader frame (epub.engine = foliate).
+// E2E: citations into an EPUB shown by the reader frame.
 //
 // A `[cite:HASH:BLOCK]` link — by content id (`b-…`) or by the legacy div id —
 // opens the book at the cited passage and flashes it; clicking again flashes
@@ -12,7 +12,7 @@ const path = require('node:path')
 const assert = require('node:assert/strict')
 const { pathToFileURL } = require('node:url')
 const { _electron: electron } = require('playwright')
-const { readerFrame, waitForSection, visibleText, userDataWithFoliate, sleep, shutdown } = require('./helpers/reader-frames')
+const { readerFrame, waitForSection, visibleText, freshUserData, sleep, shutdown } = require('./helpers/reader-frames')
 
 const APP = path.resolve(__dirname, '..')
 const SYN = path.join(__dirname, 'fixtures', 'epub-corpus', 'synthetic')
@@ -101,7 +101,7 @@ async function main() {
   const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'proread-foliate-cite-'))
   const book = path.join(rootDir, 'rich-book.epub')
   fs.copyFileSync(path.join(SYN, 'rich-book.epub'), book)
-  const userData = userDataWithFoliate()
+  const userData = freshUserData()
 
   // ---- Phase 1: index, then build citations from the real ids ---------------
   let { app, page } = await launch(rootDir, userData)

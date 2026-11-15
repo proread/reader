@@ -76,10 +76,27 @@ optional.
 2. Every PDF and EPUB in it is indexed in the background. First run over a large
    library takes a while; after that, only new files are touched.
 3. **Click a book** to read it. Select text for Highlight, Note, Ask, and Quick
-   Explain.
+   Explain. Reading and highlighting work straight away; you don't have to wait
+   for indexing.
 4. **Open the agent panel** (⌘L) and ask something. It searches your whole
    library, not just the open book, and cites what it finds.
 5. **Click any citation** to jump to that exact passage in the source.
+
+### EPUBs
+
+An EPUB is shown as its publisher made it: the book's own layout, fonts and
+images, a table of contents with its real nesting, and footnotes that open in
+place instead of taking you away from the page. You can read by scrolling or
+page by page, change the text size (⌘+ / ⌘−), and search inside the book (⌘F).
+Proread remembers where you were in each book.
+
+Press `j` to read from the keyboard: a cursor moves a paragraph at a time
+(`j` / `k`, Shift to select several), and single keys act on what it covers —
+`a` ask, `e` explain, `h` highlight, `n` note, `c` copy, `s` snip a picture.
+
+Highlights are stored by their words, not by a position in the file, so they
+survive a new edition of the book. One whose text is no longer there is listed
+under "not found" in the book's header rather than dropped.
 
 ### Shortcuts
 
@@ -95,7 +112,7 @@ optional.
 ### Read aloud
 
 Proread can read a book to you, highlighting each word in the text as it's
-spoken. It uses [Unreal Speech](https://unrealspeech.com), which has a free tier.
+spoken and carrying on from chapter to chapter. It uses [Unreal Speech](https://unrealspeech.com), which has a free tier.
 Add your key under Settings → API Keys, or drop it in
 `<your-library>/.proread/unrealspeech.key`.
 
@@ -153,11 +170,13 @@ npm run dist     # build the .dmg
 src/
 ├── main/         Electron main process — indexing, storage, IPC
 │   ├── pdf-indexer.ts    PDF text + layout extraction (pdf.js)
-│   ├── epub-indexer.ts   EPUB extraction
+│   ├── epub-indexer.ts   EPUB text extraction for search and citations
 │   ├── search-index.ts   FTS5 ranked search
 │   └── annotations.ts    Markdown sidecar read/write
 ├── preload/      contextBridge IPC surface
-└── renderer/     React UI — viewers, terminal, agent panel
+├── renderer/     React UI — viewers, terminal, agent panel
+│   └── src/reader/       The isolated page that renders EPUBs (foliate-js)
+└── shared/       Locator model and citation grammar
 resources/
 └── proread.cjs   The CLI handed to agents
 e2e/              Playwright end-to-end suites
@@ -166,6 +185,8 @@ e2e/              Playwright end-to-end suites
 ### Tests
 
 ```bash
+npm test                      # unit tests
+npx electron-vite build       # the e2e suites drive the built app
 node e2e/<suite>.js
 ```
 

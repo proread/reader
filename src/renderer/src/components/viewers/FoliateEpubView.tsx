@@ -177,6 +177,8 @@ export function FoliateEpubView({ filePath, fileName, rootDir, onClose, onGoBack
   const onAnnotationClickRef = useRef(onAnnotationClick)
   onAnnotationClickRef.current = onAnnotationClick
   const [unplacedIds, setUnplacedIds] = useState<string[]>([])
+  // How many highlights found their passage; null until the book has answered.
+  const [placedCount, setPlacedCount] = useState<number | null>(null)
   const citationSeqRef = useRef(0)
   const onCursorRef = useRef(onCursor)
   onCursorRef.current = onCursor
@@ -293,6 +295,7 @@ export function FoliateEpubView({ filePath, fileName, rootDir, onClose, onGoBack
         }
         case 'placement':
           setUnplacedIds(m.unplaced)
+          setPlacedCount(m.placed.length)
           break
         case 'cursor': {
           if (!m.active) { onCursorRef.current?.(null); break }
@@ -510,7 +513,13 @@ export function FoliateEpubView({ filePath, fileName, rootDir, onClose, onGoBack
   const title = info?.tocLabel || fileName
 
   return (
-    <div className="h-full flex flex-col" data-testid="foliate-epub-view" data-status={status}>
+    <div
+      className="h-full flex flex-col"
+      data-testid="foliate-epub-view"
+      data-status={status}
+      data-highlights-placed={placedCount ?? undefined}
+      data-highlights-unplaced={placedCount === null ? undefined : unplacedIds.length}
+    >
       <div className="drag-region h-8 flex items-center justify-between px-4 bg-card shrink-0">
         <div className="no-drag flex items-center gap-2 min-w-0">
           {canGoBack && onGoBack && (

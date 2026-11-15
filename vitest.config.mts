@@ -7,7 +7,7 @@ export default defineConfig({
   resolve: { alias: { '@': resolve('src/renderer/src') } },
   test: {
     environment: 'node',
-    include: ['src/**/*.test.ts', 'resources/**/*.test.ts', 'e2e/fixtures/**/*.test.ts'],
+    include: ['src/**/*.test.ts', 'resources/**/*.test.ts', 'e2e/fixtures/**/*.test.ts', 'e2e/helpers/**/*.test.ts'],
     testTimeout: 30_000,
   },
 })

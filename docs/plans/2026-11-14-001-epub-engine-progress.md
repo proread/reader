@@ -224,3 +224,33 @@ where the implementation departed from the plan's details.
   reader view, the bridge and the reader host) and were finished in overlapping
   order while the corpus fixture run was occupying the build, so they are
   committed together rather than one commit per unit.
+
+## U9. Scorecard and e2e migration (done)
+
+- `e2e/epub-scorecard.js` opens every corpus book in both engines and records:
+  open time, how much of the book's own contents is shown and how deep,
+  whether an internal link lands, whether the position survives a resize, a
+  text-size change and a restart, fixture highlights placed, console errors.
+  The gate rule is pure and unit tested (`e2e/helpers/scorecard-gate.js`),
+  including AE7 (one highlight fewer fails even when everything else wins).
+- Result on the 20-book corpus: **gate: pass**. Table and totals in
+  `docs/testing/epub-scorecard.md`; the classic viewer's figures are committed
+  as `e2e/fixtures/epub-corpus/scorecard-classic.json` for `--foliate-only`
+  runs after the classic viewer is gone.
+- Two measuring mistakes found and fixed on the way (both would have been
+  wrong verdicts, in opposite directions):
+  - Link probes whose target text spanned several nodes, or was already on
+    the page with the link, scored "no" in both engines. Probes now use text
+    from a single node and are skipped when they cannot be judged; a note
+    opening in a card counts as landing.
+  - The first full run failed the gate on "position after resize" for six
+    books. The scorecard was jumping to a fraction of the book, which leaves
+    foliate anchored to the fraction rather than to text, something the app
+    never does. It now anchors to the on-screen text after the jump, and the
+    reader's own `goTo {fraction}` message does the same.
+- Open time: the new engine takes about 0.2 s to first text against about
+  0.05 s for the classic view (which shows pre-built index HTML, and cannot
+  open at all until the book is indexed). Within the gate's allowance.
+- e2e migration: the new view has its own scripts (`epub-foliate-*`), written
+  with U5–U8. The classic-EPUB steps in the older scripts are removed in U10
+  with the classic view itself, rather than being ported twice.

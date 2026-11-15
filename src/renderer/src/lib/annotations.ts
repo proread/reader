@@ -13,6 +13,7 @@
 
 import { parseSidecar as parseSidecarCore } from '../../../../resources/sidecar-core.mjs'
 import type { SidecarLocator } from '../../../../resources/sidecar-core.mjs'
+import { normalizeForMatch } from '../../../shared/locator'
 
 export interface Annotation {
   id: string
@@ -68,24 +69,8 @@ export async function loadAnnotations(docPath: string): Promise<Annotation[]> {
   }
 }
 
-/**
- * Comparison key for matching a quote against index/DOM text. Ignores ALL
- * whitespace (survives reflow and block-join differences) and folds the
- * unicode variants that routinely differ between a rendered text layer and
- * the extracted index text: curly quotes/apostrophes, en/em dashes,
- * ligatures (ﬁ → fi, via NFKC), NBSP, and soft hyphens.
- */
-export function normalizeForMatch(s: string): string {
-  return s
-    .normalize('NFKC')
-    .replace(/[\u2018\u2019\u201A\u201B\u2032]/g, "'") // curly single quotes / prime
-    .replace(/[\u201C\u201D\u201E\u201F\u2033]/g, '"') // curly double quotes
-    .replace(/[\u2010-\u2015\u2212]/g, '-') // hyphen/en/em dashes, minus
-    .replace(/\u2026/g, '...') // ellipsis
-    .replace(/\u00AD/g, '') // soft hyphen
-    .replace(/\s+/g, '')
-    .toLowerCase()
-}
+// The shared quote normalizer lives with the Locator model.
+export { normalizeForMatch }
 
 export interface IndexBlock {
   blockId: string

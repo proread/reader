@@ -34,6 +34,7 @@ export const AI_TAG: string
 export const REGION_BLOCK_ID: string
 export const QUOTE_BLOCK_ID: string
 export const LINK_BLOCK_ID_SOURCE: string
+export const LINK_CITE_TOKEN_SOURCE: string
 export const LINK_CITE_SOURCE: string
 export const SIDECAR_CITE_SOURCE: string
 export function linkCiteRegex(flags?: string): RegExp

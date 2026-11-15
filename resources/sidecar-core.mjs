@@ -44,6 +44,8 @@ export const QUOTE_BLOCK_ID = 'quote'
 
 /** Block ids that resolve to a passage: every scheme live today. */
 export const LINK_BLOCK_ID_SOURCE = '(?:b-[0-9a-f]{10}(?:~\\d+)?|(?:pdf|epub|html|youtube)-block-\\d+|zoom-original-p-\\d+)'
+/** The clickable citation token with no capture groups (for split/alternation). */
+export const LINK_CITE_TOKEN_SOURCE = `\\[cite:[a-f0-9]+:${LINK_BLOCK_ID_SOURCE}\\]`
 /** Source of the clickable citation token: [cite:HASH:BLOCK]. Groups: hash, block. */
 export const LINK_CITE_SOURCE = `\\[cite:([a-f0-9]+):(${LINK_BLOCK_ID_SOURCE})\\]`
 /** Source of a stored sidecar citation. Groups: hash, block. */

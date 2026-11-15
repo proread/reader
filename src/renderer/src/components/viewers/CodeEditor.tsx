@@ -31,12 +31,13 @@ import { tags as t } from '@lezer/highlight'
 import { markdown } from '@codemirror/lang-markdown'
 import { renumberOrderedLists, externalDocChange, letteredListKeymap } from '../../lib/md-list-renumber'
 import { appIsDark, useAppIsDark } from '../../lib/app-theme'
+import { linkCiteRegex } from '../../../../shared/cite'
 import { json } from '@codemirror/lang-json'
 import { languages } from '@codemirror/language-data'
 import { searchKeymap, highlightSelectionMatches } from '@codemirror/search'
 import { vim } from '@replit/codemirror-vim'
 
-const CITATION_RE = /\[cite:([a-f0-9]+):((?:b-[0-9a-f]{10}(?:~\d+)?|(?:pdf|epub|html|youtube)-block-\d+|zoom-original-p-\d+))\]/g
+const CITATION_RE = linkCiteRegex()
 
 /** Marks `[cite:…]` tokens so they read as links. The token stays in the text —
  *  hiding it would make the cursor and selection behave oddly. */

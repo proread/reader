@@ -22,3 +22,6 @@ test-results/
 
 # Personal notes, never committed
 private/
+
+# EPUB test corpus cache (fetched by e2e/fixtures/epub-corpus/fetch.js)
+e2e/fixtures/epub-corpus/.cache/

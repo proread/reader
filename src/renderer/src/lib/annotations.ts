@@ -1,8 +1,8 @@
 /**
  * Reading the annotation sidecar (`<full filename>.md`) in the renderer.
  *
- * The markdown file is the store — see resources/proread-notes.cjs, which is
- * how agents write it. This module only reads: parse the file, then resolve
+ * The markdown file is the store — see resources/sidecar-core.mjs for the
+ * format. This module only reads: parse the file, then resolve
  * each annotation's quote onto the document so viewers can paint it.
  *
  * Anchoring: the citation locates the block the highlight *starts* in; the
@@ -10,6 +10,9 @@
  * needs no special syntax — we walk forward through blocks, consuming the
  * quote as we go.
  */
+
+import { parseSidecar as parseSidecarCore } from '../../../../resources/sidecar-core.mjs'
+import type { SidecarLocator } from '../../../../resources/sidecar-core.mjs'
 
 export interface Annotation {
   id: string
@@ -23,6 +26,9 @@ export interface Annotation {
    *  bbox instead of resolving through block text. Normalized against the
    *  pdf.js viewport at capture time, so they survive index changes. */
   region?: { page: number; bbox: [number, number, number, number] }
+  /** Where the quote sits in the book (href, CFI, surrounding text), when the
+   *  highlight was made in a viewer that records it. */
+  locator?: SidecarLocator
 }
 
 export const ANNOTATION_COLORS: Record<string, string> = {
@@ -43,83 +49,13 @@ export function sidecarPathFor(docPath: string): string {
 }
 
 /**
- * Parse a sidecar. Mirrors the writer in resources/proread-notes.cjs and is
- * deliberately tolerant — unrecognised content is skipped, never an error,
- * because users hand-edit these files.
+ * Parse a sidecar. The format lives in resources/sidecar-core.mjs (shared
+ * with the app's writer and the agent CLI); parsing is deliberately tolerant —
+ * unrecognised content is skipped, never an error, because users hand-edit
+ * these files.
  */
 export function parseSidecar(content: string): { source: string; hash: string; annotations: Annotation[] } {
-  let source = ''
-  let hash = ''
-  let body = content
-
-  const fm = content.match(/^---\n([\s\S]*?)\n---\n?/)
-  if (fm) {
-    for (const line of fm[1].split('\n')) {
-      const m = line.match(/^(\w+):\s*(.*)$/)
-      if (!m) continue
-      if (m[1] === 'source') source = m[2].trim()
-      if (m[1] === 'hash') hash = m[2].trim()
-    }
-    body = content.slice(fm[0].length)
-  }
-
-  const annotations: Annotation[] = []
-  const lines = body.split('\n')
-  let section = ''
-  let i = 0
-  while (i < lines.length) {
-    const heading = lines[i].match(/^##\s+(.*)$/)
-    if (heading) {
-      section = heading[1].trim()
-      i++
-      continue
-    }
-    if (lines[i].startsWith('>')) {
-      const quoteLines: string[] = []
-      while (i < lines.length && lines[i].startsWith('>')) {
-        quoteLines.push(lines[i].replace(/^>\s?/, ''))
-        i++
-      }
-      const quote = quoteLines.join('\n').trim()
-
-      let cite: Annotation['cite'] = null
-      let tags: string[] = []
-      let meta: any = {}
-      if (i < lines.length && lines[i].includes('[cite:')) {
-        const metaLine = lines[i]
-        const c = metaLine.match(/\[cite:([a-f0-9]+):([A-Za-z0-9_\-!.]+)\]/)
-        if (c) cite = { hash: c[1], blockId: c[2] }
-        tags = (metaLine.match(/#[\w-]+/g) || []).map((t) => t.slice(1))
-        const pr = metaLine.match(/<!--\s*pr:(\{.*?\})\s*-->/)
-        if (pr) {
-          try { meta = JSON.parse(pr[1]) } catch {}
-        }
-        i++
-      }
-
-      const noteLines: string[] = []
-      while (i < lines.length && !lines[i].startsWith('>') && !/^##\s+/.test(lines[i])) {
-        noteLines.push(lines[i])
-        i++
-      }
-
-      annotations.push({
-        id: meta.id || '',
-        color: meta.c || 'yellow',
-        section,
-        quote,
-        cite,
-        tags,
-        note: noteLines.join('\n').trim(),
-        region: meta.r && typeof meta.r.p === 'number' && Array.isArray(meta.r.b)
-          ? { page: meta.r.p, bbox: meta.r.b }
-          : undefined,
-      })
-      continue
-    }
-    i++
-  }
-  return { source, hash, annotations }
+  return parseSidecarCore(content)
 }
 
 /** Load and parse the sidecar for a document. Missing file → no annotations. */

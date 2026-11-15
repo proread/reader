@@ -29,6 +29,10 @@
         "to": "resources/proread.cjs"
       },
       {
+        "from": "resources/sidecar-core.mjs",
+        "to": "resources/sidecar-core.mjs"
+      },
+      {
         "from": "resources/example-skills",
         "to": "resources/example-skills"
       }

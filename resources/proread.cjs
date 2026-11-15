@@ -54,15 +54,6 @@ function readStdinJson() {
   }
 }
 
-function fileHash(filePath) {
-  const stat = fs.statSync(filePath)
-  const fd = fs.openSync(filePath, 'r')
-  const buf = Buffer.alloc(Math.min(65536, stat.size))
-  fs.readSync(fd, buf, 0, buf.length, 0)
-  fs.closeSync(fd)
-  return crypto.createHash('sha256').update(buf).update(String(stat.size)).digest('hex').slice(0, 16)
-}
-
 /** No-op unless PROREAD_AUDIT names a file. */
 function audit(entry) {
   const target = process.env.PROREAD_AUDIT || process.env.PROREAD_NOTES_AUDIT || process.env.PROREAD_KMAP_AUDIT
@@ -90,109 +81,32 @@ function findRoot(start) {
 
 // --- notes ---------------------------------------------------------------
 
-const COLORS = ['yellow', 'green', 'blue', 'pink', 'purple']
-const AI_COLOR = 'purple'
-const AI_TAG = 'ai'
-
 function sidecarPath(bookPath) {
   return `${path.resolve(bookPath)}.md`
 }
 
-// --- parsing -------------------------------------------------------------
-
 /**
- * Parse a sidecar into { source, hash, annotations[] }.
- * Tolerant by design: anything it doesn't recognise is left alone on rewrite,
- * so a hand-edited file never loses content.
+ * The sidecar format lives in sidecar-core.mjs, next to this file — the same
+ * module the app writes with, so the format has one implementation. It is an
+ * ES module (the app's bundles need that); a dynamic import() loads it here
+ * without a build step.
  */
-function parseSidecar(file) {
-  if (!fs.existsSync(file)) return { source: '', hash: '', annotations: [] }
-  const content = fs.readFileSync(file, 'utf-8')
-
-  let source = ''
-  let hash = ''
-  let body = content
-  const fm = content.match(/^---\n([\s\S]*?)\n---\n?/)
-  if (fm) {
-    for (const line of fm[1].split('\n')) {
-      const m = line.match(/^(\w+):\s*(.*)$/)
-      if (!m) continue
-      if (m[1] === 'source') source = m[2].trim()
-      if (m[1] === 'hash') hash = m[2].trim()
-    }
-    body = content.slice(fm[0].length)
-  }
-
-  const annotations = []
-  const lines = body.split('\n')
-  let section = ''
-  let i = 0
-  while (i < lines.length) {
-    const line = lines[i]
-    const heading = line.match(/^##\s+(.*)$/)
-    if (heading) {
-      section = heading[1].trim()
-      i++
-      continue
-    }
-    if (line.startsWith('>')) {
-      const quoteLines = []
-      while (i < lines.length && lines[i].startsWith('>')) {
-        quoteLines.push(lines[i].replace(/^>\s?/, ''))
-        i++
-      }
-      const quote = quoteLines.join('\n').trim()
-
-      // Meta line: citation, tags, hidden machine fields
-      let cite = null
-      let tags = []
-      let meta = {}
-      if (i < lines.length && lines[i].includes('[cite:')) {
-        const metaLine = lines[i]
-        const c = metaLine.match(/\[cite:([a-f0-9]+):([A-Za-z0-9_\-!.]+)\]/)
-        if (c) cite = { hash: c[1], blockId: c[2] }
-        tags = (metaLine.match(/#[\w-]+/g) || []).map((t) => t.slice(1))
-        const pr = metaLine.match(/<!--\s*pr:(\{.*?\})\s*-->/)
-        if (pr) {
-          try { meta = JSON.parse(pr[1]) } catch {}
-        }
-        i++
-      }
-
-      // Note prose: everything up to the next blockquote or heading
-      const noteLines = []
-      while (i < lines.length && !lines[i].startsWith('>') && !/^##\s+/.test(lines[i])) {
-        noteLines.push(lines[i])
-        i++
-      }
-      annotations.push({
-        id: meta.id || '',
-        color: meta.c || 'yellow',
-        section,
-        quote,
-        cite,
-        tags,
-        note: noteLines.join('\n').trim(),
-        region: meta.r && typeof meta.r.p === 'number' && Array.isArray(meta.r.b)
-          ? { page: meta.r.p, bbox: meta.r.b }
-          : undefined,
-      })
-      continue
-    }
-    i++
-  }
-  return { source, hash, annotations }
+let core = null
+async function loadCore() {
+  if (!core) core = await import(require('url').pathToFileURL(path.join(__dirname, 'sidecar-core.mjs')).href)
+  return core
 }
 
-function renderAnnotation(a) {
-  const quote = a.quote.split('\n').map((l) => `> ${l}`).join('\n')
-  const tags = a.tags.length ? ' ' + a.tags.map((t) => `#${t}`).join(' ') : ''
-  const metaObj = { id: a.id, c: a.color }
-  if (a.region) metaObj.r = { p: a.region.page, b: a.region.bbox }
-  const meta = ` <!-- pr:${JSON.stringify(metaObj)} -->`
-  const cite = a.cite ? `[cite:${a.cite.hash}:${a.cite.blockId}]` : ''
-  const note = a.note ? `\n\n${a.note}` : ''
-  return `${quote}\n${cite}${tags}${meta}${note}\n`
+/** Parse a sidecar file into { source, hash, annotations[] }; missing → empty. */
+function parseSidecarFile(file) {
+  if (!fs.existsSync(file)) return { source: '', hash: '', annotations: [] }
+  return core.parseSidecar(fs.readFileSync(file, 'utf-8'))
+}
+
+function writeAtomic(file, content) {
+  const tmp = `${file}.tmp-${process.pid}`
+  fs.writeFileSync(tmp, content)
+  fs.renameSync(tmp, file)
 }
 
 // --- commands ------------------------------------------------------------
@@ -212,62 +126,30 @@ function cmdAdd(args) {
   const section = stdin.section ?? args.section ?? ''
   let tags = stdin.tags ?? args.tags ?? []
   if (typeof tags === 'string') tags = tags.split(',').map((t) => t.trim()).filter(Boolean)
-  if (isAi && !tags.includes(AI_TAG)) tags = [...tags, AI_TAG]
+  if (isAi && !tags.includes(core.AI_TAG)) tags = [...tags, core.AI_TAG]
 
-  let color = stdin.color || args.color || (isAi ? AI_COLOR : 'yellow')
-  if (!COLORS.includes(color)) die(`color must be one of: ${COLORS.join(', ')}`)
+  const color = stdin.color || args.color || (isAi ? core.AI_COLOR : 'yellow')
+  if (!core.COLORS.includes(color)) die(`color must be one of: ${core.COLORS.join(', ')}`)
 
   const file = sidecarPath(book)
-  const existing = parseSidecar(file)
-  const hash = existing.hash || fileHash(book)
+  const content = fs.existsSync(file) ? fs.readFileSync(file, 'utf-8') : ''
+  const hash = core.parseSidecar(content).hash || core.fileHash(fs, crypto, book)
 
-  let id = stdin.id || args.id || crypto.randomBytes(3).toString('hex')
-  const used = new Set(existing.annotations.map((a) => a.id))
-  while (used.has(id)) id = crypto.randomBytes(3).toString('hex')
+  const used = core.usedIds(content)
+  const wanted = stdin.id || args.id
+  const id = wanted && !used.has(wanted) ? wanted : core.mintId(used, () => crypto.randomBytes(3).toString('hex'))
 
-  const annotation = {
+  const block = core.renderAnnotation({
     id,
     color,
-    section,
     quote: String(quote).trim(),
     cite: { hash, blockId },
     tags,
     note: String(note).trim(),
-  }
-
-  // Append, creating the file (and its section heading) as needed.
-  let content
-  if (!fs.existsSync(file)) {
-    content = `---\nsource: ${path.basename(book)}\nhash: ${hash}\n---\n\n`
-  } else {
-    content = fs.readFileSync(file, 'utf-8')
-    if (!content.endsWith('\n')) content += '\n'
-  }
-
-  const block = renderAnnotation(annotation)
-  if (section) {
-    const headingRe = new RegExp(`^##\\s+${section.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`, 'm')
-    const m = content.match(headingRe)
-    if (m) {
-      // Insert at the end of that section (before the next heading, or EOF)
-      const start = m.index + m[0].length
-      const rest = content.slice(start)
-      const next = rest.search(/^##\s+/m)
-      const insertAt = next === -1 ? content.length : start + next
-      const before = content.slice(0, insertAt).replace(/\n+$/, '\n')
-      content = `${before}\n${block}\n${content.slice(insertAt)}`
-    } else {
-      content += `\n## ${section}\n\n${block}`
-    }
-  } else {
-    content += `\n${block}`
-  }
-
-  const tmp = `${file}.tmp-${process.pid}`
-  fs.writeFileSync(tmp, content)
-  fs.renameSync(tmp, file)
+  })
+  writeAtomic(file, core.insertBlock(content, block, { section, sourceBasename: path.basename(book), hash }))
   audit({ tool: 'notes',  action: 'add', file, id, blockId })
-  process.stdout.write(JSON.stringify({ ok: true, id, file, cite: `[cite:${hash}:${blockId}]` }) + '\n')
+  process.stdout.write(JSON.stringify({ ok: true, id, file, cite: core.formatCite(hash, blockId) }) + '\n')
 }
 
 function cmdDelete(args) {
@@ -276,45 +158,11 @@ function cmdDelete(args) {
   if (!book || !id) die('usage: delete --file <book> --id <annotation id>')
   const file = sidecarPath(book)
   if (!fs.existsSync(file)) die('no annotations for this document')
-  const content = fs.readFileSync(file, 'utf-8')
-
-  // Parse each pr:{...} comment instead of regexing the id inside it — region
-  // annotations nest an object in the meta, which [^}]* can never span.
-  const prRe = /<!--\s*pr:(\{.*?\})\s*-->/g
-  let m = null
-  let prMatch
-  while ((prMatch = prRe.exec(content))) {
-    try {
-      if (JSON.parse(prMatch[1]).id === id) { m = prMatch; break }
-    } catch {}
-  }
-  if (!m) die(`annotation ${id} not found`)
-
-  // Back up over the citation line and its blockquote, forward to the next
-  // blockquote or heading — i.e. remove exactly this annotation's block.
-  const lineStart = content.slice(0, m.index).lastIndexOf('\n') + 1
-  const lines = content.slice(0, lineStart).split('\n')
-  let i = lines.length - 1
-  while (i > 0 && !lines[i - 1].startsWith('>')) i--
-  let quoteStart = i - 1
-  while (quoteStart > 0 && lines[quoteStart - 1].startsWith('>')) quoteStart--
-  const start = lines.slice(0, quoteStart).join('\n').length + (quoteStart > 0 ? 1 : 0)
-  const after = content.slice(m.index)
-  const nextIdx = after.search(/\n(?=>|##\s)/)
-  const end = nextIdx === -1 ? content.length : m.index + nextIdx + 1
-
-  // Splice guard (mirrors src/main/annotations.ts): the removed span must
-  // cover exactly one pr:{...} comment — a boundary bug must fail the delete,
-  // never eat the user's neighboring notes.
-  const prCount = (content.slice(start, end).match(/<!--\s*pr:\{/g) || []).length
-  if (prCount !== 1) {
-    die(`refusing to delete ${id}: computed span covers ${prCount} annotation blocks (expected exactly 1); file left untouched`)
-  }
-
-  const next = (content.slice(0, start) + content.slice(end)).replace(/\n{3,}/g, '\n\n')
-  const tmp = `${file}.tmp-${process.pid}`
-  fs.writeFileSync(tmp, next)
-  fs.renameSync(tmp, file)
+  // Removes exactly this annotation's block; the core refuses (file untouched)
+  // if the computed span would cover more than one.
+  const next = core.deleteBlock(fs.readFileSync(file, 'utf-8'), id)
+  if (next === null) die(`annotation ${id} not found`)
+  writeAtomic(file, next)
   audit({ tool: 'notes',  action: 'delete', file, id })
   process.stdout.write(JSON.stringify({ ok: true, id, file }) + '\n')
 }
@@ -323,7 +171,7 @@ function cmdList(args) {
   const book = args.file
   if (!book) die('usage: list --file <book> [--tag <t>] [--json]')
   const file = sidecarPath(book)
-  const parsed = parseSidecar(file)
+  const parsed = parseSidecarFile(file)
   let annotations = parsed.annotations
   if (args.tag) annotations = annotations.filter((a) => a.tags.includes(String(args.tag)))
   if (args.json) {
@@ -364,7 +212,7 @@ function cmdSearch(args) {
 
   const hits = []
   for (const file of walkMarkdown(dir)) {
-    const parsed = parseSidecar(file)
+    const parsed = parseSidecarFile(file)
     if (!parsed.hash) continue // not an annotation sidecar
     for (const a of parsed.annotations) {
       if (tag && !a.tags.includes(tag)) continue
@@ -683,7 +531,9 @@ try {
   } else if (group === 'search-status') {
     cmdSearchStatus(parseArgs(rest))
   } else if (group === 'notes') {
-    runNotes(rest[0], parseArgs(rest.slice(1)))
+    loadCore()
+      .then(() => runNotes(rest[0], parseArgs(rest.slice(1))))
+      .catch((err) => die(err && err.message ? err.message : String(err)))
   } else if (group === 'kmap') {
     runKmap(rest[0], parseArgs(rest.slice(1)))
   } else {

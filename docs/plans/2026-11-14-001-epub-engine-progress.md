@@ -94,3 +94,133 @@ where the implementation departed from the plan's details.
   link to a fragment has somewhere to scroll to.
 - Still classic-only until later units: highlights and the selection toolbar
   (U6), citations (U7), keyboard reading mode and read-aloud (U8).
+
+## U6. Annotation bridge and legacy migration (done)
+
+- Selecting text in the book shows the same toolbar as every other document
+  (Ask, Quick Explain, Highlight, Note; H and N work from inside the book).
+  The reader frame reports the selection as a Locator plus a rect; the app
+  draws the toolbar and writes the sidecar. The frame never writes anything.
+- A highlight made in the new view stores, beside the quote, the chapter href,
+  a CFI and the text before and after it (`l: {h, cfi, p, s}` in the meta
+  comment). The quote stays the authority; the rest only speeds up and
+  disambiguates placement (a phrase that repeats lands on the occurrence that
+  was selected, including after a restart).
+- Placement: each highlight is assigned to the section whose text contains its
+  quote (hinted sections first, then reading order) and drawn with foliate's
+  overlayer when that section loads. Highlights with no home are reported back
+  and listed under an "N not found" control in the EPUB header, with quote and
+  note. Placement never writes the sidecar.
+- Before the book is indexed a highlight saves as `[cite:<hash>:quote]`; once
+  indexed it gets the real block id. The Ask / Quick Explain prefix carries a
+  `[cite:…]` token when the block is known, otherwise the quote alone.
+- Agent edits (`proread notes add`) repaint through the existing file watcher.
+- Departures from the plan:
+  - The unplaced list lives in the EPUB header, not the notes pane. The notes
+    pane is a second document view of the sidecar file; the header control is
+    visible without opening it.
+  - "A selection that crosses a section boundary is clamped" needs no code:
+    each section is its own document, so a selection cannot leave it.
+  - The headless placement test reads each book's spine straight from the zip
+    and parses sections with the test DOM. The vendored foliate parser needs a
+    real browser DOM (`lookupNamespaceURI`, `Object.groupBy`, namespaced
+    queries), so it is exercised in Chromium by the e2e instead.
+- Placement baseline (the stop-condition check): `e2e/epub-fixture-highlights.js`
+  made 135 seeded highlights across the 17 reflowable corpus books through the
+  classic viewer's real select → Highlight path; on reopen the classic viewer
+  repaints 115 of them. The reader's placement rule places all 135
+  (`src/renderer/src/reader/placement.corpus.test.ts`, per book ≥ classic and
+  no individual highlight lost). Five books yielded no fixtures because the
+  classic viewer could not highlight their text at all (its index does not
+  match what it shows): kusamakura-preview, mahabharata, wasteland,
+  wasteland-otf, WCAG. Three books are fixed-layout and excluded (KTD11).
+- Partial placement, added because the baseline demanded it: three fixture
+  highlights run across block boundaries where the classic view's text order
+  differs from the book's (a glossary's terms and definitions, list items), so
+  the whole quote is not contiguous in the real book. The classic viewer still
+  shows them. The reader now draws the longest opening or closing run of such
+  a quote (at least 16 letters/digits) instead of listing it as not found.
+- Highlights are drawn with the sidecar colour as given. foliate's built-in
+  highlight adds 30% group opacity on top, which made already-translucent
+  colours nearly invisible.
+- Bugs caught by the e2e:
+  - foliate emits `create-overlay` just before attaching the overlay, so
+    highlights in chapters loaded after the first were not drawn; painting is
+    deferred by a microtask.
+  - Presses inside the book never reach the app document, so the note editor
+    and toolbar did not close on a click in the book. The frame now reports
+    `pointer-down` and the app treats it as an outside press.
+  - Reopening a note right after editing it showed the old text until the file
+    watcher fired; the edit is now reflected in memory immediately.
+
+## U7. Citation routing to the new view (done)
+
+- A clicked `[cite:HASH:BLOCK]` into an EPUB resolves in main as before
+  (`index:resolve-cite`, moved-file healing unchanged). The result now also
+  carries the block's canonical id and the book's own href for its chapter
+  (from the index's `metadata.json` `chunks[].original_source`).
+- For the reader view that becomes a Locator: the block's text is the quote,
+  the href and block id are hints. The view goes there and outlines the
+  passage for a moment. A new request id re-runs it, so clicking the same
+  citation again flashes again. The app records history for the click; the
+  reader is told not to record the same jump twice.
+- A long block whose index text disagrees with the book somewhere in the
+  middle (a note marker the indexer dropped) is found by its opening words.
+- Text that is nowhere in the book: the chapter it was cited from opens and a
+  toast says "Passage not found".
+- Agents are now told to cite EPUB blocks by `b-<hash>`. The EPUB
+  `searchable_index.txt` line gained `block_id:` (the `div_id` stays for older
+  tooling), and the generated instructions say never to cite an EPUB `div_id`,
+  which repeats in every chapter. EPUB indexer version 3 → 4 so existing
+  indexes are rebuilt with the new line; extraction and ids are unchanged.
+- Legacy `zoom-original-p-N` citations still resolve the way they always did:
+  to the first block with that div id. Where the id is unique they land on the
+  right passage; where it repeats they land in the first chapter that has it.
+  That is the known limit of old citations (KTD5), not something the new view
+  can repair, and is why new citations use `b-` ids.
+- Web articles and transcripts keep the classic viewer and citation path.
+- Seen while testing, not investigated (not part of this plan): with the split
+  view open, clicking a citation button in a markdown note did not open the
+  cited book. The e2e uses a library search hit (which goes through the same
+  citation path) for the "same citation twice, book already open" case.
+
+## U8. Keyboard reading mode, snips, read-aloud (done)
+
+- Reading mode: j / k move a block cursor over the book's own paragraphs,
+  headings and list items (Shift extends the window), carrying on into the
+  next or previous chapter at either end without recording history. With the
+  cursor active a click on a block moves it there. The app is told the
+  window's text, a Locator for it and where it is on screen, and the existing
+  actions work on that: a Ask, e Explain, h Highlight, n Note, c Copy, s Snip
+  (the tint is hidden for the picture), Esc to leave. Changing text size keeps
+  the cursor on the same blocks.
+- The cursor walks the rendered book, not the search index, so reading mode
+  works before a book is indexed. Citations in the Ask prefix are added for
+  the blocks the index knows.
+- Read-aloud: same voice, transport, speed control and on-disk cache as
+  before. The book hands the app one block at a time, starting from the
+  cursor (or the top of what is on screen), continuing into the next chapter
+  and skipping sections with nothing to read. The word being spoken is marked
+  in the book with the CSS Highlight API and kept in view. Next / Previous /
+  Stop work from the bar.
+- Departures from the plan:
+  - Word-level marking, not sentence-level. The speech service already
+    returns word timings and the app already used them elsewhere, so the
+    vendored `tts.js` sentence marks were not needed. A passage is one block
+    (a paragraph), which is the "several sentences per request" the plan asked
+    for, so synthesis calls and the cache are not fragmented.
+  - `src/reader/speech.ts` / `cursor.ts` live under `src/renderer/src/reader/`
+    like the rest of the reader code (see U4).
+- The read-aloud e2e needs no API key or network: it seeds the speech cache
+  with silent audio and word timings, which is the path a second listen takes.
+- Layout fix found by the e2e: the "j k read by block" chip (now shown for the
+  new view) covered the right end of the footnote card, so its back-link could
+  not be clicked. The card now sits above that strip.
+- Test harness: an Electron instance that lingers after `app.close()` keeps
+  every later launch from opening a window. `e2e/helpers/reader-frames.js`
+  `shutdown(app)` closes with a time limit and then kills the process; the new
+  scripts print their failure before cleaning up.
+- Commit note: U6, U7 and U8 share the same view files (ViewerPanel, the
+  reader view, the bridge and the reader host) and were finished in overlapping
+  order while the corpus fixture run was occupying the build, so they are
+  committed together rather than one commit per unit.

@@ -197,6 +197,57 @@ export function findQuote(text: string, quote: LocatorQuote, from?: { key: strin
   return { start, end }
 }
 
+/** Fewest letters-and-digits a partial match may have; shorter runs are coincidence. */
+export const MIN_PARTIAL_KEY = 16
+
+/**
+ * The longest opening (or, failing that, closing) run of `needle` found in
+ * `hay`, both already letters-and-digits keys. Used when a whole quote is not
+ * in the text: a highlight taken from a rendering that ordered or joined the
+ * book's blocks differently still has its first (or last) block in the book.
+ */
+export function longestPartial(hay: string, needle: string): { at: number; length: number; from: number } | null {
+  if (needle.length < MIN_PARTIAL_KEY || hay.length < MIN_PARTIAL_KEY) return null
+  const longest = (piece: (n: number) => string): number => {
+    // If a run of n is present, so is every shorter one: binary search.
+    let lo = 0
+    let hi = needle.length - 1 // the whole needle is the exact case, already ruled out
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1
+      if (hay.includes(piece(mid))) lo = mid
+      else hi = mid - 1
+    }
+    return lo
+  }
+  const head = longest((n) => needle.slice(0, n))
+  const tail = head >= needle.length - 1 ? 0 : longest((n) => needle.slice(needle.length - n))
+  if (Math.max(head, tail) < MIN_PARTIAL_KEY) return null
+  return head >= tail
+    ? { at: hay.indexOf(needle.slice(0, head)), length: head, from: 0 }
+    : { at: hay.indexOf(needle.slice(needle.length - tail)), length: tail, from: needle.length - tail }
+}
+
+/**
+ * Like findQuote, but when the whole quote is not in `text` it settles for the
+ * longest opening or closing run of it (see longestPartial). `partial` says
+ * which happened.
+ */
+export function findQuoteLoose(
+  text: string,
+  quote: LocatorQuote,
+  from?: { key: string; map: number[] }
+): { start: number; end: number; partial: boolean } | null {
+  const hay = from ?? matchKey(text)
+  const exact = findQuote(text, quote, hay)
+  if (exact) return { ...exact, partial: false }
+  const hit = longestPartial(hay.key, matchKeyOnly(quote.exact))
+  if (!hit) return null
+  const start = hay.map[hit.at]
+  const lastChar = hay.map[hit.at + hit.length - 1]
+  const cp = text.codePointAt(lastChar)
+  return { start, end: lastChar + (cp !== undefined && cp > 0xffff ? 2 : 1), partial: true }
+}
+
 function commonPrefixLength(a: string, b: string): number {
   let i = 0
   while (i < a.length && i < b.length && a[i] === b[i]) i++

@@ -453,7 +453,9 @@ export async function extractEpub(
 function buildSearchableIndex(blocks: EpubBlock[]): string {
   const lines: string[] = []
   for (const b of blocks) {
-    lines.push(`div_id:${b.divId} chapter:${b.chapter} chunk_file:${b.chunkFile}`)
+    // block_id is unique in the book and is what agents cite; div_id repeats
+    // in every chapter and is kept for older tooling and citations.
+    lines.push(`block_id:${b.blockId} div_id:${b.divId} chapter:${b.chapter} chunk_file:${b.chunkFile}`)
     lines.push(b.text)
     lines.push('')
   }
@@ -471,7 +473,10 @@ function buildSearchableIndex(blocks: EpubBlock[]): string {
 // changed from ordinals to content hashes (block-id.ts); divIds — the anchors
 // inside chunk HTML — are untouched. Never bundle an extraction change into
 // an ID-scheme bump.
-export const INDEXER_VERSION = 3
+// Version 4 changes neither extraction nor ids: searchable_index.txt gains
+// each block's block_id, so agents reading it cite the id that is unique in
+// the book instead of the div_id that repeats in every chapter.
+export const INDEXER_VERSION = 4
 
 /** Whether an existing index came from the current extractor. */
 export function epubIndexIsCurrent(indexDir: string): boolean {

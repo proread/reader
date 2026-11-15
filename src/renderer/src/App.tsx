@@ -517,12 +517,17 @@ interface OpenFile {
 
 type PendingCitationTarget =
   | { kind: 'pdf'; filePath?: string; page: number; bbox: [number, number, number, number] }
-  | { kind: 'epub'; filePath?: string; chunkFile: string; divId?: string }
+  | { kind: 'epub'; filePath?: string; chunkFile: string; divId?: string; hash?: string; blockId?: string; text?: string; href?: string }
 
 interface EpubCitationTarget {
   chunkFile: string
   divId?: string
   requestId: number
+  /** For the EPUB reader view, which finds the passage by its text. */
+  hash?: string
+  blockId?: string
+  text?: string
+  href?: string
 }
 
 const RECENT_FOLDERS_KEY = 'proread-recent-folders'
@@ -2709,6 +2714,10 @@ export default function App() {
         chunkFile: target.chunkFile,
         divId: target.divId,
         requestId: Date.now(),
+        hash: target.hash,
+        blockId: target.blockId,
+        text: target.text,
+        href: target.href,
       })
     }
   }, [])
@@ -2747,7 +2756,7 @@ export default function App() {
 
     const target: PendingCitationTarget =
       result.documentType === 'epub' || result.documentType === 'html' || result.documentType === 'youtube'
-        ? { kind: 'epub', filePath: result.filePath, chunkFile: result.chunkFile, divId: result.divId }
+        ? { kind: 'epub', filePath: result.filePath, chunkFile: result.chunkFile, divId: result.divId, hash, blockId: result.blockId, text: result.text, href: result.href }
         : { kind: 'pdf', filePath: result.filePath, page: result.page, bbox: result.bbox }
 
     const needsOpen = result.filePath && (!openFile || openFile.path !== result.filePath)

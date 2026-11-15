@@ -8,7 +8,7 @@
  * position is restored when its cached CFI has gone stale.
  */
 
-import { findQuote, matchKey, matchKeyOnly, type LocatorQuote } from '../../../shared/locator'
+import { findQuote, findQuoteLoose, matchKey, matchKeyOnly, type LocatorQuote } from '../../../shared/locator'
 
 const SKIP = new Set(['script', 'style', 'noscript', 'template', 'head', 'title'])
 const BLOCK = new Set([
@@ -101,11 +101,39 @@ export function findInIndex(index: TextIndex, quote: LocatorQuote): { range: Ran
   return range ? { range, start: hit.start, end: hit.end } : null
 }
 
+/**
+ * Find a quote as a DOM Range, settling for the longest opening or closing run
+ * of it when the whole quote is not in the document (see findQuoteLoose).
+ */
+export function findInIndexLoose(index: TextIndex, quote: LocatorQuote): { range: Range; start: number; end: number; partial: boolean } | null {
+  index.key ??= matchKey(index.text)
+  const hit = findQuoteLoose(index.text, quote, index.key)
+  if (!hit) return null
+  const range = rangeFor(index, hit.start, hit.end)
+  return range ? { range, ...hit } : null
+}
+
 /** Whether a document contains the quote at all (cheap pre-check). */
 export function containsQuote(index: TextIndex, quote: LocatorQuote): boolean {
   index.key ??= matchKey(index.text)
   const needle = matchKeyOnly(quote.exact)
   return !!needle && index.key.key.includes(needle)
+}
+
+/**
+ * The opening words of a long quote, as a quote of their own.
+ *
+ * A cited index block can disagree with the book's text somewhere in the
+ * middle (a note marker the indexer dropped, an image caption it ran in), so
+ * the whole block is not found even though the passage is there. Its opening
+ * words still are. Returns null for quotes too short to shorten safely.
+ */
+export function quoteHead(quote: LocatorQuote, words = 12): LocatorQuote | null {
+  const all = quote.exact.trim().split(/\s+/)
+  if (all.length < words + 4) return null
+  const head: LocatorQuote = { exact: all.slice(0, words).join(' ') }
+  if (quote.prefix) head.prefix = quote.prefix
+  return head
 }
 
 /** Whether the text at a range starts the same way the quote does. */

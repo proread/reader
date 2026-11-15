@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { validateReaderMessage, cleanText, isForwardableKey, safeExternalUrl, cleanPrefs, cssColor, rateLimiter, CHANNEL } from './bridge'
+import { validateReaderMessage, cleanText, isForwardableKey, safeExternalUrl, cleanPrefs, cssColor, rateLimiter, cleanPaintItems, CHANNEL } from './bridge'
 
 const msg = (o: Record<string, unknown>) => ({ channel: CHANNEL, ...o })
 const locator = { docHash: '0123456789abcdef', quote: { exact: 'a passage' } }
@@ -78,6 +78,58 @@ describe('reader → app messages are untrusted', () => {
   it('rate limiter cuts off a flood', () => {
     const ok = rateLimiter(5, 10_000)
     expect(Array.from({ length: 8 }, ok)).toEqual([true, true, true, true, true, false, false, false])
+  })
+})
+
+describe('highlight messages', () => {
+  const rect = { x: 10, y: 20, width: 100, height: 18 }
+
+  it('accepts a selection with a locator and a finite rect', () => {
+    expect(validateReaderMessage(msg({ type: 'selection', locator, rect, extra: 1 }))).toEqual({ type: 'selection', locator, rect })
+  })
+
+  it('drops a selection with no anchorable text or a bad rect', () => {
+    expect(validateReaderMessage(msg({ type: 'selection', locator: { ...locator, quote: { exact: ' — … ' } }, rect }))).toBeNull()
+    expect(validateReaderMessage(msg({ type: 'selection', locator, rect: { ...rect, x: 'NaN' } }))).toBeNull()
+    expect(validateReaderMessage(msg({ type: 'selection', locator, rect: { ...rect, width: Infinity } }))).toBeNull()
+    expect(validateReaderMessage(msg({ type: 'selection', rect }))).toBeNull()
+  })
+
+  it('clamps a rect so a hostile book cannot place app UI far off screen', () => {
+    const out = validateReaderMessage(msg({ type: 'selection', locator, rect: { x: 1e12, y: -1e12, width: 5, height: 5 } }))
+    expect(out).toMatchObject({ rect: { x: 1e5, y: -1e5 } })
+  })
+
+  it('an annotation click must name a well-formed id', () => {
+    expect(validateReaderMessage(msg({ type: 'annotation-click', id: 'ab12cd', rect }))).toEqual({ type: 'annotation-click', id: 'ab12cd', rect })
+    for (const id of ['', '../../x', 'a b', '<img>', 'x'.repeat(41), 7]) {
+      expect(validateReaderMessage(msg({ type: 'annotation-click', id, rect }))).toBeNull()
+    }
+  })
+
+  it('placement lists keep only well-formed ids and are bounded', () => {
+    const out = validateReaderMessage(msg({ type: 'placement', placed: ['a1', '<x>', 3, 'b-2'], unplaced: Array.from({ length: 9000 }, (_, i) => `id${i}`) }))!
+    expect(out).toMatchObject({ type: 'placement', placed: ['a1', 'b-2'] })
+    expect((out as { unplaced: string[] }).unplaced.length).toBe(5000)
+    expect(validateReaderMessage(msg({ type: 'placement' }))).toEqual({ type: 'placement', placed: [], unplaced: [] })
+  })
+
+  it('selection-cleared and pointer-down carry nothing', () => {
+    expect(validateReaderMessage(msg({ type: 'selection-cleared', x: 1 }))).toEqual({ type: 'selection-cleared' })
+    expect(validateReaderMessage(msg({ type: 'pointer-down', target: 'x' }))).toEqual({ type: 'pointer-down' })
+  })
+
+  it('highlights to draw are validated on the reader side too', () => {
+    const out = cleanPaintItems([
+      { id: 'a1', color: 'rgba(255, 213, 0, 0.38)', locator },
+      { id: 'a2', color: 'red; background: url(x)', locator },
+      { id: 'bad id', color: 'red', locator },
+      { id: 'a3', color: 'red' },
+      null,
+    ])
+    expect(out.map((i) => i.id)).toEqual(['a1', 'a2'])
+    expect(out[1].color).toBe('rgba(255, 213, 0, 0.38)')
+    expect(cleanPaintItems('nope')).toEqual([])
   })
 })
 

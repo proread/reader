@@ -5,6 +5,9 @@ import {
 import {
   serializeLocator, parseLocator, coerceLocator, toSidecarLocator, fromAnnotation, fromBlock,
   normalizeForMatch, matchKey, findQuote, contextAround, type Locator,
+  findQuoteLoose,
+  longestPartial,
+  matchKeyOnly,
 } from './locator'
 
 const HASH = '0123456789abcdef'
@@ -125,5 +128,55 @@ describe('quote matching', () => {
     const c = contextAround(text, 50, 55)
     expect(c.prefix).toBe('x'.repeat(32))
     expect(c.suffix).toBe('y'.repeat(32))
+  })
+})
+
+describe('partial quote matching', () => {
+  // A highlight made on a rendering that put the book's blocks in a different
+  // order: the quote runs "…it contains." straight into the next definition,
+  // but in the book a term sits between them.
+  const book = 'A logical document entity and the resources it contains. EPUB Container. The ZIP-based packaging and distribution format for EPUB Publications.'
+  const quote = 'A logical document entity and the resources it contains. The ZIP-based packaging'
+
+  it('the whole quote is not there, so findQuote says no', () => {
+    expect(findQuote(book, { exact: quote })).toBeNull()
+  })
+
+  it('findQuoteLoose settles for the longest opening run', () => {
+    const hit = findQuoteLoose(book, { exact: quote })!
+    expect(hit.partial).toBe(true)
+    expect(book.slice(hit.start, hit.end)).toBe('A logical document entity and the resources it contains')
+  })
+
+  it('or the longest closing run, when that is the longer part', () => {
+    const q = 'not in the book. The ZIP-based packaging and distribution format for EPUB Publications'
+    const hit = findQuoteLoose(book, { exact: q })!
+    expect(hit.partial).toBe(true)
+    expect(book.slice(hit.start, hit.end)).toBe('The ZIP-based packaging and distribution format for EPUB Publications')
+  })
+
+  it('an exact match is reported as exact', () => {
+    const hit = findQuoteLoose(book, { exact: 'The ZIP-based packaging' })!
+    expect(hit.partial).toBe(false)
+    expect(book.slice(hit.start, hit.end)).toBe('The ZIP-based packaging')
+  })
+
+  it('a short coincidental run is not a match', () => {
+    // Only "the resources" (12 letters) is shared: below the floor.
+    expect(findQuoteLoose(book, { exact: 'the resources of another edition entirely, nothing else in common' })).toBeNull()
+    expect(longestPartial(matchKeyOnly(book), matchKeyOnly('the resources of another edition entirely'))).toBeNull()
+  })
+
+  it('text that is nowhere is still nowhere', () => {
+    expect(findQuoteLoose(book, { exact: 'This passage was highlighted in an older edition and is not here.' })).toBeNull()
+  })
+
+  it('longestPartial reports where the run is and which part of the needle it is', () => {
+    const hay = matchKeyOnly(book)
+    const needle = matchKeyOnly(quote)
+    const hit = longestPartial(hay, needle)!
+    expect(hit.from).toBe(0)
+    expect(hit.length).toBe(matchKeyOnly('A logical document entity and the resources it contains').length)
+    expect(hay.slice(hit.at, hit.at + hit.length)).toBe(needle.slice(0, hit.length))
   })
 })

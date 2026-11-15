@@ -53,6 +53,8 @@ body {
 ${dark}
 a:any-link { color: ${theme.link} !important; }
 ::selection { background: ${theme.selection}; }
+/* The word being read aloud (see speech.ts). */
+::highlight(proread-spoken) { background-color: ${theme.selection}; color: inherit; }
 img, svg, video { max-width: 100%; }
 `
   return [before, after]

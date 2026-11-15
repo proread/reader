@@ -17,8 +17,11 @@ import { configure, ZipReader, BlobReader, TextWriter, BlobWriter, type ZipEntry
 import { Overlayer } from './vendor/foliate-js/overlayer.js'
 import { TOCProgress } from './vendor/foliate-js/progress.js'
 import { FootnoteHandler, type FootnoteRenderDetail } from './vendor/foliate-js/footnotes.js'
-import { CHANNEL, MAX_SEARCH_HITS, cleanPrefs, cleanLocator, isForwardableKey, type ReaderPrefs, type ReaderMessage, type SearchHit, type TocItem } from './bridge'
-import { textIndex, findInIndex, containsQuote, rangeMatchesQuote } from './locate'
+import { AnnotationLayer, rectInPage } from './annotations'
+import { BlockCursor } from './cursor'
+import { SpeechReader } from './speech'
+import { CHANNEL, MAX_SEARCH_HITS, cleanPaintItems, cleanPrefs, cleanLocator, isForwardableKey, type ReaderPrefs, type ReaderMessage, type SearchHit, type TocItem } from './bridge'
+import { textIndex, findInIndex, containsQuote, rangeMatchesQuote, quoteHead } from './locate'
 import { checkArchive, isSafeEntryName } from './limits'
 import { isDocumentType, sanitizeCss, sanitizeMarkup } from './sanitize'
 import { readerStyles } from './theme'
@@ -114,7 +117,20 @@ async function open(bytes: ArrayBuffer, hash: string, initial: Locator | null): 
 
   view = document.createElement('foliate-view') as View
   document.body.append(view)
-  view.addEventListener('load', (e) => onSectionLoad((e as CustomEvent).detail.doc))
+  view.addEventListener('load', (e) => onSectionLoad((e as CustomEvent).detail.doc, (e as CustomEvent).detail.index))
+  // A section's overlay exists: draw the highlights that live in it. The
+  // event fires just before the engine attaches the overlay to the section,
+  // so draw once the current call stack has finished.
+  view.addEventListener('create-overlay', (e) => {
+    const { index } = (e as CustomEvent).detail as { index: number }
+    queueMicrotask(() => { highlights.paintSection(index); cursor.refresh() })
+  })
+  view.addEventListener('show-annotation', (e) => {
+    const { value, range } = (e as CustomEvent).detail as { value: string; range: Range }
+    const id = AnnotationLayer.idOf(value)
+    const doc = range?.startContainer?.ownerDocument
+    if (id && doc) post({ type: 'annotation-click', id, rect: rectInPage(doc, range.getBoundingClientRect()) })
+  })
   view.addEventListener('relocate', (e) => onRelocate((e as CustomEvent).detail))
   view.addEventListener('external-link', (e) => {
     // Never let the browser open a link from a book; ask the app, which
@@ -162,6 +178,9 @@ async function open(bytes: ArrayBuffer, hash: string, initial: Locator | null): 
 }
 
 function close(): void {
+  highlights.reset()
+  cursor.clear()
+  speech.stop()
   closeNote()
   searchSeq++
   try { view?.close() } catch {}
@@ -287,7 +306,35 @@ footnotes.addEventListener('render', (e) => {
   requestAnimationFrame(() => requestAnimationFrame(fit))
 })
 
+// --- highlights -------------------------------------------------------------
+
+const highlights = new AnnotationLayer({
+  view: () => view,
+  book: () => book,
+  docHash: () => docHash,
+  post,
+  sectionIndexOf: (href) => sectionIndexOf(href),
+})
+
 // --- locating a passage -----------------------------------------------------
+
+/** Open a section for the cursor or the voice: not a jump, so no history entry. */
+async function goToSection(index: number, atEnd: boolean): Promise<void> {
+  if (!view) return
+  jumpPending = false
+  await view.renderer.goTo({ index, anchor: atEnd ? 1 : 0 })
+}
+
+const cursor = new BlockCursor({
+  view: () => view,
+  book: () => book,
+  post,
+  goToSection,
+  locatorFor: (doc, index, range) => highlights.locatorFor(doc, index, range),
+  tint: () => (prefs.theme.dark ? 'rgba(138, 180, 248, 0.20)' : 'rgba(26, 86, 196, 0.13)'),
+})
+
+const speech = new SpeechReader({ view: () => view, book: () => book, cursor, goToSection })
 
 function sectionIndexOf(href: string | undefined): number {
   if (!book || !href) return -1
@@ -334,25 +381,37 @@ async function goToLocator(l: Locator, flash: boolean): Promise<boolean> {
     return true
   }
 
-  // 2. By quote: the named section first, then the rest of the book.
+  // 2. By quote: the named section first, then the rest of the book. If the
+  // whole quote is nowhere, its opening words are tried the same way.
   const first = sectionIndexOf(l.href)
   const order = [...(first !== -1 ? [first] : []), ...book.sections.map((_, i) => i).filter((i) => i !== first)]
-  for (const index of order) {
-    const section = book.sections[index]
-    if (!section?.createDocument) continue
-    let found = false
-    try { found = containsQuote(textIndex(await section.createDocument()), quote) } catch { /* unreadable section: skip */ }
-    if (!found) continue
-    let landed: Range | null = null
-    await view.renderer.goTo({
-      index,
-      anchor: (doc: Document) => {
-        landed = findInIndex(textIndex(doc), quote)?.range ?? null
-        return landed ?? 0
-      },
-    })
-    if (landed && flash) flashRange(index, landed)
-    return true
+  const keys = new Map<number, ReturnType<typeof textIndex> | null>()
+  const sectionText = async (index: number): Promise<ReturnType<typeof textIndex> | null> => {
+    if (keys.has(index)) return keys.get(index)!
+    let idx: ReturnType<typeof textIndex> | null = null
+    try {
+      const section = book!.sections[index]
+      if (section?.createDocument) idx = textIndex(await section.createDocument())
+    } catch { /* unreadable section: skip */ }
+    keys.set(index, idx)
+    return idx
+  }
+  const head = quoteHead(quote)
+  for (const q of head ? [quote, head] : [quote]) {
+    for (const index of order) {
+      const idx = await sectionText(index)
+      if (!idx || !containsQuote(idx, q)) continue
+      let landed: Range | null = null
+      await view.renderer.goTo({
+        index,
+        anchor: (doc: Document) => {
+          landed = findInIndex(textIndex(doc), q)?.range ?? null
+          return landed ?? 0
+        },
+      })
+      if (landed && flash) flashRange(index, landed)
+      return true
+    }
   }
   // 3. Not found anywhere: at least open the section it was said to be in.
   if (first !== -1) await view.renderer.goTo({ index: first })
@@ -404,10 +463,34 @@ async function runSearch(query: string, requestId: number): Promise<void> {
 
 // --- events from the book --------------------------------------------------
 
-function onSectionLoad(doc: Document): void {
+function onSectionLoad(doc: Document, index: number): void {
   // Keys pressed while focus is inside the book never reach the app window,
   // so forward the app's shortcuts (and only those).
   doc.addEventListener('keydown', forwardKey)
+
+  // Tell the app when the reader has selected text (it shows the toolbar and
+  // saves the highlight), and when the selection goes away.
+  let announced = false
+  const report = (): void => {
+    const selection = highlights.selectionIn(doc, index)
+    if (selection) { announced = true; post({ type: 'selection', ...selection }) }
+    else if (announced) { announced = false; post({ type: 'selection-cleared' }) }
+  }
+  // Presses inside the book never reach the app document, so its popovers
+  // (note editor, selection toolbar) would not see an outside click.
+  doc.addEventListener('pointerdown', () => post({ type: 'pointer-down' }), true)
+  doc.addEventListener('pointerup', () => window.setTimeout(report, 0))
+  // With the keyboard cursor active, a plain click on a block moves it there.
+  doc.addEventListener('click', (e) => {
+    if (!cursor.active || !(doc.getSelection()?.isCollapsed ?? true)) return
+    const target = e.target as Element | null
+    if (!target || target.closest?.('a[href]')) return
+    void cursor.pick(target, e.shiftKey)
+  })
+  doc.addEventListener('keyup', (e) => { if (e.shiftKey || e.key === 'Shift') report() })
+  doc.addEventListener('selectionchange', () => {
+    if (announced && (doc.getSelection()?.isCollapsed ?? true)) { announced = false; post({ type: 'selection-cleared' }) }
+  })
 }
 
 function forwardKey(e: KeyboardEvent): void {
@@ -434,6 +517,8 @@ const QUOTE_CHARS = 160
 
 function onRelocate(loc: FoliateLocation): void {
   if (!view || !book) return
+  // The page moved or was laid out again: tell the app where the cursor is now.
+  cursor.refresh()
   const index = loc.section?.current ?? 0 // zero-based spine index
   const section = book.sections[Math.max(0, index)]
   const exact = (loc.range?.toString() ?? '').replace(/\s+/g, ' ').trim().slice(0, QUOTE_CHARS)
@@ -507,6 +592,29 @@ async function handle(d: Record<string, unknown>): Promise<void> {
     case 'dismiss':
       closeNote()
       return
+    case 'paint':
+      await highlights.setItems(cleanPaintItems(d.annotations))
+      return
+    case 'cursor':
+      if (d.op === 'move') await cursor.move(Math.max(-50, Math.min(50, Math.trunc(Number(d.delta)) || 0)), d.extend === true)
+      else if (d.op === 'clear') cursor.clear()
+      else if (d.op === 'hide' || d.op === 'show') cursor.setHidden(d.op === 'hide')
+      return
+    case 'speech': {
+      if (d.op === 'stop') { speech.stop(); return }
+      const requestId = typeof d.requestId === 'number' ? d.requestId : 0
+      if (!requestId || (d.op !== 'start' && d.op !== 'next' && d.op !== 'prev' && d.op !== 'current')) return
+      let passage: Awaited<ReturnType<SpeechReader['passage']>> = null
+      try { passage = await speech.passage(d.op) } catch { passage = null }
+      post({ type: 'speech-passage', requestId, end: !passage, text: passage?.text ?? '', nextText: passage?.nextText ?? '', index: passage?.index ?? 0, total: passage?.total ?? 0 })
+      return
+    }
+    case 'speech-word':
+      if (typeof d.start === 'number' && typeof d.end === 'number') speech.word(d.start, d.end)
+      return
+    case 'clear-selection':
+      for (const c of view?.renderer.getContents() ?? []) c.doc.getSelection()?.removeAllRanges()
+      return
   }
 }
 
@@ -523,7 +631,8 @@ html, body { height: 100%; margin: 0; overflow: hidden; }
 body > foliate-view { display: block; width: 100%; height: 100%; }
 #note-backdrop { position: fixed; inset: 0; z-index: 10; }
 #note-card {
-  position: fixed; z-index: 11; left: 50%; bottom: 16px; transform: translateX(-50%);
+  /* Clear of the bottom strip where the app floats its reading-mode keys. */
+  position: fixed; z-index: 11; left: 50%; bottom: 52px; transform: translateX(-50%);
   width: min(680px, calc(100% - 32px)); height: min(42vh, 340px);
   border: 1px solid; border-radius: 10px; overflow: hidden;
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35);

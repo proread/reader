@@ -12,9 +12,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   READER_ORIGIN, READER_URL, CHANNEL, validateReaderMessage, rateLimiter,
-  type AppMessage, type ReaderPrefs, type ReaderMessage, type RelocateInfo, type TocItem, type Flow, type SearchHit,
+  type AppMessage, type ReaderPrefs, type ReaderMessage, type RelocateInfo, type TocItem, type Flow, type SearchHit, type PaintItem,
 } from '../../reader/bridge'
-import { parseLocator, serializeLocator, type Locator } from '../../../../shared/locator'
+import { parseLocator, serializeLocator, fromAnnotation, type Locator } from '../../../../shared/locator'
+import { colorFor, type Annotation } from '../../lib/annotations'
+import { UnplacedHighlights } from '../UnplacedHighlights'
+import { showToast } from '../../lib/toast'
 import { savePosition, loadPosition } from '../../lib/scroll-memory'
 import { useAppIsDark } from '../../lib/app-theme'
 
@@ -31,7 +34,54 @@ export interface FoliateEpubViewProps {
   onJump?: (fromLocator: string) => void
   /** Changes when history restores a position in this same book. */
   navSeq?: number
+  /**
+   * A citation to show: go to the passage and flash it. A new requestId
+   * re-runs it, so clicking the same citation twice flashes twice. Ignored
+   * unless its locator is for this book.
+   */
+  citation?: { locator: Locator; requestId: number }
+  /** The book's highlights, from its sidecar file. */
+  annotations?: Annotation[]
+  /** The book's own href for the chapter an index block came from, if known. */
+  hrefForBlock?: (blockId: string) => string | undefined
+  /** Text was selected in the book (rect in app-window coordinates), or the selection went away. */
+  onSelection?: (sel: { locator: Locator; rect: { left: number; top: number; bottom: number; width: number }; clear: () => void } | null) => void
+  /** A highlight was clicked; the point is just under it, in app-window coordinates. */
+  onAnnotationClick?: (id: string, x: number, y: number) => void
+  /** The keyboard cursor moved, or (null) went away. */
+  onCursor?: (cursor: ReaderCursor | null) => void
+  /** Filled with the book's controls while it is open. */
+  apiRef?: React.MutableRefObject<ReaderApi | null>
 }
+
+/** The keyboard cursor's window, as the app sees it. */
+export interface ReaderCursor {
+  /** Text of each block the window covers. */
+  blocks: string[]
+  /** A Locator for the whole window (for Highlight / Note). */
+  locator?: Locator
+  /** Where the window is on screen, in app-window coordinates; absent when scrolled away. */
+  rect?: { left: number; top: number; right: number; bottom: number }
+}
+
+/** One passage for read-aloud. */
+export interface ReaderPassage { text: string; nextText: string; index: number; total: number }
+
+/** What the app can ask of the book while it is open. */
+export interface ReaderApi {
+  cursorMove: (delta: number, extend: boolean) => void
+  cursorClear: () => void
+  /** Hide or show the cursor's tint without moving it (for a clean snip). */
+  cursorTint: (visible: boolean) => void
+  /** The passage to speak next; null at the end of the book. */
+  speechPassage: (op: 'start' | 'next' | 'prev' | 'current') => Promise<ReaderPassage | null>
+  /** Mark the word being spoken (offsets into the current passage). */
+  speechWord: (start: number, end: number) => void
+  speechStop: () => void
+}
+
+/** Ids for highlights written by hand without one: stable for a given file. */
+const paintId = (a: Annotation, i: number): string => a.id || `hw${i}`
 
 const FONT_STEPS = [0.8, 0.9, 1, 1.1, 1.25, 1.4, 1.6, 1.8, 2.1, 2.5]
 const stepFont = (scale: number, dir: -1 | 0 | 1): number => {
@@ -83,7 +133,7 @@ function TocList({ items, depth, currentHref, onPick }: { items: TocItem[]; dept
   )
 }
 
-export function FoliateEpubView({ filePath, fileName, rootDir, onClose, onGoBack, canGoBack, onToggleNotes, onToggleSpeech, onJump, navSeq }: FoliateEpubViewProps) {
+export function FoliateEpubView({ filePath, fileName, rootDir, onClose, onGoBack, canGoBack, onToggleNotes, onToggleSpeech, onJump, navSeq, citation, annotations, hrefForBlock, onSelection, onAnnotationClick, onCursor, apiRef }: FoliateEpubViewProps) {
   const frameRef = useRef<HTMLIFrameElement>(null)
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   const [error, setError] = useState('')
@@ -122,6 +172,16 @@ export function FoliateEpubView({ filePath, fileName, rootDir, onClose, onGoBack
   const searchSeqRef = useRef(0)
   const onJumpRef = useRef(onJump)
   onJumpRef.current = onJump
+  const onSelectionRef = useRef(onSelection)
+  onSelectionRef.current = onSelection
+  const onAnnotationClickRef = useRef(onAnnotationClick)
+  onAnnotationClickRef.current = onAnnotationClick
+  const [unplacedIds, setUnplacedIds] = useState<string[]>([])
+  const citationSeqRef = useRef(0)
+  const onCursorRef = useRef(onCursor)
+  onCursorRef.current = onCursor
+  const speechSeqRef = useRef(0)
+  const speechWaitRef = useRef<{ id: number; resolve: (p: ReaderPassage | null) => void } | null>(null)
   const saveTimerRef = useRef<number | undefined>(undefined)
   const readerKeyRef = useRef<(m: Extract<ReaderMessage, { type: 'key' }>) => void>(() => {})
 
@@ -204,6 +264,59 @@ export function FoliateEpubView({ filePath, fileName, rootDir, onClose, onGoBack
           // http(s) in the system browser and denies everything else.
           window.open(m.url, '_blank')
           break
+        case 'selection': {
+          // The rect is in the reader page's coordinates; the toolbar lives in
+          // the app window, so offset it by where the frame sits.
+          const frame = frameRef.current?.getBoundingClientRect()
+          if (!frame) break
+          const left = frame.left + m.rect.x
+          const top = frame.top + m.rect.y
+          onSelectionRef.current?.({
+            locator: m.locator,
+            rect: { left, top, bottom: top + m.rect.height, width: m.rect.width },
+            clear: () => send({ type: 'clear-selection' }),
+          })
+          break
+        }
+        case 'selection-cleared':
+          onSelectionRef.current?.(null)
+          break
+        case 'pointer-down':
+          // Stand in for the click the app document never saw, so anything
+          // that closes on an outside press closes for a press in the book.
+          frameRef.current?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+          break
+        case 'annotation-click': {
+          const frame = frameRef.current?.getBoundingClientRect()
+          if (frame) onAnnotationClickRef.current?.(m.id, frame.left + m.rect.x, frame.top + m.rect.y + m.rect.height)
+          break
+        }
+        case 'placement':
+          setUnplacedIds(m.unplaced)
+          break
+        case 'cursor': {
+          if (!m.active) { onCursorRef.current?.(null); break }
+          const frame = frameRef.current?.getBoundingClientRect()
+          const rect = frame && m.rect
+            ? { left: frame.left + m.rect.x, top: frame.top + m.rect.y, right: frame.left + m.rect.x + m.rect.width, bottom: frame.top + m.rect.y + m.rect.height }
+            : undefined
+          onCursorRef.current?.({ blocks: m.blocks, locator: m.locator, rect })
+          break
+        }
+        case 'speech-passage': {
+          const waiting = speechWaitRef.current
+          if (!waiting || waiting.id !== m.requestId) break
+          speechWaitRef.current = null
+          waiting.resolve(m.end ? null : { text: m.text, nextText: m.nextText, index: m.index, total: m.total })
+          break
+        }
+        case 'located':
+          // Only citations ask to be told; the reader has already opened the
+          // chapter the passage was cited from.
+          if (m.requestId === citationSeqRef.current && !m.found) {
+            showToast('Passage not found', 'Opened the chapter it was cited from.')
+          }
+          break
         case 'search-results':
           if (m.requestId !== searchSeqRef.current) break
           if (m.items.length) setHits((prev) => [...prev, ...m.items])
@@ -222,6 +335,76 @@ export function FoliateEpubView({ filePath, fileName, rootDir, onClose, onGoBack
     const l = lastLocatorRef.current
     if (l) persist({ locator: serializeLocator(l) })
   }, [persist])
+
+  // --- the book's controls, for keyboard reading and read-aloud -------------
+  useEffect(() => {
+    if (!apiRef) return
+    const api: ReaderApi = {
+      cursorMove: (delta, extend) => send({ type: 'cursor', op: 'move', delta, extend }),
+      cursorClear: () => send({ type: 'cursor', op: 'clear' }),
+      cursorTint: (visible) => send({ type: 'cursor', op: visible ? 'show' : 'hide' }),
+      speechPassage: (op) => new Promise<ReaderPassage | null>((resolve) => {
+        // A newer request supersedes one still waiting.
+        speechWaitRef.current?.resolve(null)
+        const id = ++speechSeqRef.current
+        speechWaitRef.current = { id, resolve }
+        send({ type: 'speech', op, requestId: id })
+        // Opening the next chapter can take a moment; never wait for ever.
+        window.setTimeout(() => {
+          if (speechWaitRef.current?.id === id) { speechWaitRef.current = null; resolve(null) }
+        }, 20000)
+      }),
+      speechWord: (start, end) => send({ type: 'speech-word', start, end }),
+      speechStop: () => {
+        speechWaitRef.current?.resolve(null)
+        speechWaitRef.current = null
+        send({ type: 'speech', op: 'stop' })
+      },
+    }
+    apiRef.current = status === 'ready' ? api : null
+    return () => { apiRef.current = null }
+  }, [apiRef, send, status])
+
+  // --- citations: go to the cited passage once the book is ready ------------
+  useEffect(() => {
+    if (status !== 'ready' || !citation) return
+    if (citation.requestId === citationSeqRef.current) return
+    if (citation.locator.docHash !== docHashRef.current) return // a citation into another book
+    citationSeqRef.current = citation.requestId
+    // The app records history for a citation click itself, so the reader
+    // must not record the same jump again.
+    send({ type: 'goTo', locator: citation.locator, flash: true, silent: true, requestId: citation.requestId })
+  }, [citation, status, send])
+
+  // --- highlights: the sidecar's annotations, drawn by the reader -----------
+  // Re-sent whenever the sidecar changes (a new highlight, a colour or note
+  // edit, an agent's `proread notes add`), so the book never needs reopening.
+  const paintItems = useMemo<PaintItem[]>(() => {
+    const hash = docHashRef.current
+    return (annotations ?? [])
+      .map((a, i) => ({ a, i }))
+      .filter(({ a }) => !a.region && a.quote.trim())
+      .map(({ a, i }) => {
+        const locator = fromAnnotation(hash, a)
+        if (!locator.href && a.cite?.blockId) {
+          const href = hrefForBlock?.(a.cite.blockId)
+          if (href) locator.href = href
+        }
+        return { id: paintId(a, i), color: colorFor(a.color), locator }
+      })
+    // status: docHashRef is set by the time the book is ready.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [annotations, hrefForBlock, status])
+
+  useEffect(() => {
+    if (status === 'ready') send({ type: 'paint', annotations: paintItems })
+  }, [paintItems, status, send])
+
+  const unplaced = useMemo(() => {
+    if (!unplacedIds.length) return []
+    const ids = new Set(unplacedIds)
+    return (annotations ?? []).filter((a, i) => ids.has(paintId(a, i)))
+  }, [annotations, unplacedIds])
 
   // --- prefs follow the theme, text size and flow ---------------------------
   useEffect(() => {
@@ -298,7 +481,9 @@ export function FoliateEpubView({ filePath, fileName, rootDir, onClose, onGoBack
     if (mod && m.key === '-') return changeFont(-1)
     if (mod && m.key === '0') return changeFont(0)
     if (mod && m.key.toLowerCase() === 'f' && !m.shift) return openSearch()
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: m.key, metaKey: m.meta, ctrlKey: m.ctrl, shiftKey: m.shift, altKey: m.alt, bubbles: true, cancelable: true }))
+    // Dispatched on the document so capture-phase listeners there (the
+    // selection toolbar's H / N) see it as well as window-level shortcuts.
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: m.key, metaKey: m.meta, ctrlKey: m.ctrl, shiftKey: m.shift, altKey: m.alt, bubbles: true, cancelable: true }))
   }, [changeFont, openSearch])
   readerKeyRef.current = handleReaderKey
 
@@ -339,6 +524,7 @@ export function FoliateEpubView({ filePath, fileName, rootDir, onClose, onGoBack
           <span className="text-sm font-medium truncate" data-testid="epub-chapter-title">{title}</span>
         </div>
         <div className="no-drag flex items-center gap-1">
+          <UnplacedHighlights items={unplaced} onOpen={onAnnotationClick} />
           {status === 'ready' && (
             <span className="text-xs text-muted-foreground tabular-nums px-1" data-testid="epub-progress" title="Progress through the book">{percent}%</span>
           )}

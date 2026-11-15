@@ -4,7 +4,7 @@
 // behaviour (toString, boundaries across elements) is exercised in Chromium by
 // the e2e scripts — the test DOM's Range is not faithful enough to assert on.
 import { describe, it, expect } from 'vitest'
-import { textIndex, findOffsets, containsQuote, pointAt } from './locate'
+import { textIndex, findOffsets, containsQuote, pointAt, quoteHead } from './locate'
 
 const doc = (body: string): Document => new DOMParser().parseFromString(`<html><head><title>T</title><style>p{}</style></head><body>${body}</body></html>`, 'text/html')
 const found = (d: Document, quote: Parameters<typeof findOffsets>[1]): string | null => {
@@ -81,5 +81,28 @@ describe('pointAt', () => {
     // ...and the end of the whole text clamps to the last node.
     expect(pointAt(idx, 99, true)!.node.data).toBe('three four')
     expect(pointAt(idx, 99, true)!.offset).toBe(10)
+  })
+})
+
+describe('quoteHead', () => {
+  const long = 'The harbour master kept a ledger of every vessel that came in after dark, and of the lanterns each one showed.'
+
+  it('gives the opening words of a long quote', () => {
+    expect(quoteHead({ exact: long })).toEqual({ exact: 'The harbour master kept a ledger of every vessel that came in' })
+  })
+
+  it('keeps the prefix (it still precedes the opening words) and drops the suffix', () => {
+    expect(quoteHead({ exact: long, prefix: 'Before. ', suffix: ' After.' })).toEqual({ exact: 'The harbour master kept a ledger of every vessel that came in', prefix: 'Before. ' })
+  })
+
+  it('does not shorten a quote that is already short', () => {
+    expect(quoteHead({ exact: 'Only a dozen or so words here, nothing to shorten at all really.' })).toBeNull()
+  })
+
+  it('finds a passage whose index text disagrees with the book in the middle', () => {
+    // The book has a note marker the index dropped.
+    const d = doc(`<p>Earlier text.</p><p>The harbour master kept a ledger of every vessel that came in after dark,<sup>12</sup> and of the lanterns each one showed.</p>`)
+    expect(found(d, { exact: long })).toBeNull()
+    expect(found(d, quoteHead({ exact: long })!)).toBe('The harbour master kept a ledger of every vessel that came in')
   })
 })

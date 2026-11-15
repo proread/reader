@@ -131,6 +131,7 @@ interface ElectronAPI {
     docPath: string; blockId: string; quote: string; note?: string
     tags?: string[]; color?: string; section?: string; ai?: boolean
     region?: { page: number; bbox: [number, number, number, number] }
+    locator?: { href?: string; cfi?: string; prefix?: string; suffix?: string }
   }) => Promise<{ ok: boolean; id?: string; file?: string; error?: string }>
   annotationUpdate: (docPath: string, id: string, patch: { note?: string; tags?: string[]; color?: string }) => Promise<{ ok: boolean; error?: string }>
   annotationDelete: (docPath: string, id: string) => Promise<{ ok: boolean; error?: string }>

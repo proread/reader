@@ -1348,11 +1348,21 @@ ipcMain.handle('index:resolve-cite', async (_event, rootDir: string, hash: strin
     }
     // For EPUB/HTML/YouTube blocks, include chapter/div info
     if (documentType === 'epub' || documentType === 'html' || documentType === 'youtube') {
+      // The book's own path for the chapter this block was indexed from, so
+      // the reader can look for the passage in the right chapter first.
+      let href: string | undefined
+      try {
+        const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8'))
+        const chunk = Array.isArray(meta.chunks) ? meta.chunks.find((c: any) => c?.filename === block.chunkFile) : undefined
+        if (typeof chunk?.original_source === 'string') href = chunk.original_source
+      } catch { /* no metadata: the quote alone still finds it */ }
       return {
         documentType,
         chapter: block.chapter,
         chunkFile: block.chunkFile,
         divId: block.divId,
+        blockId: block.blockId,
+        href,
         text: block.text,
         filePath,
       }

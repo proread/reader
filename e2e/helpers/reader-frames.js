@@ -75,4 +75,17 @@ function userDataWithFoliate(extra = {}) {
   return dir
 }
 
-module.exports = { readerFrame, sectionFrames, waitForSection, visibleText, userDataWithFoliate, sleep }
+/**
+ * Close the app and make sure its process is gone. close() can hang (and an
+ * instance that lingers keeps later launches from opening a window), so it is
+ * given a few seconds and then the process is killed.
+ */
+async function shutdown(app) {
+  if (!app) return
+  let proc = null
+  try { proc = app.process() } catch { /* already gone */ }
+  await Promise.race([app.close().catch(() => {}), sleep(6000)])
+  try { if (proc && proc.exitCode === null) proc.kill('SIGKILL') } catch { /* already gone */ }
+}
+
+module.exports = { readerFrame, sectionFrames, waitForSection, visibleText, userDataWithFoliate, sleep, shutdown }

@@ -478,7 +478,7 @@ function onSectionLoad(doc: Document, index: number): void {
   // Keys pressed while focus is inside the book never reach the app window,
   // so forward the app's shortcuts (and only those).
   doc.addEventListener('keydown', (e) => forwardKey(e))
-  // A two-finger swipe (or scroll) turns one page per gesture.
+  // A two-finger sideways swipe turns one page per gesture.
   doc.addEventListener('wheel', onWheel, { passive: false })
 
   // Tell the app when the reader has selected text (it shows the toolbar and
@@ -561,12 +561,12 @@ function onWheel(e: WheelEvent): void {
   // Never let the wheel scroll the strip of columns natively: it would leave
   // the book half a page over.
   e.preventDefault()
-  // Line- and page-based deltas (a mouse wheel) count as a full gesture.
+  // Only a sideways swipe turns the page; vertical scrolling does nothing.
+  // Line- and page-based deltas (a tilt wheel) count as a full gesture.
   const scale = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 800 : 1
   const t = pager.feed(e.deltaX * scale, e.deltaY * scale, e.timeStamp || performance.now())
   if (!t) return
-  const rtl = book?.dir === 'rtl' && Math.abs(e.deltaX) > Math.abs(e.deltaY)
-  void turn(rtl ? (t === 'next' ? 'prev' : 'next') : t)
+  void turn(book?.dir === 'rtl' ? (t === 'next' ? 'prev' : 'next') : t)
 }
 
 // The arrows that appear at either margin when the pointer is near it.

@@ -22,9 +22,13 @@ describe('WheelPager', () => {
     expect(gesture(new WheelPager(), 40, -25, 0, 0)).toEqual(['prev'])
   })
 
-  it('scrolling down turns forward, scrolling up turns back', () => {
-    expect(gesture(new WheelPager(), 30, 0, 20, 0)).toEqual(['next'])
-    expect(gesture(new WheelPager(), 30, 0, -20, 0)).toEqual(['prev'])
+  it('scrolling up or down never turns the page, as in Books', () => {
+    expect(gesture(new WheelPager(), 60, 0, 30, 0)).toEqual([])
+    expect(gesture(new WheelPager(), 60, 0, -30, 0)).toEqual([])
+  })
+
+  it('a vertical scroll that drifts sideways does not turn either', () => {
+    expect(gesture(new WheelPager(), 60, 4, 30, 0)).toEqual([])
   })
 
   it('a small nudge does not turn the page', () => {
@@ -43,7 +47,7 @@ describe('WheelPager', () => {
     expect(gesture(new WheelPager(), 200, 30, 0, 0, 100)).toEqual(['next'])
   })
 
-  it('the larger axis decides the direction of a diagonal swipe', () => {
+  it('a mostly sideways swipe turns even with some vertical drift', () => {
     expect(gesture(new WheelPager(), 10, -40, 15, 0)).toEqual(['prev'])
   })
 

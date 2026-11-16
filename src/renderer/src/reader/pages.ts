@@ -6,9 +6,8 @@
  * swipe on the trackpad, or by clicking the arrow that appears at either
  * margin. Option-Left / Option-Right go to the previous / next chapter.
  *
- * Scrolling vertically on the trackpad also turns the page. Books on the Mac
- * documents only the sideways swipe; scrolling down doing nothing at all was
- * the confusing part of having two modes, so here it turns forward too.
+ * As in Books, only a sideways swipe turns the page. Scrolling up or down
+ * does nothing: there is no vertical scrolling in a paged book.
  */
 
 export type Turn = 'next' | 'prev'
@@ -23,9 +22,9 @@ export const WHEEL_QUIET_MS = 260
  *
  * macOS keeps sending wheel events for up to a second of momentum after the
  * fingers lift, so counting events (or distance) would flip several pages per
- * swipe. Instead: add up the movement on the gesture's main axis until it
- * passes the threshold, turn once, then ignore everything until the events
- * stop for a moment.
+ * swipe. Instead: add up the sideways movement until it passes the
+ * threshold, turn once, then ignore everything until the events stop for a
+ * moment. A gesture that is mostly vertical never turns.
  */
 export class WheelPager {
   #sumX = 0
@@ -48,11 +47,11 @@ export class WheelPager {
     if (this.#spent) return null
     this.#sumX += dx
     this.#sumY += dy
-    const horizontal = Math.abs(this.#sumX) >= Math.abs(this.#sumY)
-    const travel = horizontal ? this.#sumX : this.#sumY
-    if (Math.abs(travel) < WHEEL_THRESHOLD) return null
+    // Sideways only, and only when the gesture is more sideways than vertical
+    // (a vertical scroll always drifts a little to one side).
+    if (Math.abs(this.#sumX) < WHEEL_THRESHOLD || Math.abs(this.#sumX) <= Math.abs(this.#sumY)) return null
     this.#spent = true
-    return travel > 0 ? 'next' : 'prev'
+    return this.#sumX > 0 ? 'next' : 'prev'
   }
 }
 

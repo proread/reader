@@ -2,8 +2,8 @@
 //
 // One mode: pages. Two side by side in a wide window, one in a narrow one.
 // Arrow keys / Page Up / Page Down / Space turn the page, Option-arrows change
-// chapter, a two-finger swipe or scroll turns exactly one page per gesture,
-// pinch doesn't turn, the arrows at the margins turn, the note card scrolls
+// chapter, a two-finger sideways swipe turns exactly one page per gesture,
+// vertical scrolling and pinch do nothing, the arrows at the margins turn, the note card scrolls
 // itself, and a book last read in the old scrolling mode opens in pages.
 //
 // Run after `npx electron-vite build`:  node e2e/epub-foliate-pages.js
@@ -200,21 +200,24 @@ async function main() {
     await burst(30, 0)
     let turns = await turnsDuring(page, at, 1500)
     assert.equal(turns.size, 1, `a sideways swipe turns exactly one page (saw ${turns.size})`)
+    const forward = await where(page)
+    await sleep(400)
+    await burst(-30, 0)
+    const back = await waitMove(page, forward, 'swipe the other way')
+    assert.ok(back.fraction < forward.fraction, 'a swipe the other way turns back')
+    await sleep(500)
+    // As in Books, scrolling up or down does nothing.
     at = await where(page)
     await burst(0, 30)
-    turns = await turnsDuring(page, at, 1500)
-    assert.equal(turns.size, 1, `scrolling down turns exactly one page (saw ${turns.size})`)
-    const forward = await where(page)
+    await staysPut(page, at, 'scrolling down does not turn the page')
     await burst(0, -30)
-    const back = await waitMove(page, forward, 'scroll up')
-    assert.ok(back.fraction < forward.fraction, 'scrolling up turns back')
-    await sleep(400)
+    await staysPut(page, at, 'scrolling up does not turn the page')
     at = await where(page)
     await page.keyboard.down('Control')
     await burst(0, 40)
     await page.keyboard.up('Control')
     await staysPut(page, at, 'a pinch (ctrl + wheel) does not turn the page')
-    console.log('5. a swipe or scroll turns exactly one page; pinch does not')
+    console.log('5. a sideways swipe turns exactly one page; vertical scrolling and pinch do nothing')
 
     // ---- 6. The arrows at the margins ------------------------------------------
     at = await where(page)

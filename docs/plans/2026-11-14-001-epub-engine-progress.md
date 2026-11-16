@@ -295,3 +295,21 @@ where the implementation departed from the plan's details.
   test.
 - Known pre-existing failures, unrelated and untouched: `moved-file-citation`,
   `pdf-toolbar-responsive`, `pdf-toolbar-not-clipped`.
+
+## After the plan: pages only, like Books on the Mac (2026-11-16)
+
+- At the user's request the scroll mode and its toggle are gone. A book is
+  always pages: two side by side when the view is wide, one when it isn't.
+  Arrow keys / Page Up / Page Down / Space turn pages, Option-arrows change
+  chapter, a two-finger sideways swipe turns exactly one page per gesture,
+  and an arrow appears at either margin to click. Vertical scrolling does
+  nothing, as in Books. Details in `src/renderer/src/reader/pages.ts`;
+  tests in `pages.test.ts` and `e2e/epub-foliate-pages.js`.
+- Two vendored-engine patches came out of it (both in `VENDORED.md`): a click
+  on an in-chapter link no longer scrolls back to the focused link, and an
+  empty anchor at a page break lands on the page with the text after it.
+- Scorecard re-run on this build: gate pass. One soft spot it shows, not
+  gated because the classic viewer had no text-size control: on 3 of 20
+  books the passage being read moved off the page after a text-size change
+  (the page keeps its first line, but text further down can move to the next
+  page).

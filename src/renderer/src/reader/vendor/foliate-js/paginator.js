@@ -52,6 +52,29 @@ const uncollapse = range => {
     return range
 }
 
+// Proread patch (see VENDORED.md): where an anchor is, for paging. An element
+// with no box of its own (an empty <a id>, a page-break marker) reports a
+// zero-size rect at the end of the text before it. When that text ends a
+// page, the target would be placed on the previous page. Use the first
+// character of the text that follows it instead.
+const visibleAnchor = anchor => {
+    if (anchor?.nodeType !== 1) return anchor
+    if (Array.from(anchor.getClientRects()).some(r => r.width > 0 && r.height > 0)) return anchor
+    const doc = anchor.ownerDocument
+    if (!doc?.body) return anchor
+    const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT)
+    walker.currentNode = anchor
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const i = node.data.search(/\S/)
+        if (i === -1) continue
+        const range = doc.createRange()
+        range.setStart(node, i)
+        range.setEnd(node, i + 1)
+        return range.getClientRects().length ? range : anchor
+    }
+    return anchor
+}
+
 const makeRange = (doc, node, start, end = start) => {
     const range = doc.createRange()
     range.setStart(node, start)
@@ -614,7 +637,13 @@ export class Paginator extends HTMLElement {
                     this.#scrollToAnchor(selRange)
                 }
             })
-            doc.addEventListener('focusin', e => this.scrolled ? null :
+            // Proread patch (see VENDORED.md): only focus that arrives from the
+            // keyboard (Tab) brings its element into view. A click focuses the
+            // link it lands on; scrolling back to that link would undo the
+            // jump the click just made to a target on another page.
+            let lastPointerDown = -Infinity
+            doc.addEventListener('pointerdown', () => lastPointerDown = performance.now(), true)
+            doc.addEventListener('focusin', e => this.scrolled || performance.now() - lastPointerDown < 1000 ? null :
                 // NOTE: `requestAnimationFrame` is needed in WebKit
                 requestAnimationFrame(() => this.#scrollToAnchor(e.target)))
         })
@@ -923,7 +952,7 @@ export class Paginator extends HTMLElement {
     }
     async #scrollToAnchor(anchor, reason = 'anchor') {
         this.#anchor = anchor
-        const rects = uncollapse(anchor)?.getClientRects?.()
+        const rects = uncollapse(visibleAnchor(anchor))?.getClientRects?.()
         // if anchor is an element or a range
         if (rects) {
             // when the start of the range is immediately after a hyphen in the

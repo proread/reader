@@ -11,6 +11,7 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const assert = require('node:assert/strict')
+const JSZip = require('jszip')
 const { _electron: electron } = require('playwright')
 const { readerFrame, waitForSection, freshUserData, sleep, shutdown } = require('./helpers/reader-frames')
 
@@ -88,9 +89,29 @@ const columns = (page) => readerFrame(page).evaluate(() => {
   return { groups, w: innerWidth, lefts: [...new Set(lefts.map(Math.round))].slice(0, 40) }
 }).then((r) => { if (process.env.DBG) console.log('DBG', JSON.stringify(r)); return r.groups })
 
+/** A one-chapter book with links to targets many pages on in the same chapter. */
+async function buildLinkBook(file) {
+  const para = (n) => `<p>Filler paragraph ${n}. It is long enough to take up a few lines of the page so that the chapter runs to many pages and a link has somewhere far to go.</p>`
+  const body = `<h1>Links</h1><p>Start. <a id="to-far" href="#far">Jump to the far heading</a> and <a id="to-empty" href="#empty">jump to the empty anchor</a>.</p>
+${Array.from({ length: 60 }, (_, i) => para(i + 1)).join('\n')}
+<h2 id="far">The far heading</h2><p>Text under the far heading, unique words: saffron lighthouse.</p>
+${Array.from({ length: 40 }, (_, i) => para(i + 100)).join('\n')}
+<p>Before the anchor.</p><a id="empty"></a><p>Text after the empty anchor, unique words: cobalt orchard.</p>
+${Array.from({ length: 10 }, (_, i) => para(i + 200)).join('\n')}`
+  const zip = new JSZip()
+  zip.file('mimetype', 'application/epub+zip', { compression: 'STORE' })
+  zip.file('META-INF/container.xml', '<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>')
+  zip.file('OEBPS/content.opf', '<?xml version="1.0" encoding="utf-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">urn:uuid:links-e2e</dc:identifier><dc:title>Links</dc:title><dc:language>en</dc:language><meta property="dcterms:modified">2026-01-01T00:00:00Z</meta></metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>')
+  const wrap = (b) => `<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Links</title></head><body>${b}</body></html>`
+  zip.file('OEBPS/nav.xhtml', wrap('<nav epub:type="toc"><ol><li><a href="c1.xhtml">Links</a></li></ol></nav>'))
+  zip.file('OEBPS/c1.xhtml', wrap(body))
+  fs.writeFileSync(file, await zip.generateAsync({ type: 'nodebuffer' }))
+}
+
 async function main() {
   const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'proread-foliate-pages-'))
   fs.copyFileSync(path.join(SYN, 'rich-book.epub'), path.join(rootDir, 'rich-book.epub'))
+  await buildLinkBook(path.join(rootDir, 'links.epub'))
   const userData = freshUserData()
   let { app, page } = await launch(rootDir, userData)
   try {
@@ -129,6 +150,37 @@ async function main() {
       at = next
     }
     console.log('3. Right/Down/PageDown/Space go forward; Left/Up/PageUp/Shift-Space go back')
+
+    // ---- 3b. Keys work without clicking into the book first ------------------
+    // Focus in the view's own header, not in the book.
+    await page.getByTestId('epub-chapter-title').click()
+    assert.equal(await page.evaluate(() => document.activeElement?.tagName !== 'IFRAME'), true, 'focus is outside the book')
+    at = await where(page)
+    await page.keyboard.press('ArrowRight')
+    let outside = await waitMove(page, at, 'ArrowRight with focus outside the book')
+    assert.ok(outside.fraction >= at.fraction)
+    await page.keyboard.press('ArrowLeft')
+    await waitMove(page, outside, 'ArrowLeft with focus outside the book')
+    // With focus elsewhere in the app (here, a sidebar button) the arrows are not the book's.
+    await page.evaluate(() => document.querySelector('button[title="Settings"]').focus())
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('title')), 'Settings')
+    at = await where(page)
+    await page.keyboard.press('ArrowRight')
+    await staysPut(page, at, 'arrows pressed elsewhere in the app do not turn the book', 900)
+    console.log('3b. arrows turn pages with focus in the view header; not with focus elsewhere in the app')
+
+    // ---- 3c. A held-down key: turns stay in order and end somewhere sane ------
+    await ch1.locator('p').first().click({ force: true }).catch(() => {})
+    await page.getByTestId('epub-reader-frame').focus()
+    at = await where(page)
+    for (let i = 0; i < 10; i++) await page.keyboard.press('ArrowRight', { delay: 0 })
+    await sleep(2500)
+    const held = await where(page)
+    assert.ok(held.fraction > at.fraction, 'a burst of key presses moved forward')
+    await page.keyboard.press('ArrowLeft')
+    const afterHeld = await waitMove(page, held, 'ArrowLeft after a burst')
+    assert.ok(afterHeld.fraction < held.fraction, 'and the book still turns normally afterwards')
+    console.log('3c. a burst of key presses turns forward and leaves the book responsive')
 
     // ---- 4. Option-arrows change chapter --------------------------------------
     at = await where(page)
@@ -214,6 +266,23 @@ async function main() {
     await waitForSection(page, (t) => /Chapter 2: Lantern/.test(t))
     assert.equal(await readerFrame(page).evaluate(() => document.querySelector('body > foliate-view').renderer.getAttribute('flow')), 'paginated')
     console.log('8. a saved "scrolled" state opens in pages, at the saved place')
+
+    // ---- 9. A clicked link to another page of the same chapter stays there ----
+    // (A real click focuses the link; the engine used to scroll back to it.)
+    await page.getByText('links.epub', { exact: true }).first().click()
+    await page.locator('[data-testid="foliate-epub-view"][data-status="ready"]').waitFor({ state: 'visible', timeout: 30000 })
+    const links = await waitForSection(page, (t) => /Jump to the far heading/.test(t))
+    const pageShows = async (re) => re.test(await readerFrame(page).evaluate(() => (document.querySelector('body > foliate-view').lastLocation?.range?.toString() || '').replace(/\s+/g, ' ')))
+    await links.locator('#to-far').click()
+    await sleep(1500)
+    assert.ok(await pageShows(/The far heading/), 'the page with the far heading is showing, and stays')
+    // An empty anchor that falls at a page break lands on the page with the text after it.
+    await readerFrame(page).evaluate((h) => document.querySelector('body > foliate-view').goTo(h), 'OEBPS/c1.xhtml')
+    await sleep(900)
+    await links.locator('#to-empty').click()
+    await sleep(1500)
+    assert.ok(await pageShows(/cobalt orchard/), 'an empty anchor lands on the page that shows the text after it')
+    console.log('9. a clicked in-chapter link lands on its page and stays; an empty anchor lands with its text')
 
     console.log('\nPASS epub-foliate-pages')
   } catch (err) {

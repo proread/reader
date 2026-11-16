@@ -506,8 +506,26 @@ function onSectionLoad(doc: Document, index: number): void {
   })
 }
 
+// One turn at a time: a held-down arrow key repeats faster than a page can
+// slide. While a turn is in flight only the latest request is kept.
+let turning = false
+let queued: Turn | 'next-chapter' | 'prev-chapter' | null = null
+
 /** Turn the page, or go to the next or previous chapter. */
 async function turn(t: Turn | 'next-chapter' | 'prev-chapter'): Promise<void> {
+  if (turning) { queued = t; return }
+  turning = true
+  try {
+    await turnNow(t)
+  } catch { /* a turn that fails leaves the page where it was */ } finally {
+    turning = false
+    const next = queued
+    queued = null
+    if (next) void turn(next)
+  }
+}
+
+async function turnNow(t: Turn | 'next-chapter' | 'prev-chapter'): Promise<void> {
   if (!view || !book) return
   closeNote()
   if (t === 'next') return view.next()
@@ -716,7 +734,6 @@ body > foliate-view { display: block; width: 100%; height: 100%; }
 .page-edge-right { right: 0; }
 .page-edge:hover { opacity: 0.7; }
 .page-edge svg { pointer-events: none; }
-body.no-book .page-edge { display: none; }
 `
 document.head.append(style)
 document.body.append(edgeArrow('left'), edgeArrow('right'))

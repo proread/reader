@@ -86,8 +86,11 @@ optional.
 
 An EPUB is shown as its publisher made it: the book's own layout, fonts and
 images, a table of contents with its real nesting, and footnotes that open in
-place instead of taking you away from the page. You can read by scrolling or
-page by page, change the text size (⌘+ / ⌘−), and search inside the book (⌘F).
+place instead of taking you away from the page. You read it a page at a
+time, as in Apple Books: two pages side by side when the window is wide, one
+when it isn't. Turn pages with the arrow keys or Space, a two-finger swipe, or
+the arrows that appear at the page margins; Option-← / Option-→ jump a chapter.
+Change the text size with ⌘+ / ⌘−, and search inside the book with ⌘F.
 Proread remembers where you were in each book.
 
 Press `j` to read from the keyboard: a cursor moves a paragraph at a time

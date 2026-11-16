@@ -153,9 +153,17 @@ const foliate = {
     if (await foliate.eachDoc(page, snippetVisible, { snippet: probe.targetText })) return null
     let clicked = false
     for (const f of await sectionFrames(page)) {
-      const link = f.locator(`a[href="${probe.rawHref.replace(/"/g, '\\"')}"]`).first()
+      const selector = `a[href="${probe.rawHref.replace(/"/g, '\\"')}"]`
+      const link = f.locator(selector).first()
       if (!(await link.count().catch(() => 0))) continue
-      await link.scrollIntoViewIfNeeded().catch(() => {})
+      // Turn to the page the link is on, the way the reader navigates.
+      // (Scrolling it into view inside the section would shift the columns.)
+      await readerFrame(page).evaluate(async (sel) => {
+        const v = document.querySelector('body > foliate-view')
+        const el = v.renderer.getContents()[0]?.doc.querySelector(sel)
+        if (el) await v.renderer.scrollToAnchor(el)
+      }, selector)
+      await sleep(900)
       await link.click({ timeout: 5000 })
       clicked = true
       break
@@ -163,6 +171,17 @@ const foliate = {
     if (!clicked) return 0
     await sleep(1800)
     if (await foliate.eachDoc(page, snippetVisible, { snippet: probe.targetText })) return 1
+    // With pages, the target itself can be the last thing on a page and the
+    // text after it the first thing on the next: the page showing the target
+    // element is where the link should land.
+    const targetOnPage = await readerFrame(page).evaluate((id) => {
+      const doc = document.querySelector('body > foliate-view').renderer.getContents()[0]?.doc
+      const el = doc?.getElementById(id)
+      if (!el) return false
+      const f = doc.defaultView.frameElement.getBoundingClientRect()
+      return [...el.getClientRects()].some((r) => r.width > 0 && r.height > 0 && f.left + r.right > 0 && f.left + r.left < innerWidth && f.top + r.bottom > 0 && f.top + r.top < innerHeight)
+    }, probe.fragment).catch(() => false)
+    if (targetOnPage) return 1
     // A link to a note opens the note in a card over the page: that is landing too.
     for (const f of await sectionFrames(page, 'note')) {
       try {

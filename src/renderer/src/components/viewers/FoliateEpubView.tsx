@@ -12,7 +12,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   READER_ORIGIN, READER_URL, CHANNEL, validateReaderMessage, rateLimiter,
-  type AppMessage, type ReaderPrefs, type ReaderMessage, type RelocateInfo, type TocItem, type Flow, type SearchHit, type PaintItem,
+  type AppMessage, type ReaderPrefs, type ReaderMessage, type RelocateInfo, type TocItem, type SearchHit, type PaintItem,
 } from '../../reader/bridge'
 import { parseLocator, serializeLocator, fromAnnotation, type Locator } from '../../../../shared/locator'
 import { colorFor, type Annotation } from '../../lib/annotations'
@@ -145,7 +145,6 @@ export function FoliateEpubView({ filePath, fileName, rootDir, onClose, onGoBack
   const [showToc, setShowToc] = useState(false)
   const [info, setInfo] = useState<RelocateInfo | null>(null)
   const [fontScale, setFontScale] = useState(1)
-  const [flow, setFlow] = useState<Flow>('scrolled')
   const [fixedLayout, setFixedLayout] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
   const [query, setQuery] = useState('')
@@ -164,8 +163,9 @@ export function FoliateEpubView({ filePath, fileName, rootDir, onClose, onGoBack
       selection: dark ? 'rgba(138,180,248,0.35)' : 'rgba(26,86,196,0.22)',
     },
     fontScale,
-    flow,
-  }), [dark, colors.background, colors.foreground, fontScale, flow])
+    // Always pages, as in Books on the Mac (the reader enforces it too).
+    flow: 'paginated',
+  }), [dark, colors.background, colors.foreground, fontScale])
 
   // Live values for callbacks that must not re-subscribe on every change.
   const prefsRef = useRef(prefs)
@@ -195,7 +195,7 @@ export function FoliateEpubView({ filePath, fileName, rootDir, onClose, onGoBack
     frameRef.current?.contentWindow?.postMessage({ channel: CHANNEL, ...message }, READER_ORIGIN, transfer ?? [])
   }, [])
 
-  const persist = useCallback((patch: { locator?: string; flow?: Flow; fontScale?: number; progress?: number }) => {
+  const persist = useCallback((patch: { locator?: string; fontScale?: number; progress?: number }) => {
     const hash = docHashRef.current
     if (!hash) return
     void window.electronAPI.readingStateSet(rootDir, hash, patch)
@@ -209,16 +209,14 @@ export function FoliateEpubView({ filePath, fileName, rootDir, onClose, onGoBack
       const hash = (await window.electronAPI.getFileHash(filePath)) || ''
       docHashRef.current = hash
       const saved = hash ? await window.electronAPI.readingStateGet(rootDir, hash) : {}
-      const initialFlow: Flow = saved.flow === 'paginated' ? 'paginated' : 'scrolled'
       const initialScale = typeof saved.fontScale === 'number' ? saved.fontScale : 1
-      setFlow(initialFlow)
       setFontScale(initialScale)
       // A position remembered this session (tab switch, history) wins over the
       // one saved on disk, which is where the book was last left.
       const locator = parseLocator(loadPosition(filePath)?.locator) ?? parseLocator(saved.locator)
       const bytes = await window.electronAPI.epubReadBook(filePath)
       const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
-      send({ type: 'open', bytes: buffer, docHash: hash, prefs: { ...prefsRef.current, flow: initialFlow, fontScale: initialScale }, locator }, [buffer])
+      send({ type: 'open', bytes: buffer, docHash: hash, prefs: { ...prefsRef.current, fontScale: initialScale }, locator }, [buffer])
     } catch (err) {
       setStatus('error')
       setError(String((err as Error)?.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''))
@@ -414,7 +412,7 @@ export function FoliateEpubView({ filePath, fileName, rootDir, onClose, onGoBack
     return (annotations ?? []).filter((a, i) => ids.has(paintId(a, i)))
   }, [annotations, unplacedIds])
 
-  // --- prefs follow the theme, text size and flow ---------------------------
+  // --- prefs follow the theme and text size ---------------------------------
   useEffect(() => {
     if (status === 'ready') send({ type: 'prefs', prefs })
   }, [prefs, status, send])
@@ -423,14 +421,6 @@ export function FoliateEpubView({ filePath, fileName, rootDir, onClose, onGoBack
     setFontScale((s) => {
       const next = stepFont(s, dir)
       persist({ fontScale: next })
-      return next
-    })
-  }, [persist])
-
-  const toggleFlow = useCallback(() => {
-    setFlow((f) => {
-      const next: Flow = f === 'scrolled' ? 'paginated' : 'scrolled'
-      persist({ flow: next })
       return next
     })
   }, [persist])
@@ -506,13 +496,29 @@ export function FoliateEpubView({ filePath, fileName, rootDir, onClose, onGoBack
         send({ type: 'dismiss' })
         return
       }
-      if (typing || e.metaKey || e.ctrlKey || e.altKey || !e.isTrusted) return
-      if (flow === 'paginated' && (e.key === 'ArrowRight' || e.key === 'PageDown')) send({ type: 'next' })
-      if (flow === 'paginated' && (e.key === 'ArrowLeft' || e.key === 'PageUp')) send({ type: 'prev' })
+      // (Keys re-dispatched from the book are untrusted: it already acted on them.)
+      if (typing || !e.isTrusted) return
+      // Page keys while focus is in this view's own chrome (or nowhere in
+      // particular), so the arrows work without first clicking into the
+      // book. Focus elsewhere (file tree, terminal, another pane) keeps the
+      // keys for that place. Keys pressed inside the book are handled there.
+      const active = document.activeElement as HTMLElement | null
+      // (The pane that holds this view is itself focusable: focus on it, or
+      // on anything inside this view, counts.)
+      const root = rootRef.current
+      if (active && active !== document.body && root && !root.contains(active) && active !== root.parentElement) return
+      // Lists and the search box use the arrows themselves.
+      if (active?.closest('[data-testid="epub-toc"], [data-testid="epub-search"]')) return
+      // Space and the arrows on a focused button belong to the button.
+      if (active?.closest('button') && e.key === ' ') return
+      const turn = keyTurn(e, rtlRef.current)
+      if (!turn) return
+      e.preventDefault()
+      send({ type: turn })
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [flow, searchOpen, showToc, closeSearch, send])
+  }, [searchOpen, showToc, closeSearch, send])
 
   const percent = info ? Math.round(info.fraction * 100) : 0
   const title = info?.tocLabel || fileName

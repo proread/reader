@@ -19,10 +19,12 @@ scrolling across chapters) is contained to the reader folder.
 
 ## Local patches
 
-One upstream file is modified:
+One upstream file is modified, in three places:
 
 | File | Change |
 |---|---|
+| `paginator.js` | `focusin` scrolls the focused element into view only when focus did not come from a pointer press in the last second. A click on an in-chapter link focuses the link; upstream then scrolled back to it on the next frame, undoing the jump whenever the target was on a different page. Keyboard (Tab) focus still scrolls. |
+| `paginator.js` | `visibleAnchor()`: when the anchor to scroll to is an element with no box of its own (an empty `<a id>`, a page-break marker), the first character of the text after it is used to pick the page. Upstream used the element's zero-size rect, which sits at the end of the preceding text and so on the previous page when that text ends a page. |
 | `paginator.js` | `Paginator.render` returns early when the section document has no `documentElement`/`body` yet. A `ResizeObserver` callback (for example when the contents panel opens) can fire while the next section is still loading, and upstream then throws (`Cannot destructure property 'style' of 'el' as it is null`, or `Cannot read properties of null (reading 'createTreeWalker')`). |
 
 Added files:

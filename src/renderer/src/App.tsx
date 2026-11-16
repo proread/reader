@@ -2817,47 +2817,41 @@ export default function App() {
   }, [handleFileSelect, handleCitationClick])
 
   // --- Resize logic ---
-  const handleLeftResize = useCallback((e: React.MouseEvent) => {
+  // A panel-edge drag follows the pointer across the whole window. Embedded
+  // frames (the EPUB reader, the browser viewer) receive mouse events of their
+  // own, so while the pointer is over one the app sees no moves and no
+  // release: the panel stops following and the drag sticks. For the length of
+  // the drag, frames don't take the pointer (see .panel-resizing in globals.css).
+  const startPanelDrag = useCallback((e: React.MouseEvent, onMove: (dx: number) => void) => {
     e.preventDefault()
     const startX = e.clientX
-    const startWidth = leftWidth
-
-    const onMove = (ev: MouseEvent) => {
-      const newWidth = Math.max(150, Math.min(500, startWidth + (ev.clientX - startX)))
-      setLeftWidth(newWidth)
-    }
-    const onUp = () => {
-      document.removeEventListener('mousemove', onMove)
-      document.removeEventListener('mouseup', onUp)
+    const move = (ev: MouseEvent) => onMove(ev.clientX - startX)
+    const end = () => {
+      document.removeEventListener('mousemove', move)
+      document.removeEventListener('mouseup', end)
+      window.removeEventListener('blur', end)
+      document.body.classList.remove('panel-resizing')
       document.body.style.cursor = ''
       document.body.style.userSelect = ''
     }
-    document.addEventListener('mousemove', onMove)
-    document.addEventListener('mouseup', onUp)
+    document.addEventListener('mousemove', move)
+    document.addEventListener('mouseup', end)
+    // Letting go outside the window (or switching apps) ends the drag too.
+    window.addEventListener('blur', end)
+    document.body.classList.add('panel-resizing')
     document.body.style.cursor = 'col-resize'
     document.body.style.userSelect = 'none'
-  }, [leftWidth])
+  }, [])
+
+  const handleLeftResize = useCallback((e: React.MouseEvent) => {
+    const startWidth = leftWidth
+    startPanelDrag(e, (dx) => setLeftWidth(Math.max(150, Math.min(500, startWidth + dx))))
+  }, [leftWidth, startPanelDrag])
 
   const handleRightResize = useCallback((e: React.MouseEvent) => {
-    e.preventDefault()
-    const startX = e.clientX
     const startWidth = rightWidth
-
-    const onMove = (ev: MouseEvent) => {
-      const newWidth = Math.max(300, Math.min(window.innerWidth - 200, startWidth - (ev.clientX - startX)))
-      setRightWidth(newWidth)
-    }
-    const onUp = () => {
-      document.removeEventListener('mousemove', onMove)
-      document.removeEventListener('mouseup', onUp)
-      document.body.style.cursor = ''
-      document.body.style.userSelect = ''
-    }
-    document.addEventListener('mousemove', onMove)
-    document.addEventListener('mouseup', onUp)
-    document.body.style.cursor = 'col-resize'
-    document.body.style.userSelect = 'none'
-  }, [rightWidth])
+    startPanelDrag(e, (dx) => setRightWidth(Math.max(300, Math.min(window.innerWidth - 200, startWidth - dx))))
+  }, [rightWidth, startPanelDrag])
 
   // Top-bar ingredients. Normal mode composes them into one full-width bar;
   // with tabs.autoHide the sidebar and terminal keep their header rows
@@ -3236,6 +3230,7 @@ export default function App() {
           <div
             className={`w-1 cursor-col-resize hover:bg-primary/20 transition-colors shrink-0 zen-fadeable${panelsFaded ? ' zen-faded' : ''}`}
             onMouseDown={handleLeftResize}
+            data-testid="left-panel-resize"
           />
         </>
       )}
@@ -3483,6 +3478,7 @@ export default function App() {
         <div
           className={`w-1 cursor-col-resize hover:bg-primary/20 transition-colors shrink-0 zen-fadeable${panelsFaded ? ' zen-faded' : ''}`}
           onMouseDown={handleRightResize}
+          data-testid="right-panel-resize"
         />
       )}
 

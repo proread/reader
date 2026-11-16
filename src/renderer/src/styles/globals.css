@@ -325,3 +325,10 @@ body {
   background: color-mix(in srgb, var(--primary) 24%, transparent);
   transform: scale(0.9);
 }
+
+/* While a panel edge is being dragged, embedded frames (EPUB reader, browser
+   viewer) must not take the pointer, or the drag loses track of it. */
+body.panel-resizing iframe,
+body.panel-resizing webview {
+  pointer-events: none !important;
+}

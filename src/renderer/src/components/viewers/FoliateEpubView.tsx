@@ -18,6 +18,7 @@ import { parseLocator, serializeLocator, fromAnnotation, type Locator } from '..
 import { colorFor, type Annotation } from '../../lib/annotations'
 import { UnplacedHighlights } from '../UnplacedHighlights'
 import { showToast } from '../../lib/toast'
+import { keyTurn } from '../../reader/pages'
 import { savePosition, loadPosition } from '../../lib/scroll-memory'
 import { useAppIsDark } from '../../lib/app-theme'
 
@@ -135,6 +136,9 @@ function TocList({ items, depth, currentHref, onPick }: { items: TocItem[]; dept
 
 export function FoliateEpubView({ filePath, fileName, rootDir, onClose, onGoBack, canGoBack, onToggleNotes, onToggleSpeech, onJump, navSeq, citation, annotations, hrefForBlock, onSelection, onAnnotationClick, onCursor, apiRef }: FoliateEpubViewProps) {
   const frameRef = useRef<HTMLIFrameElement>(null)
+  const rootRef = useRef<HTMLDivElement>(null)
+  // Whether the open book reads right to left (arrow keys swap, as on paper).
+  const rtlRef = useRef(false)
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   const [error, setError] = useState('')
   const [toc, setToc] = useState<TocItem[]>([])
@@ -237,6 +241,7 @@ export function FoliateEpubView({ filePath, fileName, rootDir, onClose, onGoBack
         case 'ready':
           setToc(m.toc)
           setFixedLayout(m.fixedLayout)
+          rtlRef.current = m.rtl
           setStatus('ready')
           break
         case 'error':
@@ -514,6 +519,7 @@ export function FoliateEpubView({ filePath, fileName, rootDir, onClose, onGoBack
 
   return (
     <div
+      ref={rootRef}
       className="h-full flex flex-col"
       data-testid="foliate-epub-view"
       data-status={status}
@@ -548,13 +554,6 @@ export function FoliateEpubView({ filePath, fileName, rootDir, onClose, onGoBack
               <button onClick={() => changeFont(1)} className={btn} title="Larger text (⌘+)" data-testid="epub-font-larger">
                 <span className="text-[15px] font-medium leading-none px-0.5">A</span>
               </button>
-              <button onClick={toggleFlow} className={btn} title={flow === 'scrolled' ? 'Switch to pages' : 'Switch to scrolling'} data-testid="epub-flow-toggle" data-flow={flow}>
-                {flow === 'scrolled' ? (
-                  <svg {...iconProps}><rect x="3" y="4" width="8" height="16" rx="1" /><rect x="13" y="4" width="8" height="16" rx="1" /></svg>
-                ) : (
-                  <svg {...iconProps}><rect x="6" y="3" width="12" height="18" rx="1" /><line x1="9" y1="8" x2="15" y2="8" /><line x1="9" y1="12" x2="15" y2="12" /><line x1="9" y1="16" x2="15" y2="16" /></svg>
-                )}
-              </button>
             </>
           )}
           {onToggleSpeech && (
@@ -567,12 +566,6 @@ export function FoliateEpubView({ filePath, fileName, rootDir, onClose, onGoBack
               <svg {...iconProps}><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><polyline points="14 2 14 8 20 8" /><line x1="16" y1="13" x2="8" y2="13" /><line x1="16" y1="17" x2="8" y2="17" /></svg>
             </button>
           )}
-          <button onClick={() => send({ type: 'prev' })} className={btn} title={flow === 'paginated' ? 'Previous page' : 'Back a screen'} data-testid="epub-prev">
-            <svg {...iconProps}><polyline points="15 18 9 12 15 6" /></svg>
-          </button>
-          <button onClick={() => send({ type: 'next' })} className={btn} title={flow === 'paginated' ? 'Next page' : 'Forward a screen'} data-testid="epub-next">
-            <svg {...iconProps}><polyline points="9 18 15 12 9 6" /></svg>
-          </button>
           {onClose && (
             <button onClick={onClose} className={btn} title="Close">
               <svg {...iconProps}><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg>

@@ -19,6 +19,7 @@ import { TOCProgress } from './vendor/foliate-js/progress.js'
 import { FootnoteHandler, type FootnoteRenderDetail } from './vendor/foliate-js/footnotes.js'
 import { AnnotationLayer, rectInPage } from './annotations'
 import { BlockCursor } from './cursor'
+import { WheelPager, keyTurn, type Turn } from './pages'
 import { SpeechReader } from './speech'
 import { CHANNEL, MAX_SEARCH_HITS, cleanPaintItems, cleanPrefs, cleanLocator, isForwardableKey, type ReaderPrefs, type ReaderMessage, type SearchHit, type TocItem } from './bridge'
 import { textIndex, findInIndex, containsQuote, rangeMatchesQuote, quoteHead } from './locate'
@@ -172,6 +173,7 @@ async function open(bytes: ArrayBuffer, hash: string, initial: Locator | null): 
     author: text(book.metadata?.author),
     language: text(book.metadata?.language),
     fixedLayout: view.isFixedLayout,
+    rtl: book.dir === 'rtl',
     toc: tocOf(book.toc),
     sectionCount: book.sections.length,
   })
@@ -201,24 +203,24 @@ function applyPrefs(): void {
   // Setting an attribute re-renders the book even when the value is the
   // same, so only touch what changed.
   const set = (name: string, value: string): void => { if (renderer.getAttribute(name) !== value) renderer.setAttribute(name, value) }
-  set('flow', prefs.flow)
+  // Always pages, as in Books on the Mac: two side by side when the window
+  // is wide enough for two comfortable columns, one when it isn't.
+  set('flow', 'paginated')
   set('max-inline-size', '720px')
-  set('max-column-count', '1')
+  set('max-column-count', '2')
   set('gap', '6%')
+  if (!renderer.hasAttribute('animated')) renderer.setAttribute('animated', '')
   renderer.setStyles?.(readerStyles(prefs))
   styleNote()
 }
 
-/**
- * The contents entry for where the TOP of the visible text is. (foliate's own
- * answer is the last entry that has started anywhere on screen, which names
- * the wrong section whenever two headings are visible at once.)
- */
+/** The contents entry for the page on screen. */
 function currentTocItem(index: number, range: Range | undefined): { label?: string; href?: string } | null {
   if (!tocProgress) return null
-  let top: Range | undefined
-  if (range) { top = range.cloneRange(); top.collapse(true) }
-  try { return tocProgress.getProgress(index, top) ?? null } catch { return null }
+  // The range is the visible page (or two). A heading that starts anywhere
+  // on it is where the reader is: after jumping to "5.2" from the contents,
+  // the page shows 5.2 even when the end of 5.1 is at its top.
+  try { return tocProgress.getProgress(index, range) ?? null } catch { return null }
 }
 
 // --- notes (footnotes / endnotes) opened in place ---------------------------
@@ -284,7 +286,7 @@ footnotes.addEventListener('before-render', (e) => {
     ev.preventDefault()
     post({ type: 'open-external', url: String((ev as CustomEvent).detail?.href_ ?? '') })
   })
-  noteView.addEventListener('load', (ev) => (ev as CustomEvent).detail.doc.addEventListener('keydown', forwardKey))
+  noteView.addEventListener('load', (ev) => (ev as CustomEvent).detail.doc.addEventListener('keydown', (k: KeyboardEvent) => forwardKey(k, true)))
 })
 
 footnotes.addEventListener('render', (e) => {
@@ -364,7 +366,16 @@ async function goToLocator(l: Locator, flash: boolean): Promise<boolean> {
   if (l.cfi) {
     const resolved = view.resolveNavigation(l.cfi)
     if (resolved && resolved.index >= 0 && resolved.index < book.sections.length) {
-      await view.renderer.goTo({ index: resolved.index, anchor: resolved.anchor })
+      // Anchor to the quote's first character, not the raw range start: a
+      // saved page position can begin in the whitespace after the previous
+      // paragraph, which sits on the previous page.
+      const anchorIn = (doc: Document): Range | Element | number => {
+        const at = resolved.anchor ? resolved.anchor(doc) : null
+        const range = at && 'startContainer' in at ? at : null
+        if (range && hasQuote && rangeMatchesQuote(range, quote)) return findInIndex(textIndex(doc), quote)?.range ?? range
+        return at ?? 0
+      }
+      await view.renderer.goTo({ index: resolved.index, anchor: anchorIn })
       const doc = renderedDoc(resolved.index)
       const at = doc && resolved.anchor ? resolved.anchor(doc) : null
       const range = at && 'startContainer' in at ? at : null
@@ -466,7 +477,9 @@ async function runSearch(query: string, requestId: number): Promise<void> {
 function onSectionLoad(doc: Document, index: number): void {
   // Keys pressed while focus is inside the book never reach the app window,
   // so forward the app's shortcuts (and only those).
-  doc.addEventListener('keydown', forwardKey)
+  doc.addEventListener('keydown', (e) => forwardKey(e))
+  // A two-finger swipe (or scroll) turns one page per gesture.
+  doc.addEventListener('wheel', onWheel, { passive: false })
 
   // Tell the app when the reader has selected text (it shows the toolbar and
   // saves the highlight), and when the selection goes away.
@@ -493,24 +506,64 @@ function onSectionLoad(doc: Document, index: number): void {
   })
 }
 
-function forwardKey(e: KeyboardEvent): void {
+/** Turn the page, or go to the next or previous chapter. */
+async function turn(t: Turn | 'next-chapter' | 'prev-chapter'): Promise<void> {
+  if (!view || !book) return
+  closeNote()
+  if (t === 'next') return view.next()
+  if (t === 'prev') return view.prev()
+  const current = view.renderer.getContents()[0]?.index ?? view.lastLocation?.section?.current ?? 0
+  const target = current + (t === 'next-chapter' ? 1 : -1)
+  if (target < 0 || target >= book.sections.length) return
+  jumpPending = false
+  await view.renderer.goTo({ index: target, anchor: 0 })
+}
+
+/** Keys pressed in the book. In the note card (`inNote`) they scroll the note, never the book. */
+function forwardKey(e: KeyboardEvent, inNote = false): void {
   if (e.key === 'Escape' && closeNote()) { e.preventDefault(); return }
-  // Page turns belong to the reader itself (scrolling handles itself).
-  if (prefs.flow === 'paginated' && view && !e.metaKey && !e.ctrlKey && !e.altKey) {
-    const forward = e.key === 'ArrowRight' || e.key === 'PageDown' || (e.key === ' ' && !e.shiftKey)
-    const back = e.key === 'ArrowLeft' || e.key === 'PageUp' || (e.key === ' ' && e.shiftKey)
-    if (forward || back) {
-      e.preventDefault()
-      const rtl = book?.dir === 'rtl' && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')
-      void (forward !== rtl ? view.next() : view.prev())
-      return
-    }
+  if (!inNote && view) {
+    const target = e.target as HTMLElement | null
+    const typing = !!target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))
+    const t = typing ? null : keyTurn(e, book?.dir === 'rtl')
+    if (t) { e.preventDefault(); void turn(t); return }
   }
   if (!isForwardableKey(e.key, e.metaKey, e.ctrlKey)) return
   const target = e.target as HTMLElement | null
   if (target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return
   if (e.metaKey || e.ctrlKey) e.preventDefault()
   post({ type: 'key', key: e.key, meta: e.metaKey, ctrl: e.ctrlKey, shift: e.shiftKey, alt: e.altKey })
+}
+
+const pager = new WheelPager()
+
+function onWheel(e: WheelEvent): void {
+  // Ctrl + wheel is a pinch: leave it alone.
+  if (e.ctrlKey || !view) return
+  // Never let the wheel scroll the strip of columns natively: it would leave
+  // the book half a page over.
+  e.preventDefault()
+  // Line- and page-based deltas (a mouse wheel) count as a full gesture.
+  const scale = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 800 : 1
+  const t = pager.feed(e.deltaX * scale, e.deltaY * scale, e.timeStamp || performance.now())
+  if (!t) return
+  const rtl = book?.dir === 'rtl' && Math.abs(e.deltaX) > Math.abs(e.deltaY)
+  void turn(rtl ? (t === 'next' ? 'prev' : 'next') : t)
+}
+
+// The arrows that appear at either margin when the pointer is near it.
+function edgeArrow(side: 'left' | 'right'): HTMLElement {
+  const zone = document.createElement('div')
+  zone.className = `page-edge page-edge-${side}`
+  zone.dataset.testid = `page-edge-${side}`
+  zone.setAttribute('role', 'button')
+  zone.setAttribute('aria-label', side === 'left' ? 'Previous page' : 'Next page')
+  zone.innerHTML = `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="${side === 'left' ? '15 18 9 12 15 6' : '9 18 15 12 9 6'}"/></svg>`
+  zone.addEventListener('click', () => {
+    const forward = side === 'right'
+    void turn(forward !== (book?.dir === 'rtl') ? 'next' : 'prev')
+  })
+  return zone
 }
 
 const QUOTE_CHARS = 160
@@ -585,10 +638,10 @@ async function handle(d: Record<string, unknown>): Promise<void> {
       return
     }
     case 'next':
-      await view?.next()
-      return
     case 'prev':
-      await view?.prev()
+    case 'next-chapter':
+    case 'prev-chapter':
+      await turn(d.type)
       return
     case 'search':
       await runSearch(typeof d.query === 'string' ? d.query.slice(0, 200) : '', typeof d.requestId === 'number' ? d.requestId : 0)
@@ -626,7 +679,12 @@ async function handle(d: Record<string, unknown>): Promise<void> {
   }
 }
 
-window.addEventListener('keydown', forwardKey)
+window.addEventListener('keydown', (e) => forwardKey(e))
+window.addEventListener('wheel', (e) => {
+  // The note card scrolls itself; everything else on the reader page turns.
+  if ((e.target as Element | null)?.closest?.('#note-card, #note-backdrop')) return
+  onWheel(e)
+}, { passive: false })
 // Only a failed open is reported to the app (see handle().catch(fail)). A stray
 // error from the engine while a book is on screen must not replace the book
 // with an error page.
@@ -646,7 +704,21 @@ body > foliate-view { display: block; width: 100%; height: 100%; }
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35);
 }
 #note-card > foliate-view { display: block; width: 100%; height: 100%; }
+/* Page-turn arrows: inside the side margins (never over text), shown when
+   the pointer comes near. */
+.page-edge {
+  position: fixed; top: 30%; bottom: 30%; width: 40px; z-index: 5;
+  display: flex; align-items: center; justify-content: center;
+  cursor: pointer; opacity: 0; transition: opacity 150ms ease;
+  color: inherit;
+}
+.page-edge-left { left: 0; }
+.page-edge-right { right: 0; }
+.page-edge:hover { opacity: 0.7; }
+.page-edge svg { pointer-events: none; }
+body.no-book .page-edge { display: none; }
 `
 document.head.append(style)
+document.body.append(edgeArrow('left'), edgeArrow('right'))
 
 post({ type: 'hello' })

@@ -53,6 +53,8 @@ export type AppMessage =
   | { type: 'goTo'; locator?: Locator; href?: string; fraction?: number; flash?: boolean; silent?: boolean; requestId?: number }
   | { type: 'next' }
   | { type: 'prev' }
+  | { type: 'next-chapter' }
+  | { type: 'prev-chapter' }
   | { type: 'search'; query: string; requestId: number }
   | { type: 'search-clear' }
   | { type: 'dismiss' }
@@ -100,7 +102,7 @@ export interface SearchHit {
 
 export type ReaderMessage =
   | { type: 'hello' }
-  | { type: 'ready'; title: string; author: string; language: string; fixedLayout: boolean; toc: TocItem[]; sectionCount: number }
+  | { type: 'ready'; title: string; author: string; language: string; fixedLayout: boolean; rtl: boolean; toc: TocItem[]; sectionCount: number }
   | { type: 'relocate'; info: RelocateInfo }
   | { type: 'error'; message: string }
   | { type: 'key'; key: string; meta: boolean; ctrl: boolean; shift: boolean; alt: boolean }
@@ -221,6 +223,7 @@ export function validateReaderMessage(data: unknown): ReaderMessage | null {
         author: cleanText(d.author, MAX_LABEL),
         language: cleanText(d.language, 35),
         fixedLayout: bool(d.fixedLayout),
+        rtl: bool(d.rtl),
         toc: cleanToc(d.toc, 0, { left: MAX_TOC_ITEMS }),
         sectionCount: finite(d.sectionCount, 0, 100000, 0),
       }

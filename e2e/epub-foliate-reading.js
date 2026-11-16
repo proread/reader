@@ -35,6 +35,12 @@ const title = (page) => page.getByTestId('epub-chapter-title').innerText()
 const progress = async (page) => parseInt(await page.getByTestId('epub-progress').innerText(), 10)
 const waitTitle = (page, re, timeout = 10000) => page.waitForFunction((src) => new RegExp(src).test(document.querySelector('[data-testid="epub-chapter-title"]')?.textContent || ''), re.source, { timeout })
 
+/** All the text on the page (or two) on screen. */
+const pageText = (page) => readerFrame(page).evaluate(() => {
+  const r = document.querySelector('body > foliate-view').lastLocation?.range
+  return r ? r.toString().replace(/\s+/g, ' ').trim() : ''
+})
+
 /** Navigate the book to an in-book href (the reader owns scrolling, not the section document). */
 const goHref = (page, href) => readerFrame(page).evaluate((h) => document.querySelector('body > foliate-view').goTo(h), href)
 
@@ -70,7 +76,7 @@ async function main() {
     await page.getByTestId('epub-toc-item').filter({ hasText: '5.2 Detail' }).click()
     await waitForSection(page, (t) => /Section two of chapter 5/.test(t))
     await waitTitle(page, /5\.2 Detail/)
-    assert.match(await visibleText(page), /5\.2 Detail|Section two of chapter 5/, 'landed on the fragment, not the chapter top')
+    assert.match(await pageText(page), /5\.2 Detail/, 'landed on the page with the fragment, not the chapter start')
     const current = await page.locator('[data-testid="epub-toc-item"][data-current="true"]').allInnerTexts()
     assert.deepEqual(current, ['5.2 Detail'], 'the current section is highlighted in the contents')
     console.log('2. contents nested from the nav document; fragment target lands; current item marked')
@@ -85,7 +91,12 @@ async function main() {
     await page.getByTestId('epub-toc-item').filter({ hasText: 'Chapter 2: Lantern' }).click()
     const ch2 = await waitForSection(page, (t) => /Chapter 2: Lantern/.test(t))
     await waitTitle(page, /Chapter 2/)
-    await ch2.evaluate(() => document.getElementById('fnref1').scrollIntoView({ block: 'center' }))
+    // Bring the note reference onto the page the way the reader does (never
+    // scrollIntoView inside a paginated section: it shifts the column strip).
+    await readerFrame(page).evaluate(async () => {
+      const v = document.querySelector('body > foliate-view')
+      await v.renderer.scrollToAnchor(v.renderer.getContents()[0].doc.getElementById('fnref1'))
+    })
     await sleep(500)
     const before = { title: await title(page), progress: await progress(page), text: await visibleText(page) }
     await ch2.locator('#fnref1').click()
@@ -112,7 +123,7 @@ async function main() {
     await ch2.getByText('cross reference', { exact: true }).first().click()
     await waitForSection(page, (t) => /Section two of chapter 3/.test(t))
     await waitTitle(page, /Chapter 3/)
-    assert.match(await visibleText(page), /3\.2 Detail|Section two of chapter 3/, 'cross-chapter link lands on its fragment')
+    assert.match(await pageText(page), /3\.2 Detail|Section two of chapter 3/, 'cross-chapter link lands on the page with its target')
     console.log('5. cross-chapter link lands on the exact target')
 
     // ---- 6. Search the whole book; a result opens at the match (R10) --------
@@ -153,8 +164,7 @@ async function main() {
     await goHref(page, 'OEBPS/text/chapter-4.xhtml#c4-s2')
     await sleep(700)
     const sizeBefore = await ch4.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize))
-    const anchorBefore = await visibleText(page)
-    assert.match(anchorBefore, /4\.2 Detail|Section two of chapter 4/)
+    assert.match(await pageText(page), /4\.2 Detail|Section two of chapter 4/)
     await page.getByTestId('epub-font-larger').click()
     await page.getByTestId('epub-font-larger').click()
     await page.waitForFunction(() => true)
@@ -162,27 +172,22 @@ async function main() {
     const ch4b = await waitForSection(page, (t) => /Chapter 4: Ledger/.test(t))
     const sizeAfter = await ch4b.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize))
     assert.ok(sizeAfter > sizeBefore * 1.2, `text got larger (${sizeBefore} -> ${sizeAfter})`)
-    assert.match(await visibleText(page), /4\.2 Detail|Section two of chapter 4/, 'same passage after the size change')
+    assert.match(await pageText(page), /4\.2 Detail|Section two of chapter 4/, 'same passage on the page after the size change')
     console.log(`7. text size ${sizeBefore}px -> ${sizeAfter}px; same passage on screen`)
 
-    // ---- 8. Scroll <-> pages keeps the place (AE6, R2) ------------------------
-    await page.getByTestId('epub-flow-toggle').click()
-    await page.waitForFunction(() => document.querySelector('[data-testid="epub-flow-toggle"]')?.getAttribute('data-flow') === 'paginated')
-    await sleep(900)
-    const flowAttr = await readerFrame(page).evaluate(() => document.querySelector('body > foliate-view').renderer.getAttribute('flow'))
-    assert.equal(flowAttr, 'paginated')
-    await waitTitle(page, /Chapter 4|4\./)
-    assert.match(await visibleText(page), /Chapter 4|4\.2 Detail|chapter 4/i, 'still in chapter 4 after switching to pages')
+    // ---- 8. Pages only; arrow keys turn and progress follows ----------------
+    // (Page-turn details are in e2e/epub-foliate-pages.js. The old scroll
+    // mode and its toggle are gone, as in Books on the Mac.)
+    assert.equal(await page.getByTestId('epub-flow-toggle').count(), 0)
+    assert.equal(await readerFrame(page).evaluate(() => document.querySelector('body > foliate-view').renderer.getAttribute('flow')), 'paginated')
+    await ch4b.locator('h1').first().click({ force: true }).catch(() => {})
+    await page.getByTestId('epub-reader-frame').focus()
     const p0 = await progress(page)
-    await page.getByTestId('epub-next').click()
+    for (let i = 0; i < 6; i++) { await page.keyboard.press('ArrowRight'); await sleep(450) }
     await page.waitForFunction((p) => parseInt(document.querySelector('[data-testid="epub-progress"]')?.textContent || '0', 10) > p, p0, { timeout: 8000 })
-    await page.getByTestId('epub-prev').click()
-    await sleep(600)
-    await page.getByTestId('epub-flow-toggle').click()
-    await page.waitForFunction(() => document.querySelector('[data-testid="epub-flow-toggle"]')?.getAttribute('data-flow') === 'scrolled')
-    await sleep(900)
+    for (let i = 0; i < 6; i++) { await page.keyboard.press('ArrowLeft'); await sleep(450) }
     await waitTitle(page, /Chapter 4|4\./)
-    console.log('8. scroll <-> pages switches without losing the chapter; page turns move progress')
+    console.log('8. pages only; arrow keys turn pages and progress follows')
 
     // ---- 9. Theme follows the app --------------------------------------------
     await page.evaluate(() => { document.documentElement.className = 'dark' })
@@ -205,7 +210,10 @@ async function main() {
     await sleep(1500) // let the debounced state write land
     const saved = await readState(rootDir)
     assert.ok(saved.locator && saved.locator.quote.exact, 'a quote-anchored position is on disk')
-    assert.match(saved.locator.quote.exact, /6\.2 Detail|Section two of chapter 6/)
+    // The position is the first text on the page; that page shows 6.2.
+    const pageBefore = await pageText(page)
+    assert.match(pageBefore, /6\.2 Detail/)
+    assert.ok(pageBefore.replace(/\s+/g, '').startsWith(saved.locator.quote.exact.replace(/\s+/g, '').slice(0, 40)), 'the saved quote is the start of the page')
     assert.ok(saved.state.fontScale > 1.2, 'text size is on disk')
     assert.match(saved.locator.href, /chapter-6\.xhtml$/)
     await app.close()
@@ -214,7 +222,12 @@ async function main() {
     await openBook(page)
     await waitForSection(page, (t) => /Chapter 6: Return/.test(t))
     await waitTitle(page, /Chapter 6/)
-    assert.match(await visibleText(page), /6\.2 Detail|Section two of chapter 6/, 'reopened at the same passage')
+    // The saved passage is on the page shown. (Not necessarily the same page
+    // break: the window, sidebar or contents panel may be a different width.)
+    const savedStart = saved.locator.quote.exact.replace(/\s+/g, '').slice(0, 40)
+    const samePage = (a) => a.replace(/\s+/g, '').includes(savedStart)
+    await sleep(800)
+    assert.ok(samePage(await pageText(page)), `reopened on the page with the saved passage (got ${(await pageText(page)).slice(0, 80)})`)
     const sizeRestored = await (await waitForSection(page, (t) => /Chapter 6/.test(t))).evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize))
     assert.ok(Math.abs(sizeRestored - sizeAfter) < 0.5, 'text size restored')
     console.log('10. reopened after a restart at the same passage and text size')
@@ -228,7 +241,8 @@ async function main() {
     ;({ app, page } = await launch(rootDir, userData))
     await openBook(page)
     await waitForSection(page, (t) => /Chapter 6: Return/.test(t))
-    assert.match(await visibleText(page), /6\.2 Detail|Section two of chapter 6/, 'the quote wins over a CFI that points elsewhere')
+    await sleep(800)
+    assert.ok(samePage(await pageText(page)), 'the quote wins over a CFI that points elsewhere')
     await sleep(1200)
     fs.writeFileSync((await readState(rootDir)).file, '{ this is not json')
     await app.close()

@@ -17,7 +17,7 @@ describe('reader → app messages are untrusted', () => {
       toc: [{ label: 'One\r\n', href: 'a.xhtml', onclick: 'x', children: [{ label: 2, href: {} }] }, 'junk', null],
     }))!
     expect(out).toEqual({
-      type: 'ready', title: 'T itle with controls', author: 'A'.repeat(500), language: 'en', fixedLayout: false, sectionCount: 100000,
+      type: 'ready', title: 'T itle with controls', author: 'A'.repeat(500), language: 'en', fixedLayout: false, rtl: false, sectionCount: 100000,
       toc: [{ label: 'One ', href: 'a.xhtml', children: [{ label: '', href: '' }] }],
     })
   })

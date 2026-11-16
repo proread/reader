@@ -150,21 +150,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.removeListener('pty-tab:exit', listener)
   },
 
-  // Terminal
-  createPty: (options: { cwd?: string }) => ipcRenderer.send('pty:create', options),
-  writePty: (data: string) => ipcRenderer.send('pty:write', data),
-  resizePty: (cols: number, rows: number) => ipcRenderer.send('pty:resize', cols, rows),
-  onPtyData: (callback: (data: string) => void) => {
-    const listener = (_event: any, data: string) => callback(data)
-    ipcRenderer.on('pty:data', listener)
-    return () => ipcRenderer.removeListener('pty:data', listener)
-  },
-  onPtyExit: (callback: (code: number) => void) => {
-    const listener = (_event: any, code: number) => callback(code)
-    ipcRenderer.on('pty:exit', listener)
-    return () => ipcRenderer.removeListener('pty:exit', listener)
-  },
-
   // Clipboard (Electron native - no permissions needed)
   // sendSync (not clipboard directly): keeps the preload sandbox-compatible.
   readClipboard: (): string => ipcRenderer.sendSync('fs:readClipboard'),

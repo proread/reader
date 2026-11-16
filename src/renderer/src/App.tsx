@@ -1791,10 +1791,19 @@ export default function App() {
     void popOutTab(panel, panel === 2 ? activeTab2 : activeTab1)
   }, [splitView, activePanel, activeTab1, activeTab2, popOutTab])
 
+  const terminalCloseTabRef = useRef<(() => void) | undefined>(undefined)
+  // Where the terminal panel renders its tab strip (the panel's header row).
+  const [terminalStripEl, setTerminalStripEl] = useState<HTMLDivElement | null>(null)
+
   // ⌘W (claimed from the menu accelerator in main): close the active tab;
   // when the only tab left is already empty, close the window instead.
   useEffect(() => {
     return window.electronAPI.onShortcutCloseTab(() => {
+      // With the terminal panel focused, ⌘W closes the terminal tab.
+      if ((document.activeElement as HTMLElement | null)?.closest('[data-terminal-panel]')) {
+        terminalCloseTabRef.current?.()
+        return
+      }
       const panel: 1 | 2 = splitView && activePanel === 2 ? 2 : 1
       const tabs = panel === 2 ? tabs2 : tabs1
       const active = panel === 2 ? activeTab2 : activeTab1
@@ -2938,8 +2947,8 @@ export default function App() {
 
   const terminalHeaderInner = (
     <>
-      <div className="no-drag text-[11px] font-medium text-muted-foreground">Terminal</div>
-      <div className="no-drag flex items-center gap-0.5">
+      <div ref={setTerminalStripEl} className="no-drag flex-1 min-w-0 mr-2" />
+      <div className="no-drag flex items-center gap-0.5 shrink-0">
         <button
           onClick={toggleTerminalFullscreen}
           className="p-1 rounded text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors"
@@ -3506,6 +3515,8 @@ export default function App() {
                   cwd={rootDir || undefined}
                   onWriteRef={(fn) => { terminalWriteRef.current = fn }}
                   onFocusRef={(fn) => { terminalFocusRef.current = fn }}
+                  onCloseTabRef={(fn) => { terminalCloseTabRef.current = fn }}
+                  tabStripTarget={terminalFullscreen ? null : terminalStripEl}
                   autoLaunchClaude={false}
                   theme={effectiveTerminalTheme.theme}
                   onCitationClick={(hash, blockId) => {

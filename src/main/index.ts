@@ -1537,13 +1537,8 @@ ipcMain.handle('agents:regenerate', async (_event, rootDir: string) => {
 
 // --- Terminal / PTY IPC ---
 
-// Right-panel terminal, one per window (keyed by webContents id).
-const windowPtys = new Map<number, any>()
-
+// A window's shells die with it.
 function killWindowPtys(wcId: number): void {
-  const p = windowPtys.get(wcId)
-  if (p) { try { p.kill() } catch {} }
-  windowPtys.delete(wcId)
   for (const [id, owner] of tabPtyOwners) {
     if (owner !== wcId) continue
     try { tabPtys.get(id)?.kill() } catch {}
@@ -1552,24 +1547,16 @@ function killWindowPtys(wcId: number): void {
   }
 }
 
-ipcMain.on('pty:create', (event, options: { cwd?: string }) => {
-  console.log('[main] pty:create called, cwd:', options.cwd)
+// ── Terminals: id-keyed PTYs, one per terminal tab — in the terminal panel
+// (several per window) and in reading-pane tabs. Each is owned by the window
+// that created it and dies with that window.
+const tabPtys = new Map<number, any>()
+const tabPtyOwners = new Map<number, number>() // pty id → webContents id
+let nextTabPtyId = 1
+
+ipcMain.handle('pty-tab:create', (event, options: { cwd?: string }) => {
   if (options.cwd) writeAgentInstructionFiles(options.cwd)
-
-  if (!ptyModule) {
-    console.error('[main] node-pty not available')
-    event.sender.send('pty:data', '\r\n[Error: node-pty failed to load. Terminal unavailable.]\r\n')
-    return
-  }
-
-  // One right-panel terminal per window.
-  const wcId = event.sender.id
-  const previous = windowPtys.get(wcId)
-  if (previous) {
-    try { previous.kill() } catch {}
-  }
-  let ptyProcess: any
-
+  if (!ptyModule) return { id: -1, error: 'node-pty unavailable' }
   try {
     const shell = process.env.SHELL || '/bin/zsh'
     const cleanEnv = { ...process.env }
@@ -1580,13 +1567,8 @@ ipcMain.on('pty:create', (event, options: { cwd?: string }) => {
     cleanEnv.COLORTERM = 'truecolor'
     // A Finder/Dock-launched app inherits no locale, so tmux falls back to ASCII
     // and renders every non-ASCII glyph (é, —, …) as "_". Seed a UTF-8 locale if
-    // none is present so tmux runs in UTF-8 mode. (xterm itself decodes UTF-8
-    // regardless, which is why the mangling only appears inside tmux.)
-    if (!cleanEnv.LC_ALL && !cleanEnv.LC_CTYPE && !cleanEnv.LANG) {
-      cleanEnv.LANG = 'en_US.UTF-8'
-    }
-
-    const fs = require('fs')
+    // none is present so tmux runs in UTF-8 mode.
+    if (!cleanEnv.LC_ALL && !cleanEnv.LC_CTYPE && !cleanEnv.LANG) cleanEnv.LANG = 'en_US.UTF-8'
     let cwd = options.cwd || process.env.HOME || '/'
     try { if (!fs.statSync(cwd).isDirectory()) cwd = process.env.HOME || '/' } catch { cwd = process.env.HOME || '/' }
     const trySpawn = (sh: string) => ptyModule.spawn(sh, ['-l'], {
@@ -1596,88 +1578,46 @@ ipcMain.on('pty:create', (event, options: { cwd?: string }) => {
       cwd,
       env: cleanEnv as Record<string, string>,
     })
+    let proc: any
     try {
-      ptyProcess = trySpawn(shell)
+      proc = trySpawn(shell)
     } catch (e1) {
       console.error('[main] pty spawn failed for', shell, e1)
-      ptyProcess = trySpawn('/bin/zsh')
+      proc = trySpawn('/bin/zsh')
     }
-    windowPtys.set(wcId, ptyProcess)
-
-    // Coalesce pty output so a high-throughput child (codex emitting a long
-    // streaming response, a `cat` of a big file, etc.) doesn't flood the IPC
-    // queue with thousands of tiny messages. Each individual ipc.send keeps
-    // its payload alive in main's V8 heap until the renderer drains it; under
-    // sustained load that's a one-way trip to OOM.
-    let ptyBuf = ''
-    let ptyFlushTimer: NodeJS.Timeout | null = null
-    const PTY_FLUSH_MS = 16
-    const PTY_FLUSH_BYTES = 256 * 1024 // hard flush at 256KB
-    const flushPty = () => {
-      if (ptyFlushTimer) { clearTimeout(ptyFlushTimer); ptyFlushTimer = null }
-      if (!ptyBuf) return
-      const out = ptyBuf
-      ptyBuf = ''
-      if (!event.sender.isDestroyed()) {
-        try { event.sender.send('pty:data', out) } catch {}
-      }
-    }
-    ptyProcess.onData((data: string) => {
-      ptyBuf += data
-      if (ptyBuf.length >= PTY_FLUSH_BYTES) {
-        flushPty()
-      } else if (!ptyFlushTimer) {
-        ptyFlushTimer = setTimeout(flushPty, PTY_FLUSH_MS)
-      }
-    })
-
-    ptyProcess.onExit(({ exitCode }: { exitCode: number }) => {
-      flushPty()
-      if (windowPtys.get(wcId) === ptyProcess) windowPtys.delete(wcId)
-      if (!event.sender.isDestroyed()) {
-        try { event.sender.send('pty:exit', exitCode) } catch {}
-      }
-    })
-  } catch (err) {
-    event.sender.send('pty:data', `\r\n[Error spawning terminal: ${err}]\r\n`)
-  }
-})
-
-// ── Tab terminals: id-keyed PTYs, independent of the legacy right-panel
-// singleton above. Each terminal tab owns one process for its lifetime.
-const tabPtys = new Map<number, any>()
-const tabPtyOwners = new Map<number, number>() // pty id → webContents id
-let nextTabPtyId = 1
-
-ipcMain.handle('pty-tab:create', (event, options: { cwd?: string }) => {
-  if (!ptyModule) return { id: -1, error: 'node-pty unavailable' }
-  try {
-    const shell = process.env.SHELL || '/bin/zsh'
-    const cleanEnv = { ...process.env }
-    delete cleanEnv.CLAUDECODE
-    delete cleanEnv.CLAUDE_CODE_SESSION
-    delete cleanEnv.CLAUDE_CODE_ENTRY_POINT
-    cleanEnv.COLORTERM = 'truecolor'
-    if (!cleanEnv.LC_ALL && !cleanEnv.LC_CTYPE && !cleanEnv.LANG) cleanEnv.LANG = 'en_US.UTF-8'
-    let cwd = options.cwd || process.env.HOME || '/'
-    try { if (!fs.statSync(cwd).isDirectory()) cwd = process.env.HOME || '/' } catch { cwd = process.env.HOME || '/' }
-    const proc = ptyModule.spawn(shell, ['-l'], {
-      name: 'xterm-256color',
-      cols: 80,
-      rows: 24,
-      cwd,
-      env: cleanEnv as Record<string, string>,
-    })
     const id = nextTabPtyId++
     tabPtys.set(id, proc)
     tabPtyOwners.set(id, event.sender.id)
+
+    // Coalesce output so a high-throughput child (an agent streaming a long
+    // response, a `cat` of a big file) doesn't flood the IPC queue with
+    // thousands of tiny messages — each send keeps its payload alive in main's
+    // heap until the renderer drains it; under sustained load that's an OOM.
+    let buf = ''
+    let flushTimer: NodeJS.Timeout | null = null
+    const FLUSH_MS = 16
+    const FLUSH_BYTES = 256 * 1024
+    const flush = () => {
+      if (flushTimer) { clearTimeout(flushTimer); flushTimer = null }
+      if (!buf) return
+      const data = buf
+      buf = ''
+      if (!event.sender.isDestroyed()) {
+        try { event.sender.send('pty-tab:data', { id, data }) } catch {}
+      }
+    }
     proc.onData((data: string) => {
-      try { event.sender.send('pty-tab:data', { id, data }) } catch {}
+      buf += data
+      if (buf.length >= FLUSH_BYTES) flush()
+      else if (!flushTimer) flushTimer = setTimeout(flush, FLUSH_MS)
     })
     proc.onExit(({ exitCode }: { exitCode: number }) => {
+      flush()
       tabPtys.delete(id)
       tabPtyOwners.delete(id)
-      try { event.sender.send('pty-tab:exit', { id, exitCode }) } catch {}
+      if (!event.sender.isDestroyed()) {
+        try { event.sender.send('pty-tab:exit', { id, exitCode }) } catch {}
+      }
     })
     return { id }
   } catch (err: any) {
@@ -1694,14 +1634,6 @@ ipcMain.on('pty-tab:kill', (_event, id: number) => {
   try { tabPtys.get(id)?.kill() } catch {}
   tabPtys.delete(id)
   tabPtyOwners.delete(id)
-})
-
-ipcMain.on('pty:write', (event, data: string) => {
-  windowPtys.get(event.sender.id)?.write(data)
-})
-
-ipcMain.on('pty:resize', (event, cols: number, rows: number) => {
-  try { windowPtys.get(event.sender.id)?.resize(cols, rows) } catch {}
 })
 
 // --- Settings / API keys ---
@@ -1789,7 +1721,6 @@ app.whenReady().then(() => {
 })
 
 app.on('window-all-closed', () => {
-  for (const p of windowPtys.values()) try { p.kill() } catch {}
   for (const p of tabPtys.values()) try { p.kill() } catch {}
   db.closeAll()
   app.quit()

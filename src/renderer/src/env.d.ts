@@ -31,13 +31,8 @@ interface ElectronAPI {
   ptyTabKill: (id: number) => void
   onPtyTabData: (callback: (payload: { id: number; data: string }) => void) => () => void
   onPtyTabExit: (callback: (payload: { id: number; exitCode: number }) => void) => () => void
-  createPty: (options: { cwd?: string }) => void
-  writePty: (data: string) => void
-  resizePty: (cols: number, rows: number) => void
   readClipboard: () => string
   getPdfCurrentPage: () => Promise<number>
-  onPtyData: (callback: (data: string) => void) => () => void
-  onPtyExit: (callback: (code: number) => void) => () => void
   onShortcutAsk: (callback: () => void) => () => void
   onShortcutFind: (callback: () => void) => () => void
   onShortcutCloseTab: (callback: () => void) => () => void

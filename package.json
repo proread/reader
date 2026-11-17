@@ -33,6 +33,11 @@
         "to": "resources/sidecar-core.mjs"
       },
       {
+        "from": "resources/icons",
+        "to": "resources/icons",
+        "filter": ["icon-light.png", "icon-dark.png"]
+      },
+      {
         "from": "resources/example-skills",
         "to": "resources/example-skills"
       }
@@ -47,7 +52,7 @@
         }
       ],
       "category": "public.app-category.education",
-      "icon": "build/icon.icns"
+      "icon": "resources/icons/icon.icns"
     },
     "dmg": {
       "title": "Proread",

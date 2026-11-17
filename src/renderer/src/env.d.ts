@@ -62,6 +62,8 @@ interface ElectronAPI {
   onConfigChanged: (
     callback: (data: { config: Record<string, unknown>; raw: Record<string, unknown>; error: string | null; path: string }) => void
   ) => () => void
+  /** The Proread menu's Settings… item (⌘,) was chosen. */
+  onOpenSettings: (callback: () => void) => () => void
   searchLibrary: (
     rootDir: string,
     query: string,

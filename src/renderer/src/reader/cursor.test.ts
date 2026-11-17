@@ -3,7 +3,7 @@
 // The block list and cursor arithmetic. Painting, scrolling and crossing into
 // the next chapter need a real layout engine: e2e/epub-foliate-reading-mode.js.
 import { describe, expect, it } from 'vitest'
-import { readableBlocks, stepCursor, innermostBlock } from './cursor'
+import { readableBlocks, stepCursor, innermostBlock, followPage } from './cursor'
 
 const doc = (body: string): Document => new DOMParser().parseFromString(`<html><head><title>T</title><style>p{}</style></head><body>${body}</body></html>`, 'text/html')
 const texts = (body: string): string[] => readableBlocks(doc(body)).map((b) => b.text)
@@ -87,5 +87,37 @@ describe('stepCursor', () => {
 
   it('a zero move stays put', () => {
     expect(stepCursor({ anchor: 4, head: 4 }, 0, false, 10)).toEqual({ anchor: 4, head: 4 })
+  })
+})
+
+describe('followPage', () => {
+  const page = { first: 20, last: 26 }
+
+  it('a cursor left behind on an earlier page: j starts at the top of the page showing', () => {
+    expect(followPage({ anchor: 4, head: 4 }, page, 1)).toEqual({ anchor: 20, head: 20 })
+  })
+
+  it('and k starts at the bottom of it', () => {
+    expect(followPage({ anchor: 4, head: 4 }, page, -1)).toEqual({ anchor: 26, head: 26 })
+  })
+
+  it('the same when the reader paged backwards past the cursor', () => {
+    expect(followPage({ anchor: 40, head: 41 }, page, 1)).toEqual({ anchor: 20, head: 20 })
+    expect(followPage({ anchor: 40, head: 41 }, page, -1)).toEqual({ anchor: 26, head: 26 })
+  })
+
+  it('a cursor still on the page steps normally', () => {
+    expect(followPage({ anchor: 22, head: 22 }, page, 1)).toBeNull()
+    expect(followPage({ anchor: 26, head: 26 }, page, 1)).toBeNull() // last block: the next step turns the page
+  })
+
+  it('a window that is partly on the page counts as on it', () => {
+    expect(followPage({ anchor: 18, head: 20 }, page, 1)).toBeNull()
+    expect(followPage({ anchor: 26, head: 29 }, page, -1)).toBeNull()
+  })
+
+  it('a page with nothing to read, or no movement, changes nothing', () => {
+    expect(followPage({ anchor: 4, head: 4 }, null, 1)).toBeNull()
+    expect(followPage({ anchor: 4, head: 4 }, page, 0)).toBeNull()
   })
 })

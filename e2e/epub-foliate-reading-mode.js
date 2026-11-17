@@ -187,6 +187,28 @@ async function main() {
     assert.equal(await page.getByTitle('Go back').count(), 0, 'crossing a chapter with the cursor is not a history jump')
     console.log('7. j at the end of a chapter continues in the next; k comes back; no history entries')
 
+    // ---- 7b. Turn the page away from the cursor: the cursor follows the page --
+    await page.getByTestId('epub-reader-frame').focus()
+    const leftBehind = (await cursorBlocks(page))[0]?.text
+    for (let i = 0; i < 3; i++) { await key(page, 'ArrowLeft'); await sleep(500) }
+    const onPage = async () => readerFrame(page).evaluate(() => (document.querySelector('body > foliate-view').lastLocation?.range?.toString() || '').replace(/\s+/g, ' ').trim())
+    const pageNow = await onPage()
+    assert.ok(!pageNow.includes(leftBehind.slice(0, 40)), 'the cursor\'s block is no longer on the page')
+    await key(page, 'j')
+    cur = await waitFor(async () => { const c = await cursorBlocks(page); return c.length === 1 && c[0].text !== leftBehind ? c : null }, 'j picked up on the page showing')
+    assert.equal((await onPage()).slice(0, 60), pageNow.slice(0, 60), 'j did not drag the view back to the old place')
+    assert.ok(pageNow.replace(/\s+/g, '').startsWith(cur[0].text.replace(/\s+/g, '').slice(0, 30)) || pageNow.includes(cur[0].text.slice(0, 40)), `the cursor is on the first block of the page (${cur[0].text.slice(0, 50)})`)
+    const first = cur[0].text
+    // k after paging forward: the last block on the page showing.
+    await key(page, 'ArrowRight'); await sleep(500)
+    await key(page, 'ArrowRight'); await sleep(500)
+    const page2 = await onPage()
+    await key(page, 'k')
+    cur = await waitFor(async () => { const c = await cursorBlocks(page); return c.length === 1 && c[0].text !== first ? c : null }, 'k picked up on the page showing')
+    assert.equal((await onPage()).slice(0, 60), page2.slice(0, 60), 'k did not drag the view back either')
+    assert.ok(page2.includes(cur[0].text.slice(0, 40)), 'the cursor is on a block of the page showing')
+    console.log('7b. after turning pages, j starts at the top of the page showing and k at the bottom')
+
     // ---- 8. Esc leaves reading mode ------------------------------------------
     await key(page, 'Escape')
     await waitFor(async () => (await cursorBlocks(page)).length === 0, 'cursor cleared')

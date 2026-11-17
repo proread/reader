@@ -96,6 +96,24 @@ export function stepCursor(win: CursorWindow, delta: number, extend: boolean, co
   return { anchor: head, head }
 }
 
+/**
+ * Where the cursor goes when the reader has turned the page away from it.
+ *
+ * `visible` is the span of blocks on the page now showing. If none of the
+ * cursor's window is in it, the reader has moved on, and the cursor follows
+ * the page instead of dragging the view back: a step forward starts at the
+ * first block on the page, a step back at the last. Returns null when the
+ * cursor is still on the page (step normally).
+ */
+export function followPage(win: CursorWindow, visible: { first: number; last: number } | null, delta: number): CursorWindow | null {
+  if (!visible || delta === 0) return null
+  const lo = Math.min(win.anchor, win.head)
+  const hi = Math.max(win.anchor, win.head)
+  if (hi >= visible.first && lo <= visible.last) return null
+  const at = delta > 0 ? visible.first : visible.last
+  return { anchor: at, head: at }
+}
+
 export interface CursorContext {
   view: () => View | null
   book: () => FoliateBook | null
@@ -157,6 +175,22 @@ export class BlockCursor {
     return 0
   }
 
+  /** The first and last blocks on the page showing, or null if it has none. */
+  visibleSpan(doc: Document): { first: number; last: number } | null {
+    const blocks = this.blocksOf(doc)
+    let first = -1
+    let last = -1
+    for (let i = 0; i < blocks.length; i++) {
+      if (!BlockCursor.onScreen(rectInPage(doc, blockRange(blocks[i]).getBoundingClientRect()))) {
+        if (first !== -1) break // blocks are in reading order: past the page
+        continue
+      }
+      if (first === -1) first = i
+      last = i
+    }
+    return first === -1 ? null : { first, last }
+  }
+
   /** Move the cursor (starting it, if it isn't active, at the first visible block). */
   async move(delta: number, extend: boolean): Promise<void> {
     if (this.#busy) return
@@ -166,10 +200,16 @@ export class BlockCursor {
     if (!content || !view || !book || view.isFixedLayout) return
     this.#busy = true
     try {
+      // If the reader turned the page away from the cursor, follow the page.
+      const followed = this.#win && this.#section === content.index && !extend
+        ? followPage(this.#win, this.visibleSpan(content.doc), delta)
+        : null
       if (!this.#win || this.#section !== content.index) {
         const start = this.firstVisible(content.doc)
         this.#section = content.index
         this.#win = { anchor: start, head: start }
+      } else if (followed) {
+        this.#win = followed
       } else {
         let next = stepCursor(this.#win, delta, extend, this.blocksOf(content.doc).length)
         // Off the end of the chapter: carry on in the next one that has text.

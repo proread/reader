@@ -33,7 +33,9 @@ const CITATION_REGEX = linkCiteRegex()
 
 const AGENT_PRESETS = [
   { id: 'claude', label: 'Claude Code (auto)', command: 'claude --permission-mode auto\n' },
-  { id: 'codex', label: 'Codex (auto)', command: 'codex -s workspace-write --approve-for-me\n' },
+  // --approve-for-me implies the workspace-write sandbox; since codex 0.169 it
+  // refuses to be combined with an explicit -s.
+  { id: 'codex', label: 'Codex (auto)', command: 'codex --approve-for-me\n' },
   { id: 'gemini', label: 'Gemini', command: 'gemini\n' },
 ]
 

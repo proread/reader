@@ -13,7 +13,7 @@ terminal (PTY via `node-pty`, rendered with xterm.js). There is no in-process "D
 agent — the old Vercel AI SDK agent (`ai-agent.ts`) has been fully removed. Do not
 reintroduce an in-process agent SDK.
 - Agents are launched as plain shell commands typed into the PTY (`TerminalPanel.tsx`
-  `AGENT_PRESETS`): `claude --permission-mode auto`, `codex -s workspace-write --approve-for-me`,
+  `AGENT_PRESETS`): `claude --permission-mode auto`, `codex --approve-for-me`,
   `gemini` (no flag — Gemini has no reviewed-auto mode, only `--yolo`, which we don't default
   to). Selection persists to `localStorage['proread-last-agent']`.
 - Capabilities are delivered via (a) generated instruction files (`CLAUDE.md`/`AGENTS.md`/
@@ -26,7 +26,8 @@ reintroduce an in-process agent SDK.
   approval, codex#24135). Shell CLIs inherit the sandbox policy and work identically for
   every shell-capable agent. Don't reintroduce MCP unless a tool must talk to the *running
   app* (viewer navigation etc.), not files.
-- Codex launch command for auto mode: `codex -s workspace-write --approve-for-me`
+- Codex launch command for auto mode: `codex --approve-for-me` (it implies the
+  `workspace-write` sandbox; codex 0.169+ rejects combining it with `-s`)
   (`--full-auto` was removed in codex 0.145; `--ask-for-approval never` is harmful).
   `--approve-for-me` auto-approves via automatic review while staying inside the
   `workspace-write` sandbox — not the same as `--dangerously-bypass-approvals-and-sandbox`.

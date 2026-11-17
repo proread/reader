@@ -48,8 +48,9 @@ async function main() {
     await page.waitForTimeout(2000)
     await page.locator('.xterm').click()
     // NOTE: --ask-for-approval never breaks MCP tool auto-approval (codex#24135);
-    // --approve-for-me (auto-review, still workspace-write sandboxed) is the working combo.
-    await page.keyboard.type('codex -s workspace-write --approve-for-me')
+    // --approve-for-me: auto-review inside the workspace-write sandbox (it implies
+    // that sandbox; codex 0.169+ rejects an explicit -s alongside it).
+    await page.keyboard.type('codex --approve-for-me')
     await page.keyboard.press('Enter')
     // Wait for the codex TUI to be up
     await page.waitForFunction(() => {

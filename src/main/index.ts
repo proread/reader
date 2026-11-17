@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, ipcMain, dialog, globalShortcut, shell, clipboard, crashReporter, protocol, screen, net } from 'electron'
+import { app, BrowserWindow, Menu, ipcMain, dialog, globalShortcut, shell, clipboard, crashReporter, protocol, screen, net, nativeImage } from 'electron'
 import { join, relative } from 'path'
 import * as fsPath from 'path'
 import * as fs from 'fs'
@@ -517,6 +517,76 @@ try {
 
 const testRun = process.env.LOCAL_READER_E2E === '1'
 
+// --- App icon and menu (macOS) ----------------------------------------------
+
+/** The bundled icon images (resources/icons/), in dev and in the packaged app. */
+function iconFile(variant: 'light' | 'dark'): string | null {
+  const name = `icon-${variant}.png`
+  for (const p of [join(process.resourcesPath || '', 'resources', 'icons', name), join(__dirname, '../../resources/icons', name)]) {
+    if (fs.existsSync(p)) return p
+  }
+  return null
+}
+
+let appliedIcon = ''
+/**
+ * The Dock icon while running. The app bundle's own icon (Finder, Spotlight,
+ * the .dmg) is the light one; macOS gives a running app no way to change that
+ * without rewriting its signed bundle, so only the Dock follows the setting.
+ */
+function applyAppIcon(choice: unknown): void {
+  if (process.platform !== 'darwin' || !app.dock) return
+  const variant = choice === 'dark' ? 'dark' : 'light'
+  // In the packaged app the light icon is already the bundle icon.
+  if (variant === appliedIcon || (variant === 'light' && app.isPackaged && !appliedIcon)) return
+  const file = iconFile(variant)
+  if (!file) return
+  try {
+    app.dock.setIcon(nativeImage.createFromPath(file))
+    appliedIcon = variant
+  } catch (err: any) {
+    console.warn('[main] could not set the Dock icon:', err?.message)
+  }
+}
+
+/**
+ * The menu bar. Electron's default menu, plus Settings… (⌘,) in the Proread
+ * menu, which opens the same Settings panel as the gear in the top bar.
+ */
+function buildAppMenu(): void {
+  if (process.platform !== 'darwin') return
+  const openSettings = (): void => {
+    const win = BrowserWindow.getFocusedWindow() ?? liveWindows()[0]?.win
+    if (!win || win.isDestroyed()) return
+    if (win.isMinimized()) win.restore()
+    win.focus()
+    win.webContents.send('menu:open-settings')
+  }
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    {
+      label: app.name,
+      submenu: [
+        { role: 'about' },
+        { type: 'separator' },
+        { label: 'Settings…', accelerator: 'Command+,', click: openSettings },
+        { type: 'separator' },
+        { role: 'services' },
+        { type: 'separator' },
+        { role: 'hide' },
+        { role: 'hideOthers' },
+        { role: 'unhide' },
+        { type: 'separator' },
+        { role: 'quit' },
+      ],
+    },
+    { role: 'fileMenu' },
+    { role: 'editMenu' },
+    { role: 'viewMenu' },
+    { role: 'windowMenu' },
+    { role: 'help', submenu: [] },
+  ]))
+}
+
 // One-time app-level setup (IPC handlers and app events must register once,
 // however many windows open).
 function setupAppOnce(): void {
@@ -524,6 +594,8 @@ function setupAppOnce(): void {
   // whatever the user is doing — several times per suite.
   if (testRun) app.dock?.hide()
   startConfigWatch()
+  buildAppMenu()
+  if (!testRun) applyAppIcon(readConfig().config['app.icon'])
 
   // Global shortcuts act on whichever window has focus.
   app.on('browser-window-focus', () => {
@@ -1229,7 +1301,11 @@ ipcMain.handle('config:set', (_e, key: string, value: unknown) => {
   const res = writeConfigKey(key, value)
   // The file watcher below also fires, but broadcast immediately so the UI
   // doesn't wait on fs latency.
-  if (res.ok) broadcast('config:changed', readConfig())
+  if (res.ok) {
+    const cfg = readConfig()
+    applyAppIcon(cfg.config['app.icon'])
+    broadcast('config:changed', cfg)
+  }
   return res
 })
 // The auto-hidden top bar needs the real pointer position: DOM mouse events
@@ -1262,7 +1338,9 @@ function startConfigWatch(): void {
       if (name !== 'settings.json') return
       if (configWatchDebounce) clearTimeout(configWatchDebounce)
       configWatchDebounce = setTimeout(() => {
-        broadcast('config:changed', readConfig())
+        const cfg = readConfig()
+        applyAppIcon(cfg.config['app.icon'])
+        broadcast('config:changed', cfg)
       }, 150)
     })
   } catch {}

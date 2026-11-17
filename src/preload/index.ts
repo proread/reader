@@ -81,6 +81,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('window:fullscreen', listener)
     return () => ipcRenderer.removeListener('window:fullscreen', listener)
   },
+  // Proread menu → Settings… (⌘,)
+  onOpenSettings: (callback: () => void) => {
+    const listener = () => callback()
+    ipcRenderer.on('menu:open-settings', listener)
+    return () => ipcRenderer.removeListener('menu:open-settings', listener)
+  },
   onConfigChanged: (callback: (data: { config: Record<string, any>; error: string | null; path: string }) => void) => {
     const listener = (_event: any, data: any) => callback(data)
     ipcRenderer.on('config:changed', listener)

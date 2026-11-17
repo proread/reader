@@ -28,6 +28,8 @@ export interface ProreadConfig {
   'tree.sortBy': string
   /** Unreal Speech API key for read-aloud (the app's only API key). */
   'speech.unrealSpeechApiKey': string
+  /** Dock icon: "light" (black P on white) or "dark" (white P on black). */
+  'app.icon': string
 }
 
 export const CONFIG_DEFAULTS: ProreadConfig = {
@@ -38,6 +40,7 @@ export const CONFIG_DEFAULTS: ProreadConfig = {
   'tabs.autoHide': false,
   'tree.sortBy': 'name',
   'speech.unrealSpeechApiKey': '',
+  'app.icon': 'light',
 }
 
 export function configPath(): string {
@@ -115,6 +118,10 @@ const CONFIG_TEMPLATE = `// Proread settings — hand-edit freely; changes apply
 //   "tree.sortBy"  (string, default "name")
 //       File tree ordering: "name", "modified" (newest first), or "kind"
 //       (grouped by file type). Folders always sort first.
+//
+//   "app.icon"  (string, default "light")
+//       Dock icon while Proread is running: "light" (black P on white) or
+//       "dark" (white P on black). Finder and Spotlight keep the light one.
 //
 //   "speech.unrealSpeechApiKey"  (string, default "")
 //       API key for read-aloud (unrealspeech.com) — the only API key the

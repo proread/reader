@@ -1,4 +1,6 @@
 import { useState, useCallback, useRef, useEffect } from 'react'
+import appIconLight from '../../../resources/icons/icon-light.png'
+import appIconDark from '../../../resources/icons/icon-dark.png'
 import { FileTree, IndexStatus } from './components/FileTree'
 import { ViewerPanel } from './components/ViewerPanel'
 import { TerminalPanel } from './components/TerminalPanel'
@@ -970,7 +972,7 @@ function CommandPalette({
 }
 
 // --- Settings Modal (API keys, theme) ---
-function SettingsModal({ open, onClose, theme, setTheme, vimEnabled, setVimEnabled, terminalThemeId, terminalThemeFollow, onSelectTerminalTheme, onToggleTerminalThemeFollow, tabsAutoHide, configError, onOpenConfigFile }: {
+function SettingsModal({ open, onClose, theme, setTheme, vimEnabled, setVimEnabled, terminalThemeId, terminalThemeFollow, onSelectTerminalTheme, onToggleTerminalThemeFollow, tabsAutoHide, appIcon, configError, onOpenConfigFile }: {
   open: boolean
   onClose: () => void
   theme: Theme
@@ -982,6 +984,7 @@ function SettingsModal({ open, onClose, theme, setTheme, vimEnabled, setVimEnabl
   onSelectTerminalTheme: (id: string) => void
   onToggleTerminalThemeFollow: () => void
   tabsAutoHide: boolean
+  appIcon: 'light' | 'dark'
   configError: string | null
   onOpenConfigFile: () => void
 }) {
@@ -1188,6 +1191,40 @@ function SettingsModal({ open, onClose, theme, setTheme, vimEnabled, setVimEnabl
                   background: tabsAutoHide ? 'var(--primary-foreground)' : 'var(--muted-foreground)',
                 }} />
               </button>
+            </div>
+          </div>
+
+          {/* App icon (settings.json "app.icon") */}
+          <div style={{ marginBottom: 20 }}>
+            <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--muted-foreground)', marginBottom: 8, textTransform: 'uppercase', letterSpacing: '0.05em' }}>App icon</div>
+            <div style={{ display: 'flex', gap: 12 }} role="radiogroup" aria-label="App icon">
+              {([['light', 'Light', appIconLight], ['dark', 'Dark', appIconDark]] as const).map(([id, label, src]) => {
+                const selected = appIcon === id
+                return (
+                  <button
+                    key={id}
+                    role="radio"
+                    aria-checked={selected}
+                    data-testid={`app-icon-${id}`}
+                    onClick={async () => {
+                      const res = await window.electronAPI.setConfigKey('app.icon', id)
+                      if (!res.ok && res.error) showToast('Could not save setting', res.error)
+                    }}
+                    style={{
+                      display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4,
+                      padding: 6, borderRadius: 10, cursor: 'pointer', background: 'transparent',
+                      border: selected ? '2px solid var(--primary)' : '2px solid transparent',
+                      color: 'var(--foreground)',
+                    }}
+                  >
+                    <img src={src} alt="" width={56} height={56} style={{ display: 'block' }} />
+                    <span style={{ fontSize: 11 }}>{label}</span>
+                  </button>
+                )
+              })}
+            </div>
+            <div style={{ fontSize: 11, color: 'var(--muted-foreground)', marginTop: 6 }}>
+              Changes the Dock icon right away. Finder and Spotlight always show the light one.
             </div>
           </div>
 
@@ -1530,6 +1567,9 @@ export default function App() {
   }, [rootDir, isPopout, openFile?.name])
   const [currentPage, setCurrentPage] = useState<number>(0)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [appIcon, setAppIcon] = useState<'light' | 'dark'>('light')
+  // Proread menu → Settings… (⌘,) opens the same panel as the gear button.
+  useEffect(() => window.electronAPI.onOpenSettings?.(() => setSettingsOpen(true)), [])
   const [urlInputOpen, setUrlInputOpen] = useState(false)
   // When set, the added URL's .weblink lands in this folder (tree context menu)
   const [urlInputDir, setUrlInputDir] = useState<string | null>(null)
@@ -1666,6 +1706,7 @@ export default function App() {
       const raw = data.raw || {}
       setConfigError(data.error)
       setTabsAutoHide(!!c['tabs.autoHide'])
+      setAppIcon(c['app.icon'] === 'dark' ? 'dark' : 'light')
       if (['name', 'modified', 'kind'].includes(c['tree.sortBy'] as string)) setTreeSortBy(c['tree.sortBy'] as 'name' | 'modified' | 'kind')
       if ('theme' in raw && ['light', 'dark', 'solarized-light', 'soft-dark', 'soft-light', 'ghostty'].includes(c['theme'] as string)) {
         setThemeState(c['theme'] as Theme)
@@ -3059,6 +3100,7 @@ export default function App() {
         onSelectTerminalTheme={selectTerminalTheme}
         onToggleTerminalThemeFollow={toggleTerminalThemeFollow}
         tabsAutoHide={tabsAutoHide}
+        appIcon={appIcon}
         configError={configError}
         onOpenConfigFile={async () => {
           const p = await window.electronAPI.openConfigFile()

@@ -13,6 +13,7 @@ import { oneDark } from 'react-syntax-highlighter/dist/esm/styles/prism'
 import React from 'react'
 import TextWithReferences from '../TextWithReferences'
 import { savePosition, loadPosition } from '../../lib/scroll-memory'
+import { LINK_CITE_TOKEN_SOURCE } from '../../../../shared/cite'
 
 // Pandoc's inline-math heuristic, which remark-math lacks: a $...$ span whose
 // closing $ is immediately followed by a digit is currency ("worth $100"), not
@@ -44,7 +45,7 @@ interface MarkdownViewerProps {
 
 // Matches the token grammar TextWithReferences renders: [cite:HASH:BLOCK_ID],
 // (ref_xxx)/(ext_xxx), and (https://...) citations.
-const CITATION_TOKEN_RE = /\[cite:[a-f0-9]+:(?:b-[0-9a-f]{10}(?:~\d+)?|(?:pdf|epub|html|youtube)-block-\d+|zoom-original-p-\d+)\]|\((?:ref_|ext_)[^)]+\)|\(https?:\/\/[^)]+\)/
+const CITATION_TOKEN_RE = new RegExp(`${LINK_CITE_TOKEN_SOURCE}|\\((?:ref_|ext_)[^)]+\\)|\\(https?:\\/\\/[^)]+\\)`)
 
 export function MarkdownViewer({ content, filePath, onChange, vimEnabled, viewMode = 'editor', onCitationClick, onFileReferenceClick }: MarkdownViewerProps) {
   const [dirty, setDirty] = useState(false)

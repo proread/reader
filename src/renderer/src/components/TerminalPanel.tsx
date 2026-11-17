@@ -7,6 +7,7 @@ import { Unicode11Addon } from '@xterm/addon-unicode11'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import { getTerminalTheme } from '../lib/terminal-themes'
 import '@xterm/xterm/css/xterm.css'
+import { linkCiteRegex } from '../../../shared/cite'
 
 interface TerminalPanelProps {
   cwd?: string
@@ -28,7 +29,7 @@ interface PanelTab {
   title: string
 }
 
-const CITATION_REGEX = /\[cite:([a-f0-9]+):((?:b-[0-9a-f]{10}(?:~\d+)?|(?:pdf|epub|html|youtube)-block-\d+|zoom-original-p-\d+))\]/g
+const CITATION_REGEX = linkCiteRegex()
 
 const AGENT_PRESETS = [
   { id: 'claude', label: 'Claude Code (auto)', command: 'claude --permission-mode auto\n' },

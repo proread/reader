@@ -2,6 +2,33 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/* Map the theme tokens to Tailwind colour utilities. Without this block
+   Tailwind v4 generates nothing for bg-secondary, text-muted-foreground,
+   border-border, etc. (~400 uses), so active states, muted text, dividers
+   and hovers silently didn't render. `inline` makes each utility reference
+   the live variable, so the theme classes on <html> keep switching it. */
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-sidebar: var(--sidebar);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+}
+
 :root {
   --background: oklch(1 0 0);
   --foreground: oklch(0.141 0.005 285.823);
@@ -235,6 +262,14 @@ body {
   color: inherit;
 }
 
+/* PDF pages are paper-white in every theme, so the theme-tinted wash above
+   vanishes on them where --primary is near-white (Dark). Use pdf.js's own
+   default selection colour on the text layer instead; it survives the
+   invert-colours filter too. */
+.textLayer ::selection {
+  background: rgb(0 0 255 / 0.25);
+}
+
 /* The word being read aloud. Painted with the CSS Custom Highlight API, so it
    sits over the chapter without touching the DOM the annotation painter and
    React are both already writing to. */
@@ -254,14 +289,6 @@ body {
   box-shadow: inset 3px 0 0 0 var(--reading-highlight-accent);
   border-radius: 3px;
   transition: background 500ms ease, box-shadow 500ms ease;
-}
-
-/* Keyboard reading cursor (EPUB): same no-layout-shift wash + accent bar as
-   .highlight-chunk, but steady and a touch stronger so it reads as "here". */
-.reading-cursor {
-  background: var(--reading-highlight);
-  box-shadow: inset 3px 0 0 0 color-mix(in srgb, var(--primary) 70%, transparent);
-  border-radius: 3px;
 }
 
 :root {
@@ -297,4 +324,11 @@ body {
 .nav-btn:not(:disabled):active {
   background: color-mix(in srgb, var(--primary) 24%, transparent);
   transform: scale(0.9);
+}
+
+/* While a panel edge is being dragged, embedded frames (EPUB reader, browser
+   viewer) must not take the pointer, or the drag loses track of it. */
+body.panel-resizing iframe,
+body.panel-resizing webview {
+  pointer-events: none !important;
 }

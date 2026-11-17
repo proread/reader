@@ -407,7 +407,14 @@ Text content of the block here...
 (blank line)
 \`\`\`
 
-### EPUB/HTML/YouTube blocks (3 lines each):
+### EPUB blocks (3 lines each):
+\`\`\`
+block_id:b-7c2e9f1a04 div_id:zoom-original-p-5 chapter:0 chunk_file:chunk_0.html
+Text content of the block here...
+(blank line)
+\`\`\`
+
+### HTML/YouTube blocks (3 lines each):
 \`\`\`
 div_id:zoom-original-p-5 chapter:0 chunk_file:chunk_0.html
 Text content of the block here...
@@ -442,7 +449,7 @@ guessing at wording. Search first, grep second.` : `
 Use grep on the searchable_index.txt files:
 - One document: \`grep -i "attention" ${indexBase}/HASH/searchable_index.txt\`
 - Everything: \`grep -ri "attention" ${indexBase}/*/searchable_index.txt\``}
-- Get context: \`grep -i -B1 -A1 "attention" ...\` (the -B1 line has the block_id/page/bbox or div_id/chapter)
+- Get context: \`grep -i -B1 -A1 "attention" ...\` (the -B1 line has the block_id, plus page/bbox or chapter)
 
 ## How to Read a Page (PDF)
 \`grep -A1 "page:5 " ${indexBase}/HASH/searchable_index.txt\`
@@ -455,9 +462,12 @@ When you cite specific passages from the indexed documents, use this exact forma
 \`[cite:HASH:BLOCK_ID]\`
 
 Example (PDF): \`[cite:abc123:b-4f9a1c2d3e]\`
-Example (EPUB): \`[cite:abc123:zoom-original-p-5]\`
-Block IDs are content hashes (\`b-…\`) for PDFs; for EPUB/HTML/YouTube cite the
-\`div_id\` you see in searchable_index.txt. Copy IDs exactly as found.
+Example (EPUB): \`[cite:abc123:b-7c2e9f1a04]\`
+Example (web article / YouTube): \`[cite:abc123:zoom-original-p-5]\`
+Block IDs are content hashes (\`b-…\`) for PDFs and EPUBs: cite the \`block_id\`
+from searchable_index.txt. In an EPUB never cite the \`div_id\`: it repeats in
+every chapter, so the link can open the wrong one. Web articles and YouTube
+transcripts have no \`block_id\`; cite their \`div_id\`. Copy IDs exactly as found.
 
 This renders as a clickable link in the app that scrolls to the exact location.
 
@@ -791,6 +801,7 @@ export function indexFile(
       if (
         err instanceof PdfUnreadableError ||
         err?.name === 'PdfUnreadableError' ||
+        err?.name === 'EpubUnreadableError' ||
         /No OPF file|Missing spine or manifest|end of central directory|corrupt|Invalid PDF/i.test(message)
       ) {
         try { recordFailed(rootDir, filePath, message) } catch {}

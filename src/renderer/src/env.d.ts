@@ -86,6 +86,11 @@ interface ElectronAPI {
   epubMetadata: (rootDir: string, fileHash: string) => Promise<any>
   epubChunk: (rootDir: string, fileHash: string, chunkFilename: string) => Promise<string | null>
   epubImage: (rootDir: string, fileHash: string, imagePath: string) => Promise<string | null>
+  epubReadBook: (filePath: string) => Promise<Uint8Array>
+  readingStateGet: (rootDir: string, docHash: string) => Promise<{ locator?: string; flow?: 'scrolled' | 'paginated'; fontScale?: number; progress?: number; updatedAt?: number }>
+  readingStateSet: (rootDir: string, docHash: string, state: { locator?: string; flow?: 'scrolled' | 'paginated'; fontScale?: number; progress?: number }) => Promise<{ ok: boolean; error?: string }>
+  claimTextSize: (on: boolean) => void
+  onTextSizeShortcut: (callback: (direction: -1 | 0 | 1) => void) => () => void
   epubSummaryRead: (rootDir: string, fileHash: string, summaryType: string, chunkFilename: string) => Promise<string | null>
   epubSummaryPrompt: (rootDir: string, fileHash: string, chunkFilename: string) => Promise<{ ok: boolean; prompt?: string; outputPath?: string; error?: string }>
   epubSummaryDelete: (rootDir: string, fileHash: string, summaryType: string, chunkFilename: string) => Promise<{ ok: boolean }>
@@ -121,6 +126,7 @@ interface ElectronAPI {
     docPath: string; blockId: string; quote: string; note?: string
     tags?: string[]; color?: string; section?: string; ai?: boolean
     region?: { page: number; bbox: [number, number, number, number] }
+    locator?: { href?: string; cfi?: string; prefix?: string; suffix?: string }
   }) => Promise<{ ok: boolean; id?: string; file?: string; error?: string }>
   annotationUpdate: (docPath: string, id: string, patch: { note?: string; tags?: string[]; color?: string }) => Promise<{ ok: boolean; error?: string }>
   annotationDelete: (docPath: string, id: string) => Promise<{ ok: boolean; error?: string }>

@@ -28,6 +28,18 @@ export default defineConfig({
         '@': resolve('src/renderer/src')
       }
     },
-    plugins: [react(), tailwindcss()]
+    plugins: [react(), tailwindcss()],
+    build: {
+      rollupOptions: {
+        // reader.html is the EPUB reader page, served on its own origin
+        // (proread-reader://) and embedded as an iframe — see serveReader in
+        // src/main/index.ts. It must sit inside the renderer root so it lands
+        // in out/renderer next to index.html.
+        input: {
+          index: resolve('src/renderer/index.html'),
+          reader: resolve('src/renderer/reader.html')
+        }
+      }
+    }
   }
 })

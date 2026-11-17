@@ -517,12 +517,17 @@ interface OpenFile {
 
 type PendingCitationTarget =
   | { kind: 'pdf'; filePath?: string; page: number; bbox: [number, number, number, number] }
-  | { kind: 'epub'; filePath?: string; chunkFile: string; divId?: string }
+  | { kind: 'epub'; filePath?: string; chunkFile: string; divId?: string; hash?: string; blockId?: string; text?: string; href?: string }
 
 interface EpubCitationTarget {
   chunkFile: string
   divId?: string
   requestId: number
+  /** For the EPUB reader view, which finds the passage by its text. */
+  hash?: string
+  blockId?: string
+  text?: string
+  href?: string
 }
 
 const RECENT_FOLDERS_KEY = 'proread-recent-folders'
@@ -556,7 +561,7 @@ async function addRecentFolder(path: string) {
 type PaletteMode = 'root' | 'theme' | 'terminal-theme' | 'folder' | 'file' | 'search'
 
 /** One retraceable location: a file plus where in it the reader was. */
-type HistoryLoc = { file: OpenFile; page?: number; scrollTop?: number }
+type HistoryLoc = { file: OpenFile; page?: number; scrollTop?: number; /** EPUB position (serialized Locator). */ locator?: string }
 /** A pane tab: its buffer plus Chrome-style back/forward location stacks. */
 type Tab = { file: OpenFile | null; back: HistoryLoc[]; forward: HistoryLoc[] }
 const emptyTab = (): Tab => ({ file: null, back: [], forward: [] })
@@ -951,11 +956,11 @@ function CommandPalette({
                 color: 'var(--foreground)',
                 background: i === selectedIndex ? 'var(--accent)' : 'transparent',
                 border: 'none', cursor: 'pointer',
-                display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12,
               }}
             >
-              <span>{item.label}</span>
-              {item.detail && <span style={{ fontSize: 10, color: 'var(--muted-foreground)' }}>{item.detail}</span>}
+              <span style={{ flexShrink: 0, maxWidth: '70%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.label}</span>
+              {item.detail && <span style={{ flex: 1, minWidth: 0, textAlign: 'right', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 10, color: 'var(--muted-foreground)' }}>{item.detail}</span>}
             </button>
           ))}
         </div>
@@ -1007,6 +1012,17 @@ function SettingsModal({ open, onClose, theme, setTheme, vimEnabled, setVimEnabl
   useEffect(() => {
     if (editing) setTimeout(() => inputRef.current?.focus(), 50)
   }, [editing])
+
+  // Escape closes, like every other overlay (the key editor handles its own
+  // Escape first, so only close when no key is being edited).
+  useEffect(() => {
+    if (!open) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !editing) onClose()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [open, editing, onClose])
 
   if (!open) return null
 
@@ -1104,7 +1120,8 @@ function SettingsModal({ open, onClose, theme, setTheme, vimEnabled, setVimEnabl
               >
                 <span style={{
                   position: 'absolute', top: 2, left: terminalThemeFollow ? 18 : 2,
-                  width: 16, height: 16, borderRadius: 8, background: 'white', transition: 'left 0.2s',
+                  width: 16, height: 16, borderRadius: 8, transition: 'left 0.2s',
+                  background: terminalThemeFollow ? 'var(--primary-foreground)' : 'var(--muted-foreground)',
                 }} />
               </button>
             </div>
@@ -1167,7 +1184,8 @@ function SettingsModal({ open, onClose, theme, setTheme, vimEnabled, setVimEnabl
               >
                 <span style={{
                   position: 'absolute', top: 2, left: tabsAutoHide ? 18 : 2,
-                  width: 16, height: 16, borderRadius: 8, background: 'white', transition: 'left 0.2s',
+                  width: 16, height: 16, borderRadius: 8, transition: 'left 0.2s',
+                  background: tabsAutoHide ? 'var(--primary-foreground)' : 'var(--muted-foreground)',
                 }} />
               </button>
             </div>
@@ -1862,7 +1880,7 @@ export default function App() {
     const f = panel === 2 ? openFile2 : openFile
     if (!f) return null
     const pos = loadPosition(f.path)
-    return { file: f, page: pos?.page, scrollTop: pos?.scrollTop }
+    return { file: f, page: pos?.page, scrollTop: pos?.scrollTop, locator: pos?.locator }
   }, [openFile, openFile2])
 
   const pushHistory = useCallback((panel: 1 | 2, loc: HistoryLoc | null) => {
@@ -1890,8 +1908,8 @@ export default function App() {
     }))
     // Restore: seed scroll-memory with the recorded position, then reopen with
     // a nonce so a same-file PDF remounts at the target page.
-    if (loc.page !== undefined || loc.scrollTop !== undefined) {
-      savePosition(loc.file.path, { page: loc.page, scrollTop: loc.scrollTop })
+    if (loc.page !== undefined || loc.scrollTop !== undefined || loc.locator !== undefined) {
+      savePosition(loc.file.path, { page: loc.page, scrollTop: loc.scrollTop, locator: loc.locator })
     }
     const restored: OpenFile = { ...loc.file, initialPage: loc.page, navSeq: Date.now() }
     ;(panel === 2 ? setOpenFile2 : setOpenFile)(restored)
@@ -2705,6 +2723,10 @@ export default function App() {
         chunkFile: target.chunkFile,
         divId: target.divId,
         requestId: Date.now(),
+        hash: target.hash,
+        blockId: target.blockId,
+        text: target.text,
+        href: target.href,
       })
     }
   }, [])
@@ -2743,7 +2765,7 @@ export default function App() {
 
     const target: PendingCitationTarget =
       result.documentType === 'epub' || result.documentType === 'html' || result.documentType === 'youtube'
-        ? { kind: 'epub', filePath: result.filePath, chunkFile: result.chunkFile, divId: result.divId }
+        ? { kind: 'epub', filePath: result.filePath, chunkFile: result.chunkFile, divId: result.divId, hash, blockId: result.blockId, text: result.text, href: result.href }
         : { kind: 'pdf', filePath: result.filePath, page: result.page, bbox: result.bbox }
 
     const needsOpen = result.filePath && (!openFile || openFile.path !== result.filePath)
@@ -2795,47 +2817,41 @@ export default function App() {
   }, [handleFileSelect, handleCitationClick])
 
   // --- Resize logic ---
-  const handleLeftResize = useCallback((e: React.MouseEvent) => {
+  // A panel-edge drag follows the pointer across the whole window. Embedded
+  // frames (the EPUB reader, the browser viewer) receive mouse events of their
+  // own, so while the pointer is over one the app sees no moves and no
+  // release: the panel stops following and the drag sticks. For the length of
+  // the drag, frames don't take the pointer (see .panel-resizing in globals.css).
+  const startPanelDrag = useCallback((e: React.MouseEvent, onMove: (dx: number) => void) => {
     e.preventDefault()
     const startX = e.clientX
-    const startWidth = leftWidth
-
-    const onMove = (ev: MouseEvent) => {
-      const newWidth = Math.max(150, Math.min(500, startWidth + (ev.clientX - startX)))
-      setLeftWidth(newWidth)
-    }
-    const onUp = () => {
-      document.removeEventListener('mousemove', onMove)
-      document.removeEventListener('mouseup', onUp)
+    const move = (ev: MouseEvent) => onMove(ev.clientX - startX)
+    const end = () => {
+      document.removeEventListener('mousemove', move)
+      document.removeEventListener('mouseup', end)
+      window.removeEventListener('blur', end)
+      document.body.classList.remove('panel-resizing')
       document.body.style.cursor = ''
       document.body.style.userSelect = ''
     }
-    document.addEventListener('mousemove', onMove)
-    document.addEventListener('mouseup', onUp)
+    document.addEventListener('mousemove', move)
+    document.addEventListener('mouseup', end)
+    // Letting go outside the window (or switching apps) ends the drag too.
+    window.addEventListener('blur', end)
+    document.body.classList.add('panel-resizing')
     document.body.style.cursor = 'col-resize'
     document.body.style.userSelect = 'none'
-  }, [leftWidth])
+  }, [])
+
+  const handleLeftResize = useCallback((e: React.MouseEvent) => {
+    const startWidth = leftWidth
+    startPanelDrag(e, (dx) => setLeftWidth(Math.max(150, Math.min(500, startWidth + dx))))
+  }, [leftWidth, startPanelDrag])
 
   const handleRightResize = useCallback((e: React.MouseEvent) => {
-    e.preventDefault()
-    const startX = e.clientX
     const startWidth = rightWidth
-
-    const onMove = (ev: MouseEvent) => {
-      const newWidth = Math.max(300, Math.min(window.innerWidth - 200, startWidth - (ev.clientX - startX)))
-      setRightWidth(newWidth)
-    }
-    const onUp = () => {
-      document.removeEventListener('mousemove', onMove)
-      document.removeEventListener('mouseup', onUp)
-      document.body.style.cursor = ''
-      document.body.style.userSelect = ''
-    }
-    document.addEventListener('mousemove', onMove)
-    document.addEventListener('mouseup', onUp)
-    document.body.style.cursor = 'col-resize'
-    document.body.style.userSelect = 'none'
-  }, [rightWidth])
+    startPanelDrag(e, (dx) => setRightWidth(Math.max(300, Math.min(window.innerWidth - 200, startWidth - dx))))
+  }, [rightWidth, startPanelDrag])
 
   // Top-bar ingredients. Normal mode composes them into one full-width bar;
   // with tabs.autoHide the sidebar and terminal keep their header rows
@@ -3214,6 +3230,7 @@ export default function App() {
           <div
             className={`w-1 cursor-col-resize hover:bg-primary/20 transition-colors shrink-0 zen-fadeable${panelsFaded ? ' zen-faded' : ''}`}
             onMouseDown={handleLeftResize}
+            data-testid="left-panel-resize"
           />
         </>
       )}
@@ -3330,7 +3347,7 @@ export default function App() {
                 <TerminalTabView ptyId={t.file!.ptyId!} theme={effectiveTerminalTheme.theme} active={openFile?.path === t.file!.path} />
               </div>
             ))}
-            <ViewerPanel file={openFile?.type === 'terminal' ? null : openFile} onAskAgent={handleAskAgent} onSetChatInput={handleSetChatInput} onFileSelect={handleFileSelect} currentPage={currentPage} onPageChange={setCurrentPage} onDocumentReady={handleDocumentReady} highlightBboxes={highlightBboxes} highlightPageNumber={highlightPageNumber} highlightRequestId={highlightRequestId} epubCitationTarget={epubCitationTarget} vimEnabled={vimEnabled} mdViewMode={mdViewMode} kmapViewMode={kmapViewMode} onCitationClick={handleCitationClick} onClose={() => (isPopout ? window.close() : setCenterCollapsed(true))} onGoBack={() => historyGo(1, -1)} canGoBack={(tabs1[activeTab1]?.back.length ?? 0) > 0} onGoForward={() => historyGo(1, 1)} canGoForward={(tabs1[activeTab1]?.forward.length ?? 0) > 0} onJump={(f, fromPage) => pushHistory(1, { file: f, page: fromPage })} rootDir={rootDir || undefined} onToggleNotes={handleToggleNotes} onOpenPageInNewTab={(f, page) => { newTab(1); setOpenFile({ ...f, initialPage: page }) }} />
+            <ViewerPanel file={openFile?.type === 'terminal' ? null : openFile} onAskAgent={handleAskAgent} onSetChatInput={handleSetChatInput} onFileSelect={handleFileSelect} currentPage={currentPage} onPageChange={setCurrentPage} onDocumentReady={handleDocumentReady} highlightBboxes={highlightBboxes} highlightPageNumber={highlightPageNumber} highlightRequestId={highlightRequestId} epubCitationTarget={epubCitationTarget} vimEnabled={vimEnabled} mdViewMode={mdViewMode} kmapViewMode={kmapViewMode} onCitationClick={handleCitationClick} onClose={() => (isPopout ? window.close() : setCenterCollapsed(true))} onGoBack={() => historyGo(1, -1)} canGoBack={(tabs1[activeTab1]?.back.length ?? 0) > 0} onGoForward={() => historyGo(1, 1)} canGoForward={(tabs1[activeTab1]?.forward.length ?? 0) > 0} onJump={(f, fromPage, fromLocator) => pushHistory(1, { file: f, page: fromPage, locator: fromLocator })} rootDir={rootDir || undefined} onToggleNotes={handleToggleNotes} onOpenPageInNewTab={(f, page) => { newTab(1); setOpenFile({ ...f, initialPage: page }) }} />
           </div>
           {findOpen && <FindBar containerRef={mainAreaRef} onClose={() => setFindOpen(false)} />}
                   </div>
@@ -3417,7 +3434,7 @@ export default function App() {
                   canGoBack={(tabs2[activeTab2]?.back.length ?? 0) > 0}
                   onGoForward={() => historyGo(2, 1)}
                   canGoForward={(tabs2[activeTab2]?.forward.length ?? 0) > 0}
-                  onJump={(f, fromPage) => pushHistory(2, { file: f, page: fromPage })}
+                  onJump={(f, fromPage, fromLocator) => pushHistory(2, { file: f, page: fromPage, locator: fromLocator })}
                 />
               </div>
             </div>
@@ -3461,6 +3478,7 @@ export default function App() {
         <div
           className={`w-1 cursor-col-resize hover:bg-primary/20 transition-colors shrink-0 zen-fadeable${panelsFaded ? ' zen-faded' : ''}`}
           onMouseDown={handleRightResize}
+          data-testid="right-panel-resize"
         />
       )}
 
@@ -3506,7 +3524,7 @@ export default function App() {
                 {terminalFullscreen && (
                   <button
                     onClick={toggleTerminalFullscreen}
-                    title="Exit terminal fullscreen (⌘⇧F)"
+                    title="Exit terminal fullscreen (⌘⇧J)"
                     style={{
                       position: 'absolute',
                       top: 8,
@@ -3520,7 +3538,7 @@ export default function App() {
                       border: '1px solid rgba(255,255,255,0.12)',
                     }}
                   >
-                    ⌘⇧F to exit
+                    ⌘⇧J to exit
                   </button>
                 )}
               </div>

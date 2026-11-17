@@ -1,8 +1,8 @@
 /**
  * Reading the annotation sidecar (`<full filename>.md`) in the renderer.
  *
- * The markdown file is the store — see resources/proread-notes.cjs, which is
- * how agents write it. This module only reads: parse the file, then resolve
+ * The markdown file is the store — see resources/sidecar-core.mjs for the
+ * format. This module only reads: parse the file, then resolve
  * each annotation's quote onto the document so viewers can paint it.
  *
  * Anchoring: the citation locates the block the highlight *starts* in; the
@@ -10,6 +10,10 @@
  * needs no special syntax — we walk forward through blocks, consuming the
  * quote as we go.
  */
+
+import { parseSidecar as parseSidecarCore } from '../../../../resources/sidecar-core.mjs'
+import type { SidecarLocator } from '../../../../resources/sidecar-core.mjs'
+import { normalizeForMatch } from '../../../shared/locator'
 
 export interface Annotation {
   id: string
@@ -23,6 +27,9 @@ export interface Annotation {
    *  bbox instead of resolving through block text. Normalized against the
    *  pdf.js viewport at capture time, so they survive index changes. */
   region?: { page: number; bbox: [number, number, number, number] }
+  /** Where the quote sits in the book (href, CFI, surrounding text), when the
+   *  highlight was made in a viewer that records it. */
+  locator?: SidecarLocator
 }
 
 export const ANNOTATION_COLORS: Record<string, string> = {
@@ -43,83 +50,13 @@ export function sidecarPathFor(docPath: string): string {
 }
 
 /**
- * Parse a sidecar. Mirrors the writer in resources/proread-notes.cjs and is
- * deliberately tolerant — unrecognised content is skipped, never an error,
- * because users hand-edit these files.
+ * Parse a sidecar. The format lives in resources/sidecar-core.mjs (shared
+ * with the app's writer and the agent CLI); parsing is deliberately tolerant —
+ * unrecognised content is skipped, never an error, because users hand-edit
+ * these files.
  */
 export function parseSidecar(content: string): { source: string; hash: string; annotations: Annotation[] } {
-  let source = ''
-  let hash = ''
-  let body = content
-
-  const fm = content.match(/^---\n([\s\S]*?)\n---\n?/)
-  if (fm) {
-    for (const line of fm[1].split('\n')) {
-      const m = line.match(/^(\w+):\s*(.*)$/)
-      if (!m) continue
-      if (m[1] === 'source') source = m[2].trim()
-      if (m[1] === 'hash') hash = m[2].trim()
-    }
-    body = content.slice(fm[0].length)
-  }
-
-  const annotations: Annotation[] = []
-  const lines = body.split('\n')
-  let section = ''
-  let i = 0
-  while (i < lines.length) {
-    const heading = lines[i].match(/^##\s+(.*)$/)
-    if (heading) {
-      section = heading[1].trim()
-      i++
-      continue
-    }
-    if (lines[i].startsWith('>')) {
-      const quoteLines: string[] = []
-      while (i < lines.length && lines[i].startsWith('>')) {
-        quoteLines.push(lines[i].replace(/^>\s?/, ''))
-        i++
-      }
-      const quote = quoteLines.join('\n').trim()
-
-      let cite: Annotation['cite'] = null
-      let tags: string[] = []
-      let meta: any = {}
-      if (i < lines.length && lines[i].includes('[cite:')) {
-        const metaLine = lines[i]
-        const c = metaLine.match(/\[cite:([a-f0-9]+):([A-Za-z0-9_\-!.]+)\]/)
-        if (c) cite = { hash: c[1], blockId: c[2] }
-        tags = (metaLine.match(/#[\w-]+/g) || []).map((t) => t.slice(1))
-        const pr = metaLine.match(/<!--\s*pr:(\{.*?\})\s*-->/)
-        if (pr) {
-          try { meta = JSON.parse(pr[1]) } catch {}
-        }
-        i++
-      }
-
-      const noteLines: string[] = []
-      while (i < lines.length && !lines[i].startsWith('>') && !/^##\s+/.test(lines[i])) {
-        noteLines.push(lines[i])
-        i++
-      }
-
-      annotations.push({
-        id: meta.id || '',
-        color: meta.c || 'yellow',
-        section,
-        quote,
-        cite,
-        tags,
-        note: noteLines.join('\n').trim(),
-        region: meta.r && typeof meta.r.p === 'number' && Array.isArray(meta.r.b)
-          ? { page: meta.r.p, bbox: meta.r.b }
-          : undefined,
-      })
-      continue
-    }
-    i++
-  }
-  return { source, hash, annotations }
+  return parseSidecarCore(content)
 }
 
 /** Load and parse the sidecar for a document. Missing file → no annotations. */
@@ -132,24 +69,8 @@ export async function loadAnnotations(docPath: string): Promise<Annotation[]> {
   }
 }
 
-/**
- * Comparison key for matching a quote against index/DOM text. Ignores ALL
- * whitespace (survives reflow and block-join differences) and folds the
- * unicode variants that routinely differ between a rendered text layer and
- * the extracted index text: curly quotes/apostrophes, en/em dashes,
- * ligatures (ﬁ → fi, via NFKC), NBSP, and soft hyphens.
- */
-export function normalizeForMatch(s: string): string {
-  return s
-    .normalize('NFKC')
-    .replace(/[\u2018\u2019\u201A\u201B\u2032]/g, "'") // curly single quotes / prime
-    .replace(/[\u201C\u201D\u201E\u201F\u2033]/g, '"') // curly double quotes
-    .replace(/[\u2010-\u2015\u2212]/g, '-') // hyphen/en/em dashes, minus
-    .replace(/\u2026/g, '...') // ellipsis
-    .replace(/\u00AD/g, '') // soft hyphen
-    .replace(/\s+/g, '')
-    .toLowerCase()
-}
+// The shared quote normalizer lives with the Locator model.
+export { normalizeForMatch }
 
 export interface IndexBlock {
   blockId: string
@@ -202,16 +123,24 @@ function blockAnchorsQuote(blockText: string, quote: string): boolean {
   return false
 }
 
+/** Minimum normalized length for placing a quote that has no [cite:] id. */
+const MIN_UNCITED_QUOTE_CHARS = 24
+
 /**
  * Which blocks does this annotation cover? Starts at the cited block and walks
  * forward while the quote is still being consumed, so multi-block highlights
  * resolve without any range syntax in the file.
  */
 export function blocksForAnnotation(annotation: Annotation, blocks: IndexBlock[]): IndexBlock[] {
-  if (!annotation.cite) return []
-  let startIdx = blocks.findIndex((b) => b.blockId === annotation.cite!.blockId)
-
+  // A hand-written entry (quote, no [cite:] line) has no id to start from,
+  // but the quote alone is enough to locate it below — the EPUB painter
+  // already shows such entries, so PDFs shouldn't silently drop them.
+  // With no id, placement rests on content alone — so require a quote long
+  // enough to be distinctive; a short phrase ("the model") would otherwise
+  // paint the first block anywhere in the document that happens to contain it.
   const quote = normalizeForMatch(annotation.quote)
+  if (!annotation.cite && quote.length < MIN_UNCITED_QUOTE_CHARS) return []
+  let startIdx = annotation.cite ? blocks.findIndex((b) => b.blockId === annotation.cite!.blockId) : -1
   // Re-indexing renumbers blocks (segmentation changes shift every id after
   // them), so the recorded blockId can point at the wrong block — or at
   // nothing. The quote is the durable anchor: when the id-resolved block
@@ -290,78 +219,4 @@ export function blocksForAnnotation(annotation: Annotation, blocks: IndexBlock[]
     return blocks.slice(startIdx, endIdx + 1)
   }
   return covered
-}
-
-
-/**
- * Paint a quote inside a DOM subtree, wrapping the matched characters in
- * <mark>. Handles quotes that span multiple elements, which is the normal
- * case: block text in the index is the *stripped concatenation* of a block's
- * text nodes, so a quote taken from it rarely lines up with any single node.
- *
- * Matching ignores whitespace entirely on both sides, which makes it immune to
- * reflow and to the difference between the index's concatenation and the
- * rendered markup. Returns true if anything was painted.
- */
-export function paintQuote(
-  scope: Element,
-  quote: string,
-  attrs: { id: string; color: string }
-): boolean {
-  const needle = quote.replace(/\s+/g, '').toLowerCase()
-  if (!needle) return false
-
-  // Flatten the subtree's text, remembering where each kept character came from.
-  const chars: Array<{ node: Text; offset: number }> = []
-  let flat = ''
-  const walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT)
-  let node: Text | null
-  while ((node = walker.nextNode() as Text | null)) {
-    if (node.parentElement?.closest('mark[data-annotation-id]')) continue
-    const text = node.textContent || ''
-    for (let i = 0; i < text.length; i++) {
-      if (/\s/.test(text[i])) continue
-      flat += text[i].toLowerCase()
-      chars.push({ node, offset: i })
-    }
-  }
-
-  const at = flat.indexOf(needle)
-  if (at === -1) return false
-  const slice = chars.slice(at, at + needle.length)
-  if (!slice.length) return false
-
-  // Group the matched characters by their text node, then wrap each run.
-  // Reverse order so splitText offsets stay valid as we mutate.
-  const runs = new Map<Text, { start: number; end: number }>()
-  for (const c of slice) {
-    const run = runs.get(c.node)
-    if (!run) runs.set(c.node, { start: c.offset, end: c.offset + 1 })
-    else {
-      run.start = Math.min(run.start, c.offset)
-      run.end = Math.max(run.end, c.offset + 1)
-    }
-  }
-
-  let painted = false
-  for (const [textNode, run] of Array.from(runs.entries()).reverse()) {
-    try {
-      let target = textNode
-      if (run.start > 0) target = target.splitText(run.start)
-      const length = run.end - run.start
-      if (target.length > length) target.splitText(length)
-      const mark = document.createElement('mark')
-      mark.setAttribute('data-annotation-id', attrs.id)
-      mark.setAttribute('data-annotation-color', attrs.color)
-      mark.style.background = colorFor(attrs.color)
-      mark.style.color = 'inherit'
-      mark.style.borderRadius = '2px'
-      target.parentNode?.replaceChild(mark, target)
-      mark.appendChild(target)
-      painted = true
-    } catch {
-      // Leave the DOM untouched if a node can't be split cleanly.
-    }
-  }
-  return painted
 }

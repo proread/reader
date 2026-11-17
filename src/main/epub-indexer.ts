@@ -47,6 +47,19 @@ const CHUNK_TAGS = 'p, li, blockquote, h1, h2, h3, h4, h5, h6'
 const HEADINGS = new Set(['h1', 'h2', 'h3', 'h4', 'h5', 'h6'])
 const MIN_WORDS = 50
 const MAX_WORDS = 200
+const MAX_EPUB_BYTES = 1024 * 1024 * 1024 // 1 GB on disk
+const MAX_EPUB_UNCOMPRESSED_BYTES = 1024 * 1024 * 1024 // 1 GB inflated, all entries
+// One entry is inflated as a single string/buffer; stay well under V8's
+// maximum string length (~512 MB) so a huge chapter fails cleanly here.
+const MAX_EPUB_ENTRY_BYTES = 256 * 1024 * 1024
+
+/** A structurally unindexable EPUB (cached as a permanent failure). */
+export class EpubUnreadableError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'EpubUnreadableError'
+  }
+}
 
 export function getFileHash(filePath: string): string {
   const stat = fs.statSync(filePath)
@@ -180,10 +193,38 @@ export async function extractEpub(
 ): Promise<{ title: string; author: string; chunks: EpubChunkInfo[]; blocks: EpubBlock[] }> {
   const chunksDir = path.join(indexDir, 'chunks')
   const imagesDir = path.join(chunksDir, 'images')
-  fs.mkdirSync(imagesDir, { recursive: true })
 
+  // The whole archive is read into memory, and entries are inflated in
+  // memory too — so refuse absurd archives up front with a clear error
+  // instead of letting the process run out of heap. These checks use the
+  // sizes the archive DECLARES: they catch honest giants and naive bombs,
+  // not an archive that lies about its sizes (that needs streaming
+  // inflation with a byte budget — tracked in the EPUB engine plan).
+  // All caps are far above any real book, comics included. Checked before
+  // creating the index folder so a refused book leaves nothing behind.
+  const { size } = await fsp.stat(epubPath)
+  if (size > MAX_EPUB_BYTES) {
+    throw new EpubUnreadableError(`EPUB too large to index (${Math.round(size / 1048576)} MB; limit ${MAX_EPUB_BYTES / 1048576} MB)`)
+  }
   const zip = await JSZip.loadAsync(await fsp.readFile(epubPath))
   const names = Object.keys(zip.files)
+  let declared = 0
+  for (const n of names) {
+    // JSZip keeps the central directory's declared size on a private field;
+    // read it defensively (absent → 0) rather than inflating to measure.
+    const raw = (zip.files[n] as unknown as { _data?: { uncompressedSize?: number } })._data?.uncompressedSize
+    if (typeof raw !== 'number' || raw === 0) continue
+    // JSZip reads the 32-bit field as signed: sizes ≥ 2 GB come back negative.
+    const u = raw < 0 ? raw + 2 ** 32 : raw
+    if (u > MAX_EPUB_ENTRY_BYTES) {
+      throw new EpubUnreadableError(`EPUB entry ${n} expands to ${Math.round(u / 1048576)} MB (limit ${MAX_EPUB_ENTRY_BYTES / 1048576} MB per entry)`)
+    }
+    declared += u
+  }
+  if (declared > MAX_EPUB_UNCOMPRESSED_BYTES) {
+    throw new EpubUnreadableError(`EPUB expands to ${Math.round(declared / 1048576)} MB uncompressed (limit ${MAX_EPUB_UNCOMPRESSED_BYTES / 1048576} MB)`)
+  }
+  fs.mkdirSync(imagesDir, { recursive: true })
 
   const opfPath = names.find((n) => n.endsWith('.opf'))
   if (!opfPath) throw new Error('No OPF file found in EPUB')
@@ -412,7 +453,9 @@ export async function extractEpub(
 function buildSearchableIndex(blocks: EpubBlock[]): string {
   const lines: string[] = []
   for (const b of blocks) {
-    lines.push(`div_id:${b.divId} chapter:${b.chapter} chunk_file:${b.chunkFile}`)
+    // block_id is unique in the book and is what agents cite; div_id repeats
+    // in every chapter and is kept for older tooling and citations.
+    lines.push(`block_id:${b.blockId} div_id:${b.divId} chapter:${b.chapter} chunk_file:${b.chunkFile}`)
     lines.push(b.text)
     lines.push('')
   }
@@ -430,7 +473,10 @@ function buildSearchableIndex(blocks: EpubBlock[]): string {
 // changed from ordinals to content hashes (block-id.ts); divIds — the anchors
 // inside chunk HTML — are untouched. Never bundle an extraction change into
 // an ID-scheme bump.
-export const INDEXER_VERSION = 3
+// Version 4 changes neither extraction nor ids: searchable_index.txt gains
+// each block's block_id, so agents reading it cite the id that is unique in
+// the book instead of the div_id that repeats in every chapter.
+export const INDEXER_VERSION = 4
 
 /** Whether an existing index came from the current extractor. */
 export function epubIndexIsCurrent(indexDir: string): boolean {

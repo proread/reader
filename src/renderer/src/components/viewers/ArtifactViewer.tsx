@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { touchesBasename } from '../../lib/fs-change'
+import { useAppIsDark } from '../../lib/app-theme'
 import { Minus, Plus } from 'lucide-react'
 
 /**
@@ -121,25 +122,10 @@ function resolveLibraryPath(artifactPath: string, target: string, rootDir: strin
   return abs.startsWith(root + '/') ? abs : null
 }
 
-// Proread's dark themes (class on <html>, see globals.css).
-const DARK_THEME_CLASSES = ['dark', 'soft-dark', 'ghostty']
-const appIsDark = () => DARK_THEME_CLASSES.some((c) => document.documentElement.classList.contains(c))
-
-/**
- * Artifacts follow Proread's theme, not the OS appearance. Chromium makes an
- * iframe's prefers-color-scheme follow the color-scheme of the <iframe>
- * element in the embedding page, so pages that style for
- * prefers-color-scheme switch with the app (live, on theme change).
- */
-function useAppIsDark(): boolean {
-  const [dark, setDark] = useState(appIsDark)
-  useEffect(() => {
-    const obs = new MutationObserver(() => setDark(appIsDark()))
-    obs.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
-    return () => obs.disconnect()
-  }, [])
-  return dark
-}
+// Artifacts follow Proread's theme, not the OS appearance (useAppIsDark).
+// Chromium makes an iframe's prefers-color-scheme follow the color-scheme of
+// the <iframe> element in the embedding page, so pages that style for
+// prefers-color-scheme switch with the app (live, on theme change).
 
 export function ArtifactViewer({ filePath, rootDir, onOpenFile }: {
   filePath: string

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, ipcMain, dialog, globalShortcut, shell, clipboard, crashReporter, protocol, screen } from 'electron'
+import { app, BrowserWindow, Menu, ipcMain, dialog, globalShortcut, shell, clipboard, crashReporter, protocol, screen, net } from 'electron'
 import { join, relative } from 'path'
 import * as fsPath from 'path'
 import * as fs from 'fs'
@@ -17,6 +17,7 @@ import { readConfig, writeConfigKey, ensureConfigFile, configPath } from './conf
 import { installFileLogger, getLogFilePath } from './file_logger'
 import { registerBrowserHandlers, initBrowsingSession } from './browser'
 import { addAnnotation, updateAnnotation, deleteAnnotation, type AnnotationInput } from './annotations'
+import { readReadingState, writeReadingState } from './reading-state'
 
 // Bump V8 main-process heap from default ~1.4GB → 4GB. Buys time while we
 // hunt the leak that causes OOM ~5min after launch on big libraries.
@@ -115,6 +116,10 @@ protocol.registerSchemesAsPrivileged([
   // again separates any hostile markup that reaches the DOM from the disk.
   // The handler only serves paths inside folders the user has opened.
   { scheme: 'proread-file', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
+  // The EPUB reader page lives on its own origin (see serveReader below):
+  // book content must never share an origin with the app window, which holds
+  // electronAPI. `standard` gives it real origin semantics; nothing else.
+  { scheme: 'proread-reader', privileges: { standard: true, secure: true } },
 ])
 
 // Roots the proread-file scheme may serve from: every folder opened this
@@ -130,6 +135,152 @@ function isServablePath(target: string): boolean {
   }
   return false
 }
+
+// --- EPUB reader origin ------------------------------------------------------
+//
+// proread-reader://app/reader.html is the page that renders EPUBs (foliate-js).
+// It is embedded in the app window as an iframe on a DIFFERENT origin, with no
+// preload and no electronAPI, and talks to the app only over postMessage. A
+// book is untrusted input: foliate renders each section in a same-origin blob
+// iframe whose sandbox it documents as ineffective, so the boundary that keeps
+// a hostile book away from the terminal bridge is this origin plus the policy
+// below — which the section documents inherit.
+//
+// The policy allows the reader's own scripts and nothing else: no inline or
+// book script, no network of any kind (remote images, fonts, @import beacons,
+// fetch of proread-file://), no forms, no plugins. Only the app may embed it.
+const READER_CSP = [
+  "default-src 'none'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline' blob:",
+  'img-src blob: data:',
+  'font-src blob: data:',
+  'media-src blob: data:',
+  "connect-src 'none'",
+  'frame-src blob:',
+  "object-src 'none'",
+  "form-action 'none'",
+  "base-uri 'none'",
+  // Only the app window may embed the page: file: in a packaged build, the
+  // local dev server in development.
+  'frame-ancestors file: http://localhost:*',
+].join('; ')
+
+/** Paths the reader origin may load in a packaged build. */
+const READER_PROD_PATH = /^\/(reader\.html|assets\/[A-Za-z0-9._-]+)$/
+
+/**
+ * In dev the page and its modules come from the vite dev server, proxied so
+ * they keep the reader origin. Only what the reader entry needs is reachable:
+ * its own sources, the shared modules it imports, and vite's dependency and
+ * client paths — not the app's sources, and not arbitrary /@fs/ files.
+ */
+function isAllowedDevReaderPath(pathname: string): boolean {
+  if (pathname === '/reader.html') return true
+  const repo = fsPath.resolve(__dirname, '../..')
+  const prefixes = [
+    '/src/reader/',
+    '/@vite/',
+    '/@id/',
+    '/node_modules/.vite/',
+    `/@fs${repo}/src/renderer/src/reader/`,
+    `/@fs${repo}/src/shared/`,
+    `/@fs${repo}/resources/sidecar-core.mjs`,
+    `/@fs${repo}/node_modules/`,
+  ]
+  return prefixes.some((p) => pathname.startsWith(p))
+}
+
+const READER_TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json',
+  '.woff2': 'font/woff2',
+}
+
+async function serveReader(request: Request): Promise<Response> {
+  const notFound = () => new Response('not found', { status: 404, headers: { 'Content-Security-Policy': READER_CSP } })
+  try {
+    const url = new URL(request.url)
+    if (url.host !== 'app' || request.method !== 'GET') return notFound()
+    const pathname = decodeURIComponent(url.pathname)
+    // The URL parser has already collapsed dot segments; refuse anything that
+    // still smells like traversal after decoding rather than reason about it.
+    if (pathname.includes('..') || pathname.includes('\\') || pathname.includes('\0')) return notFound()
+
+    let body: Uint8Array<ArrayBuffer>
+    let type: string
+    const devServer = process.env.ELECTRON_RENDERER_URL
+    if (devServer) {
+      if (!isAllowedDevReaderPath(pathname)) return notFound()
+      const upstream = await net.fetch(new URL(pathname + url.search, devServer).toString())
+      if (!upstream.ok) return notFound()
+      body = new Uint8Array(await upstream.arrayBuffer())
+      type = upstream.headers.get('content-type') || 'application/octet-stream'
+    } else {
+      if (!READER_PROD_PATH.test(pathname)) return notFound()
+      const file = join(__dirname, '../renderer', pathname)
+      body = new Uint8Array(await fsp.readFile(file))
+      type = READER_TYPES[fsPath.extname(file).toLowerCase()] || 'application/octet-stream'
+    }
+    return new Response(body, {
+      status: 200,
+      headers: {
+        'Content-Type': type,
+        'Content-Security-Policy': READER_CSP,
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'no-store',
+      },
+    })
+  } catch (err: any) {
+    console.error('[proread-reader] could not serve:', err?.message)
+    return notFound()
+  }
+}
+
+/** Largest EPUB handed to the reader frame (it is read whole into memory). */
+const MAX_READER_EPUB_BYTES = 250 * 1024 * 1024
+
+// Bytes of an EPUB for the reader frame. Narrower than fs:readFile on
+// purpose: only .epub files inside an opened library, with a size cap checked
+// before anything is read.
+ipcMain.handle('epub:read-book', async (_event, filePath: string) => {
+  if (typeof filePath !== 'string' || !/\.epub$/i.test(filePath)) throw new Error('not an EPUB file')
+  if (!isServablePath(filePath)) throw new Error('file is outside the opened library')
+  const { size } = await fsp.stat(filePath)
+  if (size > MAX_READER_EPUB_BYTES) {
+    throw new Error(`book too large to open (${Math.round(size / 1048576)} MB; limit ${MAX_READER_EPUB_BYTES / 1048576} MB)`)
+  }
+  return fsp.readFile(filePath)
+})
+
+// Per-book reading state (position, flow, text size) in the opened library.
+// The handlers only touch `.proread/reading/` under a folder the user opened,
+// and the state module validates the hash and every field.
+ipcMain.handle('reading:get', async (_event, rootDir: string, docHash: string) => {
+  if (typeof rootDir !== 'string' || !isServablePath(rootDir)) return {}
+  return readReadingState(rootDir, String(docHash))
+})
+ipcMain.handle('reading:set', async (_event, rootDir: string, docHash: string, state: unknown) => {
+  try {
+    if (typeof rootDir !== 'string' || !isServablePath(rootDir)) throw new Error('folder is not an opened library')
+    if (JSON.stringify(state ?? {}).length > 16_000) throw new Error('reading state too large')
+    writeReadingState(rootDir, String(docHash), state)
+    return { ok: true }
+  } catch (err: any) {
+    return { ok: false, error: String(err?.message || err) }
+  }
+})
+
+// Windows whose active view wants ⌘+ / ⌘− / ⌘0 as "text size" (an EPUB is
+// showing) instead of the default menu's whole-window zoom.
+const textSizeClaims = new Set<number>()
+ipcMain.on('view:claim-text-size', (event, on: boolean) => {
+  if (on) textSizeClaims.add(event.sender.id)
+  else textSizeClaims.delete(event.sender.id)
+})
 
 const userPath = resolveUserPath()
 process.env.PATH = userPath
@@ -526,6 +677,12 @@ function createWindow(init: WindowInit = {}): BrowserWindow {
       _event.preventDefault()
       wc.send('shortcut:find')
     }
+    // ⌘+ / ⌘− / ⌘0 change the book's text size while an EPUB is showing
+    // (claimed before the default menu zooms the whole window).
+    if (mod && textSizeClaims.has(wc.id) && ['=', '+', '-', '0'].includes(input.key)) {
+      _event.preventDefault()
+      wc.send('shortcut:text-size', input.key === '-' ? -1 : input.key === '0' ? 0 : 1)
+    }
     // Cmd+W: the default menu's Close Window accelerator would close the whole
     // app; claim it here so the renderer can close just the active tab (it
     // calls window.close() itself when nothing is left to close).
@@ -887,11 +1044,33 @@ function unsubscribeWatch(wcId: number): void {
   }
 }
 
+/**
+ * Watcher events nobody listens for. Every fs:changed reloads the file tree
+ * and re-walks the library for ⌘P, so the indexer's own writes (index
+ * folders, search.db and its journal, index_state.json — several per
+ * document) used to trigger that churn throughout a bulk index.
+ * Hidden entries at the library root are skipped (as before), plus OS/VCS
+ * noise at any depth (.DS_Store, .git). Nested dot-folders a user or agent
+ * edits in (notes/.drafts, .claude/skills) still notify, so open files there
+ * keep live-reloading. The rest of .proread — at the root or in a nested
+ * library — stays visible: the tree shows it, and snips/pins written there
+ * should appear without a manual refresh. Trade-off: an expanded
+ * .proread/indexes folder in the tree no longer live-updates.
+ */
+function isIgnoredWatchPath(filename: string): boolean {
+  const parts = filename.split(/[\\/]/)
+  if (parts[0].startsWith('.') && parts[0] !== '.proread') return true
+  if (parts.some((p) => p === '.DS_Store' || p === '.git')) return true
+  const at = parts.indexOf('.proread')
+  if (at === -1 || parts.length < at + 2) return false
+  if (parts[at + 1] === 'indexes') return true
+  return parts.length === at + 2 && /^(search\.db|chat\.db|index_state\.json)/.test(parts[at + 1])
+}
+
 function startLibraryWatch(rootDir: string): LibraryWatch {
   const w: LibraryWatch = { watcher: null as unknown as fs.FSWatcher, timer: null, pending: new Set(), subscribers: new Set() }
   w.watcher = fs.watch(rootDir, { recursive: true }, (_eventType, filename) => {
-    // Skip hidden files and .proread internals
-    if (filename && (filename.startsWith('.') && !filename.startsWith('.proread'))) return
+    if (filename && isIgnoredWatchPath(filename)) return
     // Auto-index new .weblink files
     if (filename && filename.endsWith('.weblink')) {
       autoIndexWeblink(rootDir, filename)
@@ -1169,11 +1348,21 @@ ipcMain.handle('index:resolve-cite', async (_event, rootDir: string, hash: strin
     }
     // For EPUB/HTML/YouTube blocks, include chapter/div info
     if (documentType === 'epub' || documentType === 'html' || documentType === 'youtube') {
+      // The book's own path for the chapter this block was indexed from, so
+      // the reader can look for the passage in the right chapter first.
+      let href: string | undefined
+      try {
+        const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8'))
+        const chunk = Array.isArray(meta.chunks) ? meta.chunks.find((c: any) => c?.filename === block.chunkFile) : undefined
+        if (typeof chunk?.original_source === 'string') href = chunk.original_source
+      } catch { /* no metadata: the quote alone still finds it */ }
       return {
         documentType,
         chapter: block.chapter,
         chunkFile: block.chunkFile,
         divId: block.divId,
+        blockId: block.blockId,
+        href,
         text: block.text,
         filePath,
       }
@@ -1523,6 +1712,8 @@ app.whenReady().then(() => {
       return new Response('not found', { status: 404 })
     }
   })
+
+  protocol.handle('proread-reader', serveReader)
 
   setupAppOnce()
   createWindow()

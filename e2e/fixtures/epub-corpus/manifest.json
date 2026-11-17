@@ -1,0 +1,260 @@
+{
+  "description": "Hash-pinned EPUB test corpus. Books are fetched into .cache/ (git-ignored) by fetch.js; nothing here is committed as a binary. Source: IDPF epub3-samples release 20230704 (CC-BY-SA 3.0 unless the IDPF sample table says otherwise).",
+  "allowedLicenses": [
+    "CC-BY-SA-3.0",
+    "CC-BY-3.0",
+    "CC-BY-4.0",
+    "CC-BY-SA-4.0",
+    "CC0-1.0",
+    "Public-Domain"
+  ],
+  "books": [
+    {
+      "id": "accessible_epub_3",
+      "file": "accessible_epub_3.epub",
+      "url": "https://github.com/IDPF/epub3-samples/releases/download/20230704/accessible_epub_3.epub",
+      "sha256": "67f75b8e3cd1abe4bb143d91d5424191d5af3115c9d26ff029a38e19f8d16feb",
+      "bytes": 4051892,
+      "license": "CC-BY-SA-3.0",
+      "exercises": [
+        "nested-toc",
+        "footnotes",
+        "nonfiction",
+        "heavy-css"
+      ]
+    },
+    {
+      "id": "moby-dick",
+      "file": "moby-dick.epub",
+      "url": "https://github.com/IDPF/epub3-samples/releases/download/20230704/moby-dick.epub",
+      "sha256": "81bc079841a38e91a02a7776d04786a2fc311cfd300064e9fc533ce7c54cf7b4",
+      "bytes": 1628868,
+      "license": "CC-BY-SA-3.0",
+      "exercises": [
+        "large-text",
+        "nested-toc",
+        "embedded-fonts"
+      ]
+    },
+    {
+      "id": "mahabharata",
+      "file": "mahabharata.epub",
+      "url": "https://github.com/IDPF/epub3-samples/releases/download/20230704/mahabharata.epub",
+      "sha256": "fd1b19a1258857fe31081e2a22b3013e84663501c731d88a27bc06cf476a8a06",
+      "bytes": 11118097,
+      "license": "CC-BY-SA-3.0",
+      "exercises": [
+        "large-file",
+        "non-latin",
+        "images"
+      ]
+    },
+    {
+      "id": "regime-anticancer-arabic",
+      "file": "regime-anticancer-arabic.epub",
+      "url": "https://github.com/IDPF/epub3-samples/releases/download/20230704/regime-anticancer-arabic.epub",
+      "sha256": "5d10bf6a73f461b7b23294b6e34b72f2a1184c9543a424b4a0f737ed33967e96",
+      "bytes": 110694,
+      "license": "CC-BY-SA-3.0",
+      "exercises": [
+        "rtl"
+      ]
+    },
+    {
+      "id": "israelsailing",
+      "file": "israelsailing.epub",
+      "url": "https://github.com/IDPF/epub3-samples/releases/download/20230704/israelsailing.epub",
+      "sha256": "10c397036d2eb54db172d05c9e3cda4382d04e8e9ce3ddd8741ba7058c3dcd4a",
+      "bytes": 1358190,
+      "license": "CC-BY-SA-3.0",
+      "exercises": [
+        "rtl",
+        "images"
+      ]
+    },
+    {
+      "id": "kusamakura-preview",
+      "file": "kusamakura-preview.epub",
+      "url": "https://github.com/IDPF/epub3-samples/releases/download/20230704/kusamakura-preview.epub",
+      "sha256": "805582bc9680a92deef0bcfef218f5ed91b93c9a686db68c8b7431d97fc37a3b",
+      "bytes": 9995446,
+      "license": "CC-BY-SA-3.0",
+      "exercises": [
+        "cjk",
+        "vertical-text",
+        "large-file"
+      ]
+    },
+    {
+      "id": "wasteland-otf",
+      "file": "wasteland-otf.epub",
+      "url": "https://github.com/IDPF/epub3-samples/releases/download/20230704/wasteland-otf.epub",
+      "sha256": "d99ea3b847d713a84cfd9cba9cccafb550fcd6af1ca6767b2dade182457deebc",
+      "bytes": 743824,
+      "license": "CC-BY-SA-3.0",
+      "exercises": [
+        "embedded-fonts",
+        "footnotes"
+      ]
+    },
+    {
+      "id": "wasteland",
+      "file": "wasteland.epub",
+      "url": "https://github.com/IDPF/epub3-samples/releases/download/20230704/wasteland.epub",
+      "sha256": "1653b9fbe225b89a008f980744d6b89940504a4533b9036821f9d99daf8f6c9c",
+      "bytes": 101904,
+      "license": "CC-BY-SA-3.0",
+      "exercises": [
+        "footnotes",
+        "internal-links"
+      ]
+    },
+    {
+      "id": "childrens-literature",
+      "file": "childrens-literature.epub",
+      "url": "https://github.com/IDPF/epub3-samples/releases/download/20230704/childrens-literature.epub",
+      "sha256": "191d14d07bcaefde647e494256f73d789f265c8edc46c404320641b23c86b76a",
+      "bytes": 161291,
+      "license": "CC-BY-SA-3.0",
+      "exercises": [
+        "nested-toc",
+        "reflowable"
+      ]
+    },
+    {
+      "id": "cole-voyage-of-life",
+      "file": "cole-voyage-of-life.epub",
+      "url": "https://github.com/IDPF/epub3-samples/releases/download/20230704/cole-voyage-of-life.epub",
+      "sha256": "e38ed606ff604e638f737efaf66e0fd0b2997c3eab7432bcba9a00a81a925cf3",
+      "bytes": 970980,
+      "license": "CC-BY-SA-3.0",
+      "exercises": [
+        "fixed-layout"
+      ]
+    },
+    {
+      "id": "page-blanche",
+      "file": "page-blanche.epub",
+      "url": "https://github.com/IDPF/epub3-samples/releases/download/20230704/page-blanche.epub",
+      "sha256": "d2efb562f17d43cef50578d4d67dd7fd991f8f254b6f5a7c28bde7461ea783eb",
+      "bytes": 3136922,
+      "license": "CC-BY-SA-3.0",
+      "exercises": [
+        "fixed-layout",
+        "images"
+      ]
+    },
+    {
+      "id": "haruko-html-jpeg",
+      "file": "haruko-html-jpeg.epub",
+      "url": "https://github.com/IDPF/epub3-samples/releases/download/20230704/haruko-html-jpeg.epub",
+      "sha256": "87b5eaff288e238864d817ea54b4600dc8c6f96789d0efb946b8545d7ad2f0c0",
+      "bytes": 2247393,
+      "license": "CC-BY-SA-3.0",
+      "exercises": [
+        "fixed-layout",
+        "rtl-page-progression"
+      ]
+    },
+    {
+      "id": "sous-le-vent",
+      "file": "sous-le-vent.epub",
+      "url": "https://github.com/IDPF/epub3-samples/releases/download/20230704/sous-le-vent.epub",
+      "sha256": "1ac68b0a334d19ac97338574d6ad0d7a30723315c668c6d74021540b6b3f816d",
+      "bytes": 1156166,
+      "license": "CC-BY-SA-3.0",
+      "exercises": [
+        "fixed-layout",
+        "embedded-fonts"
+      ]
+    },
+    {
+      "id": "linear-algebra",
+      "file": "linear-algebra.epub",
+      "url": "https://github.com/IDPF/epub3-samples/releases/download/20230704/linear-algebra.epub",
+      "sha256": "87e523d8e16c2d1f4b211b47c0495841687a3573c828d3ef36b1f77f91b2abd4",
+      "bytes": 1075489,
+      "license": "CC-BY-SA-3.0",
+      "exercises": [
+        "mathml",
+        "heavy-css",
+        "nonfiction"
+      ]
+    },
+    {
+      "id": "georgia-cfi",
+      "file": "georgia-cfi.epub",
+      "url": "https://github.com/IDPF/epub3-samples/releases/download/20230704/georgia-cfi.epub",
+      "sha256": "85d17e1ee1d39d3e9f59ee959e92a808456c5c371036cba560634c01292c5e06",
+      "bytes": 546028,
+      "license": "CC-BY-SA-3.0",
+      "exercises": [
+        "images",
+        "heavy-css",
+        "nonfiction"
+      ]
+    },
+    {
+      "id": "internallinks",
+      "file": "internallinks.epub",
+      "url": "https://github.com/IDPF/epub3-samples/releases/download/20230704/internallinks.epub",
+      "sha256": "deaf03a1843f52cc5e4cedb226ca8659610efe1be5e810fccf615bcb549238aa",
+      "bytes": 663694,
+      "license": "CC-BY-SA-3.0",
+      "exercises": [
+        "internal-links"
+      ]
+    },
+    {
+      "id": "epub30-spec",
+      "file": "epub30-spec.epub",
+      "url": "https://github.com/IDPF/epub3-samples/releases/download/20230704/epub30-spec.epub",
+      "sha256": "def6a7a1d2302689c77d7c04585f9eb2da825a7ef546888cfe2f5fbba92d51ce",
+      "bytes": 227821,
+      "license": "CC-BY-SA-3.0",
+      "exercises": [
+        "nested-toc",
+        "internal-links",
+        "nonfiction"
+      ]
+    },
+    {
+      "id": "indexing-for-eds-and-auths-3f",
+      "file": "indexing-for-eds-and-auths-3f.epub",
+      "url": "https://github.com/IDPF/epub3-samples/releases/download/20230704/indexing-for-eds-and-auths-3f.epub",
+      "sha256": "6aa6b2b10bdf1395722c93d7d4df55dece8887c1ca7b0f7f42fcad62248a824a",
+      "bytes": 1722708,
+      "license": "CC-BY-SA-3.0",
+      "exercises": [
+        "index",
+        "internal-links",
+        "nonfiction"
+      ]
+    },
+    {
+      "id": "trees",
+      "file": "trees.epub",
+      "url": "https://github.com/IDPF/epub3-samples/releases/download/20230704/trees.epub",
+      "sha256": "4fbaa5713555ea104b2aed8fc6182700225416b0ab5369f0cb7293d486bb718f",
+      "bytes": 75717,
+      "license": "CC-BY-SA-3.0",
+      "exercises": [
+        "small",
+        "images"
+      ]
+    },
+    {
+      "id": "WCAG",
+      "file": "WCAG.epub",
+      "url": "https://github.com/IDPF/epub3-samples/releases/download/20230704/WCAG.epub",
+      "sha256": "19fe9e1e1c431c3b631877b54cfebba34b80aca87709c8e6162d07c465f05f5c",
+      "bytes": 4259507,
+      "license": "CC-BY-SA-3.0",
+      "exercises": [
+        "nested-toc",
+        "internal-links",
+        "large-text"
+      ]
+    }
+  ]
+}

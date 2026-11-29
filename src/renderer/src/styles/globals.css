@@ -219,6 +219,23 @@ body {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
+/* Markdown preview layout, as in Google Docs' pageless mode: text keeps a
+   readable line length (View → Text Width sets --md-measure); tables and code
+   blocks may use the whole pane, and scroll sideways only when even that is
+   too narrow. The measure is in rem, not ch: ch would follow each element's
+   own font size and make headings wider than the text. */
+.md-flow > * {
+  max-width: var(--md-measure, 41rem);
+  margin-left: auto;
+  margin-right: auto;
+}
+.md-flow > .md-wide {
+  max-width: 100%;
+  width: max-content;
+  min-width: min(100%, var(--md-measure, 41rem));
+  overflow-x: auto;
+}
+
 /* [cite:...] tokens in the markdown editor — visually a link, but the raw text
    stays editable; opens on Cmd+click */
 .md-cite-token {

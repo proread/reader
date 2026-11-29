@@ -8,6 +8,7 @@ import { TerminalTabView } from './components/TerminalTabView'
 import { TERMINAL_THEMES, RECOMMENDED_TERMINAL_THEME, getTerminalTheme } from './lib/terminal-themes'
 import { savePosition, loadPosition } from './lib/scroll-memory'
 import { onToast, showToast } from './lib/toast'
+import { TEXT_WIDTHS, TEXT_WIDTH_LABEL, isTextWidth, type TextWidth } from './lib/text-width'
 import { zoomViewerIn, stepReadingZoom, stepTerminalFont, TERMINAL_FONT_DEFAULT, type ZoomDir } from './lib/zoom'
 import { getFileType } from './lib/file-types'
 import {
@@ -493,6 +494,25 @@ function SidebarToggleIcon({ open }: { open: boolean }) {
         <line x1="9" y1="3" x2="9" y2="21" />
       )}
     </svg>
+  )
+}
+
+/** Preview header: the text width, cycling Narrow → Medium → Wide → Full width. */
+function TextWidthButton({ value, onChange }: { value: TextWidth; onChange: (w: TextWidth) => void }) {
+  const next = TEXT_WIDTHS[(TEXT_WIDTHS.indexOf(value) + 1) % TEXT_WIDTHS.length]
+  return (
+    <button
+      onClick={() => onChange(next)}
+      className="px-2 py-0.5 rounded text-muted-foreground hover:text-foreground transition-colors flex items-center gap-1"
+      title={`Text width: ${TEXT_WIDTH_LABEL[value]} — click for ${TEXT_WIDTH_LABEL[next]} (also View → Text Width)`}
+      data-testid="text-width-toggle"
+      data-value={value}
+    >
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <polyline points="7 8 3 12 7 16" /><polyline points="17 8 21 12 17 16" /><line x1="3" y1="12" x2="21" y2="12" />
+      </svg>
+      {TEXT_WIDTH_LABEL[value]}
+    </button>
   )
 }
 
@@ -1810,6 +1830,10 @@ export default function App() {
     try { const v = Number(localStorage.getItem('proread-terminal-font-size')); return v >= 8 && v <= 32 ? v : TERMINAL_FONT_DEFAULT } catch { return TERMINAL_FONT_DEFAULT }
   })
   useEffect(() => { try { localStorage.setItem('proread-reading-zoom', String(readingZoom)) } catch {} }, [readingZoom])
+  const [textWidth, setTextWidth] = useState<TextWidth>(() => {
+    try { const v = localStorage.getItem('proread-text-width'); return isTextWidth(v) ? v : 'medium' } catch { return 'medium' }
+  })
+  useEffect(() => { try { localStorage.setItem('proread-text-width', textWidth) } catch {} }, [textWidth])
   useEffect(() => { try { localStorage.setItem('proread-terminal-font-size', String(terminalFontSize)) } catch {} }, [terminalFontSize])
 
   const zoomFocused = useCallback((dir: ZoomDir) => {
@@ -1827,6 +1851,8 @@ export default function App() {
   }, [splitView, activePanel])
 
   useEffect(() => window.electronAPI.onMenuCommand((command) => {
+    const width = command.startsWith('text-width:') ? command.slice('text-width:'.length) : null
+    if (isTextWidth(width)) return setTextWidth(width)
     switch (command) {
       case 'zoom-in': return zoomFocused(1)
       case 'zoom-out': return zoomFocused(-1)
@@ -3394,6 +3420,7 @@ export default function App() {
                     >
                       Preview
                     </button>
+                    {mdViewMode === 'preview' && <TextWidthButton value={textWidth} onChange={setTextWidth} />}
                   </div>
                 )}
                 {openFile?.type === 'kmap' && (
@@ -3443,7 +3470,7 @@ export default function App() {
                 <TerminalTabView ptyId={t.file!.ptyId!} theme={effectiveTerminalTheme.theme} fontSize={terminalFontSize} active={openFile?.path === t.file!.path} />
               </div>
             ))}
-            <ViewerPanel readingZoom={readingZoom} file={openFile?.type === 'terminal' ? null : openFile} onAskAgent={handleAskAgent} onSetChatInput={handleSetChatInput} onFileSelect={handleFileSelect} currentPage={currentPage} onPageChange={setCurrentPage} onDocumentReady={handleDocumentReady} highlightBboxes={highlightBboxes} highlightPageNumber={highlightPageNumber} highlightRequestId={highlightRequestId} epubCitationTarget={epubCitationTarget} vimEnabled={vimEnabled} mdViewMode={mdViewMode} kmapViewMode={kmapViewMode} onCitationClick={handleCitationClick} onClose={() => (isPopout ? window.close() : setCenterCollapsed(true))} onGoBack={() => historyGo(1, -1)} canGoBack={(tabs1[activeTab1]?.back.length ?? 0) > 0} onGoForward={() => historyGo(1, 1)} canGoForward={(tabs1[activeTab1]?.forward.length ?? 0) > 0} onJump={(f, fromPage, fromLocator) => pushHistory(1, { file: f, page: fromPage, locator: fromLocator })} rootDir={rootDir || undefined} onToggleNotes={handleToggleNotes} onOpenPageInNewTab={(f, page) => { newTab(1); setOpenFile({ ...f, initialPage: page }) }} />
+            <ViewerPanel readingZoom={readingZoom} file={openFile?.type === 'terminal' ? null : openFile} onAskAgent={handleAskAgent} onSetChatInput={handleSetChatInput} onFileSelect={handleFileSelect} currentPage={currentPage} onPageChange={setCurrentPage} onDocumentReady={handleDocumentReady} highlightBboxes={highlightBboxes} highlightPageNumber={highlightPageNumber} highlightRequestId={highlightRequestId} epubCitationTarget={epubCitationTarget} vimEnabled={vimEnabled} mdViewMode={mdViewMode} textWidth={textWidth} kmapViewMode={kmapViewMode} onCitationClick={handleCitationClick} onClose={() => (isPopout ? window.close() : setCenterCollapsed(true))} onGoBack={() => historyGo(1, -1)} canGoBack={(tabs1[activeTab1]?.back.length ?? 0) > 0} onGoForward={() => historyGo(1, 1)} canGoForward={(tabs1[activeTab1]?.forward.length ?? 0) > 0} onJump={(f, fromPage, fromLocator) => pushHistory(1, { file: f, page: fromPage, locator: fromLocator })} rootDir={rootDir || undefined} onToggleNotes={handleToggleNotes} onOpenPageInNewTab={(f, page) => { newTab(1); setOpenFile({ ...f, initialPage: page }) }} />
           </div>
           {findOpen && <FindBar containerRef={mainAreaRef} onClose={() => setFindOpen(false)} />}
                   </div>
@@ -3487,6 +3514,7 @@ export default function App() {
                       >
                         Preview
                       </button>
+                      {mdViewMode === 'preview' && <TextWidthButton value={textWidth} onChange={setTextWidth} />}
                     </div>
                   )}
                   <button
@@ -3522,6 +3550,7 @@ export default function App() {
                   onPageChange={setCurrentPage2}
                   vimEnabled={vimEnabled}
                   mdViewMode={mdViewMode}
+                  textWidth={textWidth}
                   kmapViewMode={kmapViewMode}
                   onCitationClick={handleCitationClick}
                   onClose={() => { setSplitView(false); setOpenFile2(null); setTabs2([emptyTab()]); setActiveTab2(0); setActivePanel(1) }}

@@ -2297,7 +2297,7 @@ export default function App() {
   const [rightWidth, setRightWidth] = useState(480)
 
   // Refs
-  const terminalWriteRef = useRef<(text: string) => void>()
+  const terminalWriteRef = useRef<(text: string, opts?: { paste?: boolean }) => void>()
   const terminalFocusRef = useRef<() => void>()
   const mainAreaRef = useRef<HTMLDivElement>(null)
 
@@ -2350,11 +2350,11 @@ export default function App() {
             terminalWriteRef.current?.(flat + ' ')
             setTimeout(() => terminalFocusRef.current?.(), 50)
           } else {
-            terminalWriteRef.current?.(flat)
+            terminalWriteRef.current?.(flat, { paste: true })
             setTimeout(() => {
               terminalWriteRef.current?.('\r')
               terminalFocusRef.current?.()
-            }, 120)
+            }, 250)
           }
         }, 80)
         return
@@ -2669,12 +2669,13 @@ export default function App() {
     setTimeout(() => {
       terminalFocusRef.current?.()
       const escaped = prompt.replace(/\n/g, ' ').trim()
-      terminalWriteRef.current?.(escaped)
-      // Send Enter separately so agent CLIs don't treat it as paste-continuation.
+      // As a bracketed paste, then Enter on its own: typed as a fast burst,
+      // Codex took the text for a paste and swallowed the Enter into it.
+      terminalWriteRef.current?.(escaped, { paste: true })
       setTimeout(() => {
         terminalWriteRef.current?.('\r')
         terminalFocusRef.current?.()
-      }, 120)
+      }, 250)
     }, 50)
   }, [])
 

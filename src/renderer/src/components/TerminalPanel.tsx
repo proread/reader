@@ -12,7 +12,9 @@ import { linkCiteRegex } from '../../../shared/cite'
 interface TerminalPanelProps {
   cwd?: string
   /** Typing into "the terminal" (Ask, snips, …) goes to the ACTIVE tab. */
-  onWriteRef?: (fn: (text: string) => void) => void
+  /** paste: send as a bracketed paste (when the program asked for those), so
+   *  an agent CLI can't mistake a following Enter for part of the text. */
+  onWriteRef?: (fn: (text: string, opts?: { paste?: boolean }) => void) => void
   onFocusRef?: (fn: () => void) => void
   /** ⌘W with the terminal focused closes the active terminal tab. */
   onCloseTabRef?: (fn: () => void) => void
@@ -57,6 +59,7 @@ export function TerminalPanel({ cwd, onWriteRef, onFocusRef, onCloseTabRef, auto
   // Set when a tab is created by the user (⌘T / +): it takes focus on mount.
   const focusOnMount = useRef<number | null>(null)
   const focusFns = useRef(new Map<number, () => void>())
+  const pasteFns = useRef(new Map<number, (text: string) => void>())
   // Refs mirror state synchronously so callbacks fired in quick succession
   // (⌘T then typing, a tab closing while another opens) see the latest.
   const commit = useCallback((next: PanelTab[], nextActive: number) => {
@@ -141,8 +144,10 @@ export function TerminalPanel({ cwd, onWriteRef, onFocusRef, onCloseTabRef, auto
 
   // Parent hooks: write/focus target the active tab; ⌘W closes it.
   useEffect(() => {
-    onWriteRef?.((text: string) => {
+    onWriteRef?.((text: string, opts?: { paste?: boolean }) => {
       const t = tabsRef.current[activeRef.current]
+      const paste = opts?.paste && t ? pasteFns.current.get(t.ptyId) : undefined
+      if (paste) return paste(text)
       if (t) window.electronAPI.ptyTabWrite(t.ptyId, text)
     })
   }, [onWriteRef])
@@ -220,6 +225,7 @@ export function TerminalPanel({ cwd, onWriteRef, onFocusRef, onCloseTabRef, auto
             autoLaunchClaude={autoLaunchClaude && t.num === 1}
             onCitationClick={onCitationClick}
             registerFocus={(fn) => { focusFns.current.set(t.ptyId, fn) }}
+            registerPaste={(fn) => { pasteFns.current.set(t.ptyId, fn) }}
             takeFocus={() => {
               if (focusOnMount.current !== t.ptyId) return false
               focusOnMount.current = null
@@ -237,7 +243,7 @@ export function TerminalPanel({ cwd, onWriteRef, onFocusRef, onCloseTabRef, auto
 }
 
 /** One terminal tab of the panel: an xterm on the tab's own PTY. */
-function PanelTerminal({ ptyId, active, theme, fontSize, autoLaunchClaude, onCitationClick, registerFocus, takeFocus, onTitle, onNewTab, onCycle, onJump }: {
+function PanelTerminal({ ptyId, active, theme, fontSize, autoLaunchClaude, onCitationClick, registerFocus, registerPaste, takeFocus, onTitle, onNewTab, onCycle, onJump }: {
   ptyId: number
   active: boolean
   theme?: ITheme
@@ -245,6 +251,7 @@ function PanelTerminal({ ptyId, active, theme, fontSize, autoLaunchClaude, onCit
   autoLaunchClaude: boolean
   onCitationClick?: (hash: string, blockId: string) => void
   registerFocus: (fn: () => void) => void
+  registerPaste: (fn: (text: string) => void) => void
   takeFocus: () => boolean
   onTitle: (title: string) => void
   onNewTab: () => void
@@ -304,6 +311,9 @@ function PanelTerminal({ ptyId, active, theme, fontSize, autoLaunchClaude, onCit
     })
   }, [])
   useEffect(() => { registerFocus(focus) })
+  // xterm's paste() wraps the text in bracketed-paste markers when the
+  // running program turned that mode on (Claude Code and Codex do).
+  useEffect(() => { registerPaste((text) => termRef.current?.paste(text)) })
 
   useEffect(() => {
     if (!containerRef.current) return

@@ -1,6 +1,6 @@
 {
   "name": "proread",
-  "version": "0.2.0-alpha.48",
+  "version": "0.2.0-alpha.49",
   "description": "Local-first reading app with embedded Claude Code",
   "main": "./out/main/index.js",
   "scripts": {
@@ -31,6 +31,10 @@
       {
         "from": "resources/sidecar-core.mjs",
         "to": "resources/sidecar-core.mjs"
+      },
+      {
+        "from": "docs/kmap_skill.md",
+        "to": "docs/kmap_skill.md"
       },
       {
         "from": "resources/icons",

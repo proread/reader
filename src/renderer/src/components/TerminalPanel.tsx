@@ -12,7 +12,9 @@ import { linkCiteRegex } from '../../../shared/cite'
 interface TerminalPanelProps {
   cwd?: string
   /** Typing into "the terminal" (Ask, snips, …) goes to the ACTIVE tab. */
-  onWriteRef?: (fn: (text: string) => void) => void
+  /** paste: send as a bracketed paste (when the program asked for those), so
+   *  an agent CLI can't mistake a following Enter for part of the text. */
+  onWriteRef?: (fn: (text: string, opts?: { paste?: boolean }) => void) => void
   onFocusRef?: (fn: () => void) => void
   /** ⌘W with the terminal focused closes the active terminal tab. */
   onCloseTabRef?: (fn: () => void) => void
@@ -21,6 +23,8 @@ interface TerminalPanelProps {
   theme?: ITheme
   /** Where the tab strip renders (the panel's header row); inline when absent. */
   tabStripTarget?: HTMLElement | null
+  /** View → Zoom with a terminal in focus changes this (shared by all terminals). */
+  fontSize?: number
 }
 
 interface PanelTab {
@@ -45,7 +49,7 @@ const AGENT_PRESETS = [
  * agents, tmux and scrollback survive switching. With the terminal focused:
  * ⌘T new tab, ⌘W close tab (routed here by the app), ⌘⇧[ / ⌘⇧] switch.
  */
-export function TerminalPanel({ cwd, onWriteRef, onFocusRef, onCloseTabRef, autoLaunchClaude = false, onCitationClick, theme, tabStripTarget }: TerminalPanelProps) {
+export function TerminalPanel({ cwd, onWriteRef, onFocusRef, onCloseTabRef, autoLaunchClaude = false, onCitationClick, theme, tabStripTarget, fontSize = 13 }: TerminalPanelProps) {
   const [tabs, setTabs] = useState<PanelTab[]>([])
   const [active, setActive] = useState(0)
   const [error, setError] = useState<string | null>(null)
@@ -55,6 +59,7 @@ export function TerminalPanel({ cwd, onWriteRef, onFocusRef, onCloseTabRef, auto
   // Set when a tab is created by the user (⌘T / +): it takes focus on mount.
   const focusOnMount = useRef<number | null>(null)
   const focusFns = useRef(new Map<number, () => void>())
+  const pasteFns = useRef(new Map<number, (text: string) => void>())
   // Refs mirror state synchronously so callbacks fired in quick succession
   // (⌘T then typing, a tab closing while another opens) see the latest.
   const commit = useCallback((next: PanelTab[], nextActive: number) => {
@@ -124,6 +129,14 @@ export function TerminalPanel({ cwd, onWriteRef, onFocusRef, onCloseTabRef, auto
     commit(tabsRef.current, next)
   }, [commit])
 
+  const jump = useCallback((n: number) => {
+    const tabs = tabsRef.current
+    const i = n === 9 ? tabs.length - 1 : n - 1
+    if (i < 0 || i >= tabs.length || i === activeRef.current) return
+    focusOnMount.current = tabs[i].ptyId
+    commit(tabs, i)
+  }, [commit])
+
   // A shell that exits (`exit`, ^D) closes its tab, as in Ghostty.
   useEffect(() => window.electronAPI.onPtyTabExit(({ id }) => {
     if (tabsRef.current.some((t) => t.ptyId === id)) removeTab(id)
@@ -131,8 +144,10 @@ export function TerminalPanel({ cwd, onWriteRef, onFocusRef, onCloseTabRef, auto
 
   // Parent hooks: write/focus target the active tab; ⌘W closes it.
   useEffect(() => {
-    onWriteRef?.((text: string) => {
+    onWriteRef?.((text: string, opts?: { paste?: boolean }) => {
       const t = tabsRef.current[activeRef.current]
+      const paste = opts?.paste && t ? pasteFns.current.get(t.ptyId) : undefined
+      if (paste) return paste(text)
       if (t) window.electronAPI.ptyTabWrite(t.ptyId, text)
     })
   }, [onWriteRef])
@@ -157,7 +172,7 @@ export function TerminalPanel({ cwd, onWriteRef, onFocusRef, onCloseTabRef, auto
         <div
           key={t.ptyId}
           onClick={() => { focusOnMount.current = t.ptyId; commit(tabsRef.current, i) }}
-          title={`${t.title || `Shell ${t.num}`} — ⌘⇧[ / ⌘⇧] to switch`}
+          title={`${t.title || `Shell ${t.num}`} — ⌘1–9 or ⌘⇧[ / ⌘⇧] to switch`}
           data-testid="terminal-tab"
           data-active={i === active ? 'true' : 'false'}
           className={`group flex items-center gap-1 pl-2 pr-0.5 h-[20px] rounded text-[11px] cursor-default min-w-0 max-w-[140px] ${
@@ -206,9 +221,11 @@ export function TerminalPanel({ cwd, onWriteRef, onFocusRef, onCloseTabRef, auto
             ptyId={t.ptyId}
             active={i === active}
             theme={theme}
+            fontSize={fontSize}
             autoLaunchClaude={autoLaunchClaude && t.num === 1}
             onCitationClick={onCitationClick}
             registerFocus={(fn) => { focusFns.current.set(t.ptyId, fn) }}
+            registerPaste={(fn) => { pasteFns.current.set(t.ptyId, fn) }}
             takeFocus={() => {
               if (focusOnMount.current !== t.ptyId) return false
               focusOnMount.current = null
@@ -217,6 +234,7 @@ export function TerminalPanel({ cwd, onWriteRef, onFocusRef, onCloseTabRef, auto
             onTitle={(title) => setTitle(t.ptyId, title)}
             onNewTab={() => void newTab()}
             onCycle={cycle}
+            onJump={jump}
           />
         ))}
       </div>
@@ -225,17 +243,20 @@ export function TerminalPanel({ cwd, onWriteRef, onFocusRef, onCloseTabRef, auto
 }
 
 /** One terminal tab of the panel: an xterm on the tab's own PTY. */
-function PanelTerminal({ ptyId, active, theme, autoLaunchClaude, onCitationClick, registerFocus, takeFocus, onTitle, onNewTab, onCycle }: {
+function PanelTerminal({ ptyId, active, theme, fontSize, autoLaunchClaude, onCitationClick, registerFocus, registerPaste, takeFocus, onTitle, onNewTab, onCycle, onJump }: {
   ptyId: number
   active: boolean
   theme?: ITheme
+  fontSize: number
   autoLaunchClaude: boolean
   onCitationClick?: (hash: string, blockId: string) => void
   registerFocus: (fn: () => void) => void
+  registerPaste: (fn: (text: string) => void) => void
   takeFocus: () => boolean
   onTitle: (title: string) => void
   onNewTab: () => void
   onCycle: (delta: number) => void
+  onJump: (n: number) => void
 }) {
   const containerRef = useRef<HTMLDivElement>(null)
   // Agent chooser: agent features route through this terminal, so nudge the
@@ -253,9 +274,10 @@ function PanelTerminal({ ptyId, active, theme, autoLaunchClaude, onCitationClick
   const fitAddonRef = useRef<FitAddon | null>(null)
   const onCitationClickRef = useRef(onCitationClick)
   const themeRef = useRef<ITheme>(theme ?? getTerminalTheme('claude').theme)
+  const fontSizeRef = useRef(fontSize)
   // Latest callbacks for the key handler / title listener (set up once).
-  const cbRef = useRef({ onTitle, onNewTab, onCycle })
-  cbRef.current = { onTitle, onNewTab, onCycle }
+  const cbRef = useRef({ onTitle, onNewTab, onCycle, onJump })
+  cbRef.current = { onTitle, onNewTab, onCycle, onJump }
 
   useEffect(() => { onCitationClickRef.current = onCitationClick }, [onCitationClick])
 
@@ -265,6 +287,14 @@ function PanelTerminal({ ptyId, active, theme, autoLaunchClaude, onCitationClick
     themeRef.current = theme
     if (termRef.current) termRef.current.options.theme = theme
   }, [theme])
+
+  useEffect(() => {
+    fontSizeRef.current = fontSize
+    const term = termRef.current
+    if (!term || term.options.fontSize === fontSize) return
+    term.options.fontSize = fontSize
+    try { fitAddonRef.current?.fit() } catch {}
+  }, [fontSize])
 
   const focus = useCallback(() => {
     const term = termRef.current
@@ -281,11 +311,14 @@ function PanelTerminal({ ptyId, active, theme, autoLaunchClaude, onCitationClick
     })
   }, [])
   useEffect(() => { registerFocus(focus) })
+  // xterm's paste() wraps the text in bracketed-paste markers when the
+  // running program turned that mode on (Claude Code and Codex do).
+  useEffect(() => { registerPaste((text) => termRef.current?.paste(text)) })
 
   useEffect(() => {
     if (!containerRef.current) return
     const term = new Terminal({
-      fontSize: 13,
+      fontSize: fontSizeRef.current,
       fontFamily: 'Menlo, Monaco, "Courier New", monospace',
       theme: themeRef.current,
       cursorBlink: true,
@@ -327,6 +360,9 @@ function PanelTerminal({ ptyId, active, theme, autoLaunchClaude, onCitationClick
       if (!e.shiftKey && e.key.toLowerCase() === 't') { cbRef.current.onNewTab(); handled = true }
       else if (e.shiftKey && e.code === 'BracketRight') { cbRef.current.onCycle(1); handled = true }
       else if (e.shiftKey && e.code === 'BracketLeft') { cbRef.current.onCycle(-1); handled = true }
+      // ⌘1–⌘8: the Nth terminal tab, ⌘9: the last (the reading tabs' keys too,
+      // which is why they stop here while the terminal has focus)
+      else if (!e.shiftKey && /^Digit[1-9]$/.test(e.code)) { cbRef.current.onJump(Number(e.code.slice(5))); handled = true }
       if (!handled) return true
       e.preventDefault()
       e.stopPropagation()

@@ -57,6 +57,29 @@ async function main() {
     assert.deepEqual(loaded, [1024, 1024], 'both icon previews load')
     console.log('4. both icon previews load')
 
+    // ---- 5. File menu: New Window (⇧⌘N) opens another main window -----------
+    const file = await app.evaluate(({ Menu }) => {
+      const m = Menu.getApplicationMenu().items.find((i) => i.label === 'File')
+      return m ? m.submenu.items.filter((i) => i.type !== 'separator').map((i) => [i.label, i.accelerator || '']) : null
+    })
+    assert.deepEqual(file, [
+      ['New Window', 'Shift+Command+N'],
+      ['Open Folder in New Window…', ''],
+      ['Open Recent', ''],
+      ['Close Tab', 'Command+W'],
+      ['Close Window', 'Shift+Command+W'],
+    ])
+    const opened = app.waitForEvent('window')
+    await app.evaluate(({ Menu }) => {
+      Menu.getApplicationMenu().items.find((i) => i.label === 'File').submenu.items.find((i) => i.label === 'New Window').click()
+    })
+    const win2 = await opened
+    await win2.waitForLoadState('domcontentloaded')
+    assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length), 2)
+    // (⇧⌘N itself is claimed in before-input-event, which synthetic test keys
+    // never reach; the menu item only displays it: registerAccelerator false.)
+    console.log('5. File menu: New Window (⇧⌘N) opens a new window')
+
     console.log('\nPASS app-menu-settings')
   } catch (err) {
     console.error(err)

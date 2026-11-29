@@ -162,8 +162,8 @@ async function main() {
     await page.keyboard.press('ArrowLeft')
     await waitMove(page, outside, 'ArrowLeft with focus outside the book')
     // With focus elsewhere in the app (here, a sidebar button) the arrows are not the book's.
-    await page.evaluate(() => document.querySelector('button[title="Settings"]').focus())
-    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('title')), 'Settings')
+    await page.evaluate(() => document.querySelector('button[title="Hide sidebar (⌘B)"]').focus())
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('title')), 'Hide sidebar (⌘B)')
     at = await where(page)
     await page.keyboard.press('ArrowRight')
     await staysPut(page, at, 'arrows pressed elsewhere in the app do not turn the book', 900)

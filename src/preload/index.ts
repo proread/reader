@@ -116,12 +116,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('reading:get', rootDir, docHash),
   readingStateSet: (rootDir: string, docHash: string, state: Record<string, unknown>): Promise<{ ok: boolean; error?: string }> =>
     ipcRenderer.invoke('reading:set', rootDir, docHash, state),
-  /** While on, ⌘+ / ⌘− / ⌘0 arrive as text-size shortcuts instead of zooming the window. */
-  claimTextSize: (on: boolean): void => ipcRenderer.send('view:claim-text-size', on),
-  onTextSizeShortcut: (callback: (direction: -1 | 0 | 1) => void) => {
-    const listener = (_event: unknown, direction: -1 | 0 | 1): void => callback(direction)
-    ipcRenderer.on('shortcut:text-size', listener)
-    return () => ipcRenderer.removeListener('shortcut:text-size', listener)
+  /** A View-menu command (or its key): toggle-sidebar, toggle-terminal, split-view, terminal-fullscreen, zen, zoom-in, zoom-out, zoom-reset. */
+  onMenuCommand: (callback: (command: string) => void) => {
+    const listener = (_e: unknown, command: string): void => callback(command)
+    ipcRenderer.on('menu:command', listener)
+    return () => ipcRenderer.removeListener('menu:command', listener)
   },
   /** Bytes of an EPUB inside the opened library, for the reader frame. */
   epubReadBook: (filePath: string): Promise<Uint8Array> => ipcRenderer.invoke('epub:read-book', filePath),

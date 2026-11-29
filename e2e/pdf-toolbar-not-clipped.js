@@ -61,8 +61,11 @@ async function main() {
     await page.waitForTimeout(1000)
 
     const rect = await page.evaluate(() => {
+      // Measured from the top of the reading pane (the tab bar sits above it).
       const el = document.querySelector('[data-testid="pdf-file-name"]')
-      return el.closest('.drag-region').getBoundingClientRect()
+      const r = el.closest('.drag-region').getBoundingClientRect()
+      const paneTop = document.querySelector('[data-reading-panel="1"]').getBoundingClientRect().top
+      return { top: Math.round(r.top - paneTop), height: r.height }
     })
     assert.ok(rect.top >= 0 && rect.top < 10, `toolbar scrolled out of view: top=${rect.top}`)
     assert.ok(rect.height > 0, 'toolbar has zero height')
@@ -80,8 +83,11 @@ async function main() {
     await page.getByTestId('pdf-page-input').press('Enter')
     await page.waitForTimeout(500)
     const rectAfterJump = await page.evaluate(() => {
+      // Measured from the top of the reading pane (the tab bar sits above it).
       const el = document.querySelector('[data-testid="pdf-file-name"]')
-      return el.closest('.drag-region').getBoundingClientRect()
+      const r = el.closest('.drag-region').getBoundingClientRect()
+      const paneTop = document.querySelector('[data-reading-panel="1"]').getBoundingClientRect().top
+      return { top: Math.round(r.top - paneTop), height: r.height }
     })
     assert.ok(rectAfterJump.top >= 0 && rectAfterJump.top < 10, `toolbar scrolled out of view after page jump: top=${rectAfterJump.top}`)
     console.log('Step 3: toolbar stays in view after typing a page number')

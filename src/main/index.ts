@@ -1,5 +1,6 @@
+import { fetchNewestRelease, compareVersions } from './updates'
 import { app, BrowserWindow, Menu, ipcMain, dialog, globalShortcut, shell, clipboard, crashReporter, protocol, screen, net, nativeImage } from 'electron'
-import { join, relative } from 'path'
+import { join, relative, basename } from 'path'
 import * as fsPath from 'path'
 import * as fs from 'fs'
 import * as fsp from 'fs/promises'
@@ -272,14 +273,6 @@ ipcMain.handle('reading:set', async (_event, rootDir: string, docHash: string, s
   } catch (err: any) {
     return { ok: false, error: String(err?.message || err) }
   }
-})
-
-// Windows whose active view wants ⌘+ / ⌘− / ⌘0 as "text size" (an EPUB is
-// showing) instead of the default menu's whole-window zoom.
-const textSizeClaims = new Set<number>()
-ipcMain.on('view:claim-text-size', (event, on: boolean) => {
-  if (on) textSizeClaims.add(event.sender.id)
-  else textSizeClaims.delete(event.sender.id)
 })
 
 const userPath = resolveUserPath()
@@ -567,6 +560,7 @@ function buildAppMenu(): void {
       label: app.name,
       submenu: [
         { role: 'about' },
+        { label: 'Check for Updates…', click: () => void checkForUpdates(true) },
         { type: 'separator' },
         { label: 'Settings…', accelerator: 'Command+,', click: openSettings },
         { type: 'separator' },
@@ -579,12 +573,261 @@ function buildAppMenu(): void {
         { role: 'quit' },
       ],
     },
-    { role: 'fileMenu' },
+    {
+      label: 'File',
+      submenu: [
+        // These keys are claimed in before-input-event (so they work with
+        // focus in the terminal or the book frame); the menu only shows them.
+        { label: 'New Window', accelerator: 'Shift+Command+N', registerAccelerator: false, click: () => openNewWindow() },
+        { label: 'Open Folder in New Window…', click: () => void openFolderInNewWindow() },
+        { label: 'Open Recent', submenu: recentMenuItems() },
+        { type: 'separator' },
+        {
+          label: 'Close Tab', accelerator: 'Command+W', registerAccelerator: false,
+          click: () => BrowserWindow.getFocusedWindow()?.webContents.send('shortcut:close-tab'),
+        },
+        { label: 'Close Window', accelerator: 'Shift+Command+W', click: () => BrowserWindow.getFocusedWindow()?.close() },
+      ],
+    },
     { role: 'editMenu' },
-    { role: 'viewMenu' },
+    {
+      label: 'View',
+      submenu: [
+        // Keys handled in the renderer (or before-input-event); shown here only.
+        { label: 'Toggle Sidebar', accelerator: 'Command+B', registerAccelerator: false, click: () => sendMenuCommand('toggle-sidebar') },
+        { label: 'Toggle Terminal', accelerator: 'Command+L', registerAccelerator: false, click: () => sendMenuCommand('toggle-terminal') },
+        { label: 'Split View', click: () => sendMenuCommand('split-view') },
+        { label: 'Terminal Full Screen', accelerator: 'Shift+Command+J', registerAccelerator: false, click: () => sendMenuCommand('terminal-fullscreen') },
+        { label: 'Zen Mode  (⌘K Z)', click: () => sendMenuCommand('zen') },
+        { type: 'separator' },
+        // What has focus: the terminal's font, a book's text, a PDF, or the
+        // reading pane.
+        { label: 'Zoom In', accelerator: 'Command+Plus', registerAccelerator: false, click: () => sendMenuCommand('zoom-in') },
+        { label: 'Zoom Out', accelerator: 'Command+-', registerAccelerator: false, click: () => sendMenuCommand('zoom-out') },
+        { label: 'Actual Size', accelerator: 'Command+0', registerAccelerator: false, click: () => sendMenuCommand('zoom-reset') },
+        { type: 'separator' },
+        // Everything at once: sidebar, tabs, panels, terminal.
+        { label: 'Zoom Whole App In', accelerator: 'Alt+Command+=', click: () => setAppZoom(appZoomLevel + 0.5) },
+        { label: 'Zoom Whole App Out', accelerator: 'Alt+Command+-', click: () => setAppZoom(appZoomLevel - 0.5) },
+        { label: 'Whole App Actual Size', accelerator: 'Alt+Command+0', click: () => setAppZoom(0) },
+        { type: 'separator' },
+        { role: 'togglefullscreen' },
+        // Reloading ends every terminal session: development builds only.
+        ...(app.isPackaged ? [] : [
+          { type: 'separator' as const },
+          { role: 'reload' as const },
+          { role: 'forceReload' as const },
+          { role: 'toggleDevTools' as const },
+        ]),
+      ],
+    },
     { role: 'windowMenu' },
     { role: 'help', submenu: [] },
   ]))
+  // Right-click on the Dock icon.
+  const recent = recentFolders().slice(0, 5)
+  app.dock?.setMenu(Menu.buildFromTemplate([
+    ...recent.map((dir) => ({ label: basename(dir), click: () => openNewWindow(dir) })),
+    ...(recent.length ? [{ type: 'separator' as const }] : []),
+    { label: 'New Window', click: () => openNewWindow() },
+    { label: 'Open Folder in New Window…', click: () => void openFolderInNewWindow() },
+  ]))
+}
+
+function sendMenuCommand(command: string): void {
+  const win = BrowserWindow.getFocusedWindow() ?? liveWindows().find((w) => w.kind === 'main')?.win
+  if (win && !win.isDestroyed()) win.webContents.send('menu:command', command)
+}
+
+// ── Whole-app zoom (View → Zoom Whole App, ⌥⌘+ / ⌥⌘− / ⌥⌘0) ─────────────────
+// One level for every window, kept across launches. Chromium zoom levels:
+// each step of 0.5 is about 10%.
+const viewStateFile = (): string => join(app.getPath('userData'), 'view-state.json')
+let appZoomLevel = (() => {
+  try {
+    const v = JSON.parse(fs.readFileSync(join(app.getPath('userData'), 'view-state.json'), 'utf-8')).appZoomLevel
+    return typeof v === 'number' && v >= -3 && v <= 4 ? v : 0
+  } catch {
+    return 0
+  }
+})()
+
+function setAppZoom(level: number): void {
+  appZoomLevel = Math.max(-3, Math.min(4, Math.round(level * 2) / 2))
+  for (const w of liveWindows()) if (!w.win.isDestroyed()) w.win.webContents.setZoomLevel(appZoomLevel)
+  try { fs.writeFileSync(viewStateFile(), JSON.stringify({ appZoomLevel })) } catch {}
+}
+
+// ── Recent folders (File → Open Recent, the Dock menu) ──────────────────────
+// Kept by the main process, beside settings.json: the menu bar exists before
+// any window does, and belongs to no one window.
+const RECENT_MAX = 10
+const recentFile = (): string => join(app.getPath('userData'), 'recent-folders.json')
+
+function recentFolders(): string[] {
+  try {
+    const list = JSON.parse(fs.readFileSync(recentFile(), 'utf-8'))
+    return Array.isArray(list) ? list.filter((p): p is string => typeof p === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+function saveRecentFolders(list: string[]): void {
+  try {
+    fs.mkdirSync(app.getPath('userData'), { recursive: true })
+    fs.writeFileSync(recentFile(), JSON.stringify(list.slice(0, RECENT_MAX), null, 2))
+  } catch (err: any) {
+    console.warn('[main] could not save recent folders:', err?.message)
+  }
+  buildAppMenu()
+}
+
+function noteRecentFolder(dir: string): void {
+  const list = recentFolders()
+  if (list[0] === dir) return
+  saveRecentFolders([dir, ...list.filter((p) => p !== dir)])
+}
+
+function recentMenuItems(): Electron.MenuItemConstructorOptions[] {
+  const list = recentFolders()
+  const items: Electron.MenuItemConstructorOptions[] = list.map((dir) => ({
+    label: basename(dir) || dir,
+    // Same-named folders are told apart by their parent.
+    sublabel: dir.replace(app.getPath('home'), '~'),
+    toolTip: dir,
+    click: () => {
+      if (fs.existsSync(dir)) openNewWindow(dir)
+      else {
+        void dialog.showMessageBox({ type: 'info', message: `“${basename(dir)}” can’t be found`, detail: `${dir} was moved or deleted. It has been removed from Open Recent.` })
+        saveRecentFolders(recentFolders().filter((p) => p !== dir))
+      }
+    },
+  }))
+  if (!items.length) items.push({ label: 'No Recent Folders', enabled: false })
+  items.push({ type: 'separator' }, { label: 'Clear Menu', enabled: list.length > 0, click: () => saveRecentFolders([]) })
+  return items
+}
+
+// ── Check for updates ───────────────────────────────────────────────────────
+// Asked from Proread → Check for Updates…, and once a day on its own (quietly:
+// it only speaks up when there is something new, and not again for a version
+// the user said "Later" to).
+const updateStateFile = (): string => join(app.getPath('userData'), 'update-check.json')
+let checkingForUpdates = false
+
+async function checkForUpdates(manual: boolean): Promise<void> {
+  if (checkingForUpdates) return
+  checkingForUpdates = true
+  let state: { lastCheck?: number; dismissed?: string } = {}
+  try { state = JSON.parse(fs.readFileSync(updateStateFile(), 'utf-8')) } catch {}
+  const save = (): void => { try { fs.writeFileSync(updateStateFile(), JSON.stringify(state)) } catch {} }
+  const parent = BrowserWindow.getFocusedWindow() ?? undefined
+  const show = (opts: Electron.MessageBoxOptions) => (parent ? dialog.showMessageBox(parent, opts) : dialog.showMessageBox(opts))
+  try {
+    const current = app.getVersion()
+    let latest
+    try {
+      latest = await fetchNewestRelease()
+    } catch (err: any) {
+      if (manual) await show({ type: 'warning', message: 'Couldn’t check for updates', detail: `GitHub couldn’t be reached (${String(err?.message || err).slice(0, 160)}).` })
+      return
+    }
+    state.lastCheck = Date.now()
+    save()
+    if (!latest || compareVersions(latest.version, current) <= 0) {
+      if (manual) await show({ type: 'info', message: 'Proread is up to date', detail: `You have the newest version, ${current}.` })
+      return
+    }
+    if (!manual && state.dismissed === latest.version) return
+    const { response } = await show({
+      type: 'info',
+      buttons: ['Download', 'Later'],
+      defaultId: 0,
+      cancelId: 1,
+      message: `Proread ${latest.version} is available`,
+      detail: `You have ${current}. Download the new version, quit Proread, and drag it into Applications to replace this one.`,
+    })
+    if (response === 0 && latest.url) void shell.openExternal(latest.url)
+    else { state.dismissed = latest.version; save() }
+  } finally {
+    checkingForUpdates = false
+  }
+}
+
+function scheduleUpdateChecks(): void {
+  if (testRun || !app.isPackaged) return
+  const DAY = 24 * 60 * 60 * 1000
+  const due = (): void => {
+    let last = 0
+    try { last = JSON.parse(fs.readFileSync(updateStateFile(), 'utf-8')).lastCheck || 0 } catch {}
+    if (Date.now() - last > DAY) void checkForUpdates(false)
+  }
+  setTimeout(due, 15000)
+  setInterval(due, 60 * 60 * 1000)
+}
+
+// ── Running programs in terminals ───────────────────────────────────────────
+// A terminal is busy when something other than its shell is in the
+// foreground (an agent, a server, a long command). Quitting or closing a
+// window would stop it, so that asks first, as Terminal and Ghostty do.
+const tabPtyShells = new Map<number, string>()
+
+function busyTerminals(wcId?: number): string[] {
+  const out: string[] = []
+  for (const [id, p] of tabPtys) {
+    if (wcId != null && tabPtyOwners.get(id) !== wcId) continue
+    let fg = ''
+    try { fg = String(p.process || '') } catch {}
+    const shell = tabPtyShells.get(id)
+    if (fg && shell && fg !== shell && fg !== `-${shell}`) out.push(fg)
+  }
+  return out
+}
+
+/** True to go ahead. Tests answer through LOCAL_READER_E2E_CONFIRM (never a real dialog). */
+function confirmStopping(win: BrowserWindow | undefined, busy: string[], action: 'quit' | 'close'): boolean {
+  if (!busy.length) return true
+  const names = [...new Set(busy)].join(', ')
+  if (testRun) {
+    ;(globalThis as any).__proreadLastConfirm = { action, busy }
+    return process.env.LOCAL_READER_E2E_CONFIRM !== 'cancel'
+  }
+  const one = busy.length === 1
+  const opts: Electron.MessageBoxSyncOptions = {
+    type: 'warning',
+    buttons: [action === 'quit' ? 'Quit' : 'Close', 'Cancel'],
+    defaultId: 0,
+    cancelId: 1,
+    message: action === 'quit' ? 'Quit Proread?' : 'Close this window?',
+    detail: `${one ? 'A program is' : `${busy.length} programs are`} still running in the terminal (${names}). ${action === 'quit' ? 'Quitting' : 'Closing the window'} will stop ${one ? 'it' : 'them'}.`,
+  }
+  return (win ? dialog.showMessageBoxSync(win, opts) : dialog.showMessageBoxSync(opts)) === 0
+}
+
+let quitConfirmed = false
+
+/**
+ * A new main window. With a folder that's already open in a main window,
+ * that window is focused instead (one window per folder).
+ */
+function openNewWindow(rootDir?: string | null): { ok: boolean; focused: boolean } {
+  if (rootDir) {
+    const existing = mainWindowForFolder(rootDir)
+    if (existing) {
+      focusWindow(existing.win)
+      return { ok: true, focused: true }
+    }
+  }
+  createWindow({ kind: 'main', rootDir: rootDir || null, fresh: true })
+  return { ok: true, focused: false }
+}
+
+async function openFolderInNewWindow(): Promise<void> {
+  const result = await dialog.showOpenDialog({ properties: ['openDirectory'] })
+  if (result.canceled || !result.filePaths[0]) return
+  allowServableRoot(result.filePaths[0])
+  openNewWindow(result.filePaths[0])
 }
 
 // One-time app-level setup (IPC handlers and app events must register once,
@@ -624,11 +867,14 @@ function setupAppOnce(): void {
   initBrowsingSession()
   registerBrowserHandlers()
 
-  if (!testRun) {
-    app.dock?.setMenu(Menu.buildFromTemplate([
-      { label: 'New Window', click: () => createWindow({ kind: 'main', fresh: true }) },
-    ]))
-  }
+  scheduleUpdateChecks()
+
+  // ⌘Q (or Quit from the Dock) with programs running in terminals asks first.
+  app.on('before-quit', (e) => {
+    if (quitConfirmed) return
+    if (!confirmStopping(BrowserWindow.getFocusedWindow() ?? undefined, busyTerminals(), 'quit')) e.preventDefault()
+    else quitConfirmed = true
+  })
 }
 
 function createWindow(init: WindowInit = {}): BrowserWindow {
@@ -741,6 +987,9 @@ function createWindow(init: WindowInit = {}): BrowserWindow {
     }
   })
 
+  // The whole-app zoom applies to every window, new ones included.
+  wc.on('did-finish-load', () => { if (appZoomLevel) wc.setZoomLevel(appZoomLevel) })
+
   // Intercept Cmd+F to prevent Electron's native find bar (we use our own)
   wc.on('before-input-event', (_event, input) => {
     if (input.type !== 'keyDown') return
@@ -749,11 +998,12 @@ function createWindow(init: WindowInit = {}): BrowserWindow {
       _event.preventDefault()
       wc.send('shortcut:find')
     }
-    // ⌘+ / ⌘− / ⌘0 change the book's text size while an EPUB is showing
-    // (claimed before the default menu zooms the whole window).
-    if (mod && textSizeClaims.has(wc.id) && ['=', '+', '-', '0'].includes(input.key)) {
+    // ⌘+ / ⌘− / ⌘0 (and ⇧⌘+ / ⇧⌘−): zoom whatever has focus — the renderer
+    // decides (terminal font, book text, PDF, reading pane). ⌥⌘ is the whole
+    // app's zoom and goes to the menu.
+    if (mod && !input.alt && ['=', '+', '-', '_', '0'].includes(input.key)) {
       _event.preventDefault()
-      wc.send('shortcut:text-size', input.key === '-' ? -1 : input.key === '0' ? 0 : 1)
+      wc.send('menu:command', input.key === '0' ? 'zoom-reset' : input.key === '-' || input.key === '_' ? 'zoom-out' : 'zoom-in')
     }
     // Cmd+W: the default menu's Close Window accelerator would close the whole
     // app; claim it here so the renderer can close just the active tab (it
@@ -766,8 +1016,15 @@ function createWindow(init: WindowInit = {}): BrowserWindow {
     // the terminal or an iframe too).
     if (mod && input.shift && input.key.toLowerCase() === 'n') {
       _event.preventDefault()
-      createWindow({ kind: 'main', fresh: true })
+      openNewWindow()
     }
+  })
+
+  // Closing a window stops its terminals: ask first if a program is running
+  // in one (not while quitting — that asked already).
+  win.on('close', (e) => {
+    if (quitConfirmed) return
+    if (!confirmStopping(win, busyTerminals(wcId), 'close')) e.preventDefault()
   })
 
   win.on('closed', () => {
@@ -791,19 +1048,7 @@ function createWindow(init: WindowInit = {}): BrowserWindow {
   return win
 }
 
-// New main window. With a folder that's already open in a main window, that
-// window is focused instead (one window per folder).
-ipcMain.handle('window:new', (_event, rootDir?: string | null) => {
-  if (rootDir) {
-    const existing = mainWindowForFolder(rootDir)
-    if (existing) {
-      focusWindow(existing.win)
-      return { ok: true, focused: true }
-    }
-  }
-  createWindow({ kind: 'main', rootDir: rootDir || null, fresh: true })
-  return { ok: true, focused: false }
-})
+ipcMain.handle('window:new', (_event, rootDir?: string | null) => openNewWindow(rootDir))
 
 // A main window is about to show this folder. Refused (and the owning
 // window focused) when another main window already has it open.
@@ -824,6 +1069,7 @@ ipcMain.handle('window:claimFolder', (event, rootDir: string) => {
     }
     info.rootDir = rootDir
     allowServableRoot(rootDir)
+    noteRecentFolder(rootDir)
   }
   return { ok: true }
 })
@@ -1621,6 +1867,7 @@ function killWindowPtys(wcId: number): void {
     if (owner !== wcId) continue
     try { tabPtys.get(id)?.kill() } catch {}
     tabPtys.delete(id)
+    tabPtyShells.delete(id)
     tabPtyOwners.delete(id)
   }
 }
@@ -1665,6 +1912,7 @@ ipcMain.handle('pty-tab:create', (event, options: { cwd?: string }) => {
     }
     const id = nextTabPtyId++
     tabPtys.set(id, proc)
+    try { tabPtyShells.set(id, basename(String(proc.process || shell))) } catch { tabPtyShells.set(id, basename(shell)) }
     tabPtyOwners.set(id, event.sender.id)
 
     // Coalesce output so a high-throughput child (an agent streaming a long
@@ -1692,6 +1940,7 @@ ipcMain.handle('pty-tab:create', (event, options: { cwd?: string }) => {
     proc.onExit(({ exitCode }: { exitCode: number }) => {
       flush()
       tabPtys.delete(id)
+    tabPtyShells.delete(id)
       tabPtyOwners.delete(id)
       if (!event.sender.isDestroyed()) {
         try { event.sender.send('pty-tab:exit', { id, exitCode }) } catch {}
@@ -1711,6 +1960,7 @@ ipcMain.on('pty-tab:resize', (_event, id: number, cols: number, rows: number) =>
 ipcMain.on('pty-tab:kill', (_event, id: number) => {
   try { tabPtys.get(id)?.kill() } catch {}
   tabPtys.delete(id)
+  tabPtyShells.delete(id)
   tabPtyOwners.delete(id)
 })
 
@@ -1798,8 +2048,17 @@ app.whenReady().then(() => {
   cleanupLegacyKmapMcp()
 })
 
+// On a Mac the app keeps running with no windows open, like any other: the
+// Dock icon brings back a window on the last folder.
 app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit()
+})
+
+app.on('activate', () => {
+  if (app.isReady() && !liveWindows().some((w) => w.kind === 'main')) createWindow()
+})
+
+app.on('will-quit', () => {
   for (const p of tabPtys.values()) try { p.kill() } catch {}
   db.closeAll()
-  app.quit()
 })

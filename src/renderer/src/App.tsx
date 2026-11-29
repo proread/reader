@@ -8,6 +8,7 @@ import { TerminalTabView } from './components/TerminalTabView'
 import { TERMINAL_THEMES, RECOMMENDED_TERMINAL_THEME, getTerminalTheme } from './lib/terminal-themes'
 import { savePosition, loadPosition } from './lib/scroll-memory'
 import { onToast, showToast } from './lib/toast'
+import { zoomViewerIn, stepReadingZoom, stepTerminalFont, TERMINAL_FONT_DEFAULT, type ZoomDir } from './lib/zoom'
 import { getFileType } from './lib/file-types'
 import {
   TRAFFIC_LIGHTS_CLEARANCE,
@@ -495,15 +496,6 @@ function SidebarToggleIcon({ open }: { open: boolean }) {
   )
 }
 
-function GearIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <circle cx="12" cy="12" r="3" />
-      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-    </svg>
-  )
-}
-
 interface OpenFile {
   path: string
   name: string
@@ -752,7 +744,7 @@ function CommandPalette({
       { id: 'toggle-agent', label: rightCollapsed ? 'Show Agent Panel' : 'Hide Agent Panel', detail: '⌘L', action: () => { toggleRight(); onClose() } },
       { id: 'toggle-zen', label: zenMode ? 'Disable Zen Mode' : 'Enable Zen Mode', detail: '⌘K Z', action: () => { toggleZen(); onClose() } },
       { id: 'terminal-fullscreen', label: 'Terminal Fullscreen', detail: '⌘⇧J', action: () => { toggleTerminalFullscreen(); onClose() } },
-      { id: 'settings', label: 'Open Settings', detail: 'API keys and global options', action: () => { openSettings(); onClose() } },
+      { id: 'settings', label: 'Open Settings', detail: '⌘, — also in the Proread menu', action: () => { openSettings(); onClose() } },
       { id: 'settings-json', label: 'Open settings.json', detail: 'Hand-editable config; changes apply live', action: async () => { const p = await window.electronAPI.openConfigFile(); onFileSelect(p, 'settings.json'); onClose() } },
       { id: 'new-tab', label: 'New Tab', detail: 'In the active panel (middle-click a file opens it in a new tab)', action: () => { openNewTab(); onClose() } },
       { id: 'new-terminal-tab', label: 'New Terminal Tab', detail: 'A shell in the reading pane (nvim, git, agents)', action: () => { openTerminalTab(); onClose() } },
@@ -1784,6 +1776,72 @@ export default function App() {
     selectTab(panel, (active + dir + tabs.length) % tabs.length)
   }, [splitView, activePanel, tabs1, tabs2, activeTab1, activeTab2, selectTab])
 
+  /** ⌘1–⌘8: the active panel's Nth tab; ⌘9: its last tab (as in Chrome). */
+  const jumpToTab = useCallback((n: number) => {
+    const panel: 1 | 2 = splitView && activePanel === 2 ? 2 : 1
+    const tabs = panel === 2 ? tabs2 : tabs1
+    if (!tabs.length) return
+    const i = n === 9 ? tabs.length - 1 : n - 1
+    if (i < tabs.length) selectTab(panel, i)
+  }, [splitView, activePanel, tabs1, tabs2, selectTab])
+
+  const toggleSplitView = useCallback(() => {
+    setSplitView(prev => {
+      const next = !prev
+      if (next) {
+        // Entering split: seed second panel with current file, focus it
+        setOpenFile2(openFile)
+        setActivePanel(2)
+      } else {
+        setOpenFile2(null)
+        setActivePanel(1)
+      }
+      return next
+    })
+  }, [openFile])
+
+  // View → Zoom In / Zoom Out / Actual Size (⌘+ / ⌘− / ⌘0) zoom what has
+  // focus: see lib/zoom.ts. The reading-pane zoom and the terminal font size
+  // are kept per app (both panels, all terminals), like a reading preference.
+  const [readingZoom, setReadingZoom] = useState<number>(() => {
+    try { const v = Number(localStorage.getItem('proread-reading-zoom')); return v >= 0.5 && v <= 3 ? v : 1 } catch { return 1 }
+  })
+  const [terminalFontSize, setTerminalFontSize] = useState<number>(() => {
+    try { const v = Number(localStorage.getItem('proread-terminal-font-size')); return v >= 8 && v <= 32 ? v : TERMINAL_FONT_DEFAULT } catch { return TERMINAL_FONT_DEFAULT }
+  })
+  useEffect(() => { try { localStorage.setItem('proread-reading-zoom', String(readingZoom)) } catch {} }, [readingZoom])
+  useEffect(() => { try { localStorage.setItem('proread-terminal-font-size', String(terminalFontSize)) } catch {} }, [terminalFontSize])
+
+  const zoomFocused = useCallback((dir: ZoomDir) => {
+    const el = document.activeElement as HTMLElement | null
+    if (el?.closest('.xterm')) {
+      setTerminalFontSize(f => stepTerminalFont(f, dir))
+      return
+    }
+    // In a reading pane: that pane. Anywhere else (file tree, nothing
+    // focused): the active pane, which is what the reader is looking at.
+    const own = el?.closest<HTMLElement>('[data-reading-panel]')?.dataset.readingPanel
+    const panel = own ?? (splitView && activePanel === 2 ? '2' : '1')
+    if (zoomViewerIn(document.querySelector(`[data-reading-panel="${panel}"]`), dir)) return
+    setReadingZoom(z => stepReadingZoom(z, dir))
+  }, [splitView, activePanel])
+
+  useEffect(() => window.electronAPI.onMenuCommand((command) => {
+    switch (command) {
+      case 'zoom-in': return zoomFocused(1)
+      case 'zoom-out': return zoomFocused(-1)
+      case 'zoom-reset': return zoomFocused(0)
+    }
+    if (isPopout) return // no sidebar, terminal or second panel in a popout
+    switch (command) {
+      case 'toggle-sidebar': return setLeftCollapsed(prev => !prev)
+      case 'toggle-terminal': return setRightCollapsed(prev => !prev)
+      case 'split-view': return toggleSplitView()
+      case 'terminal-fullscreen': return toggleTerminalFullscreen()
+      case 'zen': return setZenMode(prev => !prev)
+    }
+  }), [zoomFocused, toggleSplitView, toggleTerminalFullscreen, isPopout])
+
   /** Append an empty tab to a panel (defaults to the active one) and focus it. */
   const newTab = useCallback((panel?: 1 | 2) => {
     const p = panel ?? (splitView && activePanel === 2 ? 2 : 1)
@@ -2136,6 +2194,16 @@ export default function App() {
         return
       }
 
+      // ⌘1–9 — jump to a reading tab. With the terminal panel focused its
+      // own handler takes these keys (terminal tabs) and they never get here.
+      // (Keys forwarded from the EPUB frame carry no code, only the key.)
+      const digit = /^Digit[1-9]$/.test(e.code) ? Number(e.code.slice(5)) : /^[1-9]$/.test(e.key) ? Number(e.key) : 0
+      if (mod && !e.shiftKey && !e.altKey && digit) {
+        e.preventDefault()
+        jumpToTab(digit)
+        return
+      }
+
       if (mod && e.shiftKey && e.key === 'p') {
         e.preventDefault()
         if (paletteOpen) closePalette()
@@ -2222,14 +2290,14 @@ export default function App() {
       window.removeEventListener('keydown', handleKeyDown)
       window.removeEventListener('keyup', handleKeyUp)
     }
-  }, [paletteOpen, openPalette, closePalette, bufferSwitcherOpen, bufferSwitcherIndex, mruBuffers, selectBuffer, toggleTerminalFullscreen, newTab, openSidebarSearch, toggleSidebarSearch, splitView, activePanel, openFile, openFile2, historyGo, restoreTabs, cycleTab, popOutActiveTab, isPopout])
+  }, [paletteOpen, openPalette, closePalette, bufferSwitcherOpen, bufferSwitcherIndex, mruBuffers, selectBuffer, toggleTerminalFullscreen, newTab, openSidebarSearch, toggleSidebarSearch, splitView, activePanel, openFile, openFile2, historyGo, restoreTabs, cycleTab, jumpToTab, popOutActiveTab, isPopout])
 
   // Panel widths
   const [leftWidth, setLeftWidth] = useState(240)
   const [rightWidth, setRightWidth] = useState(480)
 
   // Refs
-  const terminalWriteRef = useRef<(text: string) => void>()
+  const terminalWriteRef = useRef<(text: string, opts?: { paste?: boolean }) => void>()
   const terminalFocusRef = useRef<() => void>()
   const mainAreaRef = useRef<HTMLDivElement>(null)
 
@@ -2282,11 +2350,11 @@ export default function App() {
             terminalWriteRef.current?.(flat + ' ')
             setTimeout(() => terminalFocusRef.current?.(), 50)
           } else {
-            terminalWriteRef.current?.(flat)
+            terminalWriteRef.current?.(flat, { paste: true })
             setTimeout(() => {
               terminalWriteRef.current?.('\r')
               terminalFocusRef.current?.()
-            }, 120)
+            }, 250)
           }
         }, 80)
         return
@@ -2601,12 +2669,13 @@ export default function App() {
     setTimeout(() => {
       terminalFocusRef.current?.()
       const escaped = prompt.replace(/\n/g, ' ').trim()
-      terminalWriteRef.current?.(escaped)
-      // Send Enter separately so agent CLIs don't treat it as paste-continuation.
+      // As a bracketed paste, then Enter on its own: typed as a fast burst,
+      // Codex took the text for a paste and swallowed the Enter into it.
+      terminalWriteRef.current?.(escaped, { paste: true })
       setTimeout(() => {
         terminalWriteRef.current?.('\r')
         terminalFocusRef.current?.()
-      }, 120)
+      }, 250)
     }, 50)
   }, [])
 
@@ -2884,15 +2953,20 @@ export default function App() {
     document.body.style.userSelect = 'none'
   }, [])
 
+  // Neither side panel may squeeze the reading pane below a usable width
+  // (the terminal used to be able to cover it entirely).
+  const MIN_READING_WIDTH = 360
   const handleLeftResize = useCallback((e: React.MouseEvent) => {
     const startWidth = leftWidth
-    startPanelDrag(e, (dx) => setLeftWidth(Math.max(150, Math.min(500, startWidth + dx))))
-  }, [leftWidth, startPanelDrag])
+    const others = (rightCollapsed ? 0 : rightWidth) + MIN_READING_WIDTH
+    startPanelDrag(e, (dx) => setLeftWidth(Math.max(150, Math.min(500, window.innerWidth - others, startWidth + dx))))
+  }, [leftWidth, rightWidth, rightCollapsed, startPanelDrag])
 
   const handleRightResize = useCallback((e: React.MouseEvent) => {
     const startWidth = rightWidth
-    startPanelDrag(e, (dx) => setRightWidth(Math.max(300, Math.min(window.innerWidth - 200, startWidth - dx))))
-  }, [rightWidth, startPanelDrag])
+    const others = (leftCollapsed ? 0 : leftWidth) + MIN_READING_WIDTH
+    startPanelDrag(e, (dx) => setRightWidth(Math.max(300, Math.min(window.innerWidth - others, startWidth - dx))))
+  }, [rightWidth, leftWidth, leftCollapsed, startPanelDrag])
 
   // Top-bar ingredients. Normal mode composes them into one full-width bar;
   // with tabs.autoHide the sidebar and terminal keep their header rows
@@ -2940,20 +3014,7 @@ export default function App() {
           </svg>
         </button>
         <button
-          onClick={() => {
-            setSplitView(prev => {
-              const next = !prev
-              if (next) {
-                // Entering split: seed second panel with current file, focus it
-                setOpenFile2(openFile)
-                setActivePanel(2)
-              } else {
-                setOpenFile2(null)
-                setActivePanel(1)
-              }
-              return next
-            })
-          }}
+          onClick={toggleSplitView}
           className={`p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors ${splitView ? 'bg-secondary text-foreground' : ''}`}
           title={splitView ? 'Single panel view' : 'Split view (two panels)'}
         >
@@ -2961,13 +3022,6 @@ export default function App() {
             <rect x="3" y="3" width="18" height="18" rx="2" />
             <line x1="12" y1="3" x2="12" y2="21" />
           </svg>
-        </button>
-        <button
-          onClick={() => setSettingsOpen(true)}
-          className="p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
-          title="Settings"
-        >
-          <GearIcon />
         </button>
         <button
           onClick={() => setLeftCollapsed(true)}
@@ -3379,17 +3433,17 @@ export default function App() {
               </div>
             </div>
           )}
-          <div ref={mainAreaRef} tabIndex={-1} className="flex-1 min-h-0 overflow-hidden relative" style={{ outline: 'none' }}>
+          <div ref={mainAreaRef} tabIndex={-1} data-reading-panel="1" className="flex-1 min-h-0 overflow-hidden relative" style={{ outline: 'none' }}>
             {tabs1.filter(t => t.file?.type === 'terminal').map(t => (
               <div
                 key={t.file!.path}
                 className="absolute inset-0 z-10"
                 style={{ display: openFile?.path === t.file!.path ? 'block' : 'none' }}
               >
-                <TerminalTabView ptyId={t.file!.ptyId!} theme={effectiveTerminalTheme.theme} active={openFile?.path === t.file!.path} />
+                <TerminalTabView ptyId={t.file!.ptyId!} theme={effectiveTerminalTheme.theme} fontSize={terminalFontSize} active={openFile?.path === t.file!.path} />
               </div>
             ))}
-            <ViewerPanel file={openFile?.type === 'terminal' ? null : openFile} onAskAgent={handleAskAgent} onSetChatInput={handleSetChatInput} onFileSelect={handleFileSelect} currentPage={currentPage} onPageChange={setCurrentPage} onDocumentReady={handleDocumentReady} highlightBboxes={highlightBboxes} highlightPageNumber={highlightPageNumber} highlightRequestId={highlightRequestId} epubCitationTarget={epubCitationTarget} vimEnabled={vimEnabled} mdViewMode={mdViewMode} kmapViewMode={kmapViewMode} onCitationClick={handleCitationClick} onClose={() => (isPopout ? window.close() : setCenterCollapsed(true))} onGoBack={() => historyGo(1, -1)} canGoBack={(tabs1[activeTab1]?.back.length ?? 0) > 0} onGoForward={() => historyGo(1, 1)} canGoForward={(tabs1[activeTab1]?.forward.length ?? 0) > 0} onJump={(f, fromPage, fromLocator) => pushHistory(1, { file: f, page: fromPage, locator: fromLocator })} rootDir={rootDir || undefined} onToggleNotes={handleToggleNotes} onOpenPageInNewTab={(f, page) => { newTab(1); setOpenFile({ ...f, initialPage: page }) }} />
+            <ViewerPanel readingZoom={readingZoom} file={openFile?.type === 'terminal' ? null : openFile} onAskAgent={handleAskAgent} onSetChatInput={handleSetChatInput} onFileSelect={handleFileSelect} currentPage={currentPage} onPageChange={setCurrentPage} onDocumentReady={handleDocumentReady} highlightBboxes={highlightBboxes} highlightPageNumber={highlightPageNumber} highlightRequestId={highlightRequestId} epubCitationTarget={epubCitationTarget} vimEnabled={vimEnabled} mdViewMode={mdViewMode} kmapViewMode={kmapViewMode} onCitationClick={handleCitationClick} onClose={() => (isPopout ? window.close() : setCenterCollapsed(true))} onGoBack={() => historyGo(1, -1)} canGoBack={(tabs1[activeTab1]?.back.length ?? 0) > 0} onGoForward={() => historyGo(1, 1)} canGoForward={(tabs1[activeTab1]?.forward.length ?? 0) > 0} onJump={(f, fromPage, fromLocator) => pushHistory(1, { file: f, page: fromPage, locator: fromLocator })} rootDir={rootDir || undefined} onToggleNotes={handleToggleNotes} onOpenPageInNewTab={(f, page) => { newTab(1); setOpenFile({ ...f, initialPage: page }) }} />
           </div>
           {findOpen && <FindBar containerRef={mainAreaRef} onClose={() => setFindOpen(false)} />}
                   </div>
@@ -3448,17 +3502,18 @@ export default function App() {
                   </div>
                 </div>
               )}
-              <div className="flex-1 min-h-0 overflow-hidden relative">
+              <div data-reading-panel="2" className="flex-1 min-h-0 overflow-hidden relative">
                 {tabs2.filter(t => t.file?.type === 'terminal').map(t => (
                   <div
                     key={t.file!.path}
                     className="absolute inset-0 z-10"
                     style={{ display: openFile2?.path === t.file!.path ? 'block' : 'none' }}
                   >
-                    <TerminalTabView ptyId={t.file!.ptyId!} theme={effectiveTerminalTheme.theme} active={openFile2?.path === t.file!.path} />
+                    <TerminalTabView ptyId={t.file!.ptyId!} theme={effectiveTerminalTheme.theme} fontSize={terminalFontSize} active={openFile2?.path === t.file!.path} />
                   </div>
                 ))}
                 <ViewerPanel
+                  readingZoom={readingZoom}
                   file={openFile2?.type === 'terminal' ? null : openFile2}
                   onAskAgent={handleAskAgent}
                   onSetChatInput={handleSetChatInput}
@@ -3557,6 +3612,7 @@ export default function App() {
                   tabStripTarget={terminalFullscreen ? null : terminalStripEl}
                   autoLaunchClaude={false}
                   theme={effectiveTerminalTheme.theme}
+                  fontSize={terminalFontSize}
                   onCitationClick={(hash, blockId) => {
                     // Leave fullscreen so the viewer jump is actually visible
                     setTerminalFullscreen(false)

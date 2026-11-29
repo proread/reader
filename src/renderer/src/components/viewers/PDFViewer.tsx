@@ -5,6 +5,7 @@ import 'react-pdf/dist/Page/TextLayer.css'
 import 'react-pdf/dist/Page/AnnotationLayer.css'
 import { savePosition, loadPosition } from '../../lib/scroll-memory'
 import { normalizeForMatch } from '../../lib/annotations'
+import { useZoomTarget, type ZoomDir } from '../../lib/zoom'
 
 pdfjs.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`
 
@@ -691,20 +692,39 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
     ? pageWidth * (pageDimensions.height / pageDimensions.width) + 16
     : ESTIMATED_PAGE_HEIGHT
 
+  // Zoom steps start from the size on screen: leaving "fit width" on a wide
+  // window must not shrink the page.
+  const zoomOnScreen = (): number => {
+    if (fitMode === 'none') return zoom
+    const base = Math.min(containerWidth - 32, 900)
+    return base > 0 ? getPageWidth() / base : zoom
+  }
+
   const handleZoomIn = () => {
+    const z = zoomOnScreen()
     setFitMode('none')
-    setZoom(z => Math.min(MAX_ZOOM, z + ZOOM_STEP))
+    setZoom(Math.min(MAX_ZOOM, z + ZOOM_STEP))
   }
 
   const handleZoomOut = () => {
+    const z = zoomOnScreen()
     setFitMode('none')
-    setZoom(z => Math.max(MIN_ZOOM, z - ZOOM_STEP))
+    setZoom(Math.max(MIN_ZOOM, z - ZOOM_STEP))
   }
 
   const resetZoom = () => {
     setFitMode('none')
     setZoom(DEFAULT_ZOOM)
   }
+
+  // ⌘+ / ⌘− / ⌘0 (View → Zoom) with a PDF in focus. Actual Size goes back
+  // to fitting the width, the way the PDF opens.
+  const onZoomKey = (dir: ZoomDir) => {
+    if (dir > 0) handleZoomIn()
+    else if (dir < 0) handleZoomOut()
+    else { setFitMode('width'); setZoom(DEFAULT_ZOOM) }
+  }
+  useZoomTarget(containerRef, onZoomKey)
 
   const toggleFit = () => {
     if (fitMode === 'width') {
@@ -741,7 +761,7 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
   }
 
   return (
-    <div ref={containerRef} className="h-full flex flex-col">
+    <div ref={containerRef} className="h-full flex flex-col" data-zoom-target>
       {/* Toolbar + drag region */}
       {numPages > 0 ? (
         <div className="drag-region flex items-center justify-between px-3 h-8 bg-card shrink-0 gap-2">

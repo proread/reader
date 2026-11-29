@@ -21,6 +21,7 @@ import { showToast } from '../../lib/toast'
 import { keyTurn } from '../../reader/pages'
 import { savePosition, loadPosition } from '../../lib/scroll-memory'
 import { useAppIsDark } from '../../lib/app-theme'
+import { useZoomTarget } from '../../lib/zoom'
 
 export interface FoliateEpubViewProps {
   filePath: string
@@ -425,12 +426,8 @@ export function FoliateEpubView({ filePath, fileName, rootDir, onClose, onGoBack
     })
   }, [persist])
 
-  // ⌘+ / ⌘− / ⌘0 mean text size while a book is showing.
-  useEffect(() => {
-    window.electronAPI.claimTextSize(true)
-    const off = window.electronAPI.onTextSizeShortcut((dir) => changeFont(dir))
-    return () => { off(); window.electronAPI.claimTextSize(false) }
-  }, [changeFont])
+  // ⌘+ / ⌘− / ⌘0 (View → Zoom) with a book in focus: its text size.
+  useZoomTarget(rootRef, changeFont)
 
   // --- navigation ------------------------------------------------------------
   const goToHref = useCallback((href: string) => send({ type: 'goTo', href }), [send])
@@ -527,6 +524,8 @@ export function FoliateEpubView({ filePath, fileName, rootDir, onClose, onGoBack
     <div
       ref={rootRef}
       className="h-full flex flex-col"
+      data-zoom-target
+      data-font-scale={fontScale}
       data-testid="foliate-epub-view"
       data-status={status}
       data-highlights-placed={placedCount ?? undefined}

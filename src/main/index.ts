@@ -1,3 +1,4 @@
+import { fetchNewestRelease, compareVersions } from './updates'
 import { app, BrowserWindow, Menu, ipcMain, dialog, globalShortcut, shell, clipboard, crashReporter, protocol, screen, net, nativeImage } from 'electron'
 import { join, relative, basename } from 'path'
 import * as fsPath from 'path'
@@ -567,6 +568,7 @@ function buildAppMenu(): void {
       label: app.name,
       submenu: [
         { role: 'about' },
+        { label: 'Check for Updates…', click: () => void checkForUpdates(true) },
         { type: 'separator' },
         { label: 'Settings…', accelerator: 'Command+,', click: openSettings },
         { type: 'separator' },
@@ -661,6 +663,64 @@ function recentMenuItems(): Electron.MenuItemConstructorOptions[] {
   return items
 }
 
+// ── Check for updates ───────────────────────────────────────────────────────
+// Asked from Proread → Check for Updates…, and once a day on its own (quietly:
+// it only speaks up when there is something new, and not again for a version
+// the user said "Later" to).
+const updateStateFile = (): string => join(app.getPath('userData'), 'update-check.json')
+let checkingForUpdates = false
+
+async function checkForUpdates(manual: boolean): Promise<void> {
+  if (checkingForUpdates) return
+  checkingForUpdates = true
+  let state: { lastCheck?: number; dismissed?: string } = {}
+  try { state = JSON.parse(fs.readFileSync(updateStateFile(), 'utf-8')) } catch {}
+  const save = (): void => { try { fs.writeFileSync(updateStateFile(), JSON.stringify(state)) } catch {} }
+  const parent = BrowserWindow.getFocusedWindow() ?? undefined
+  const show = (opts: Electron.MessageBoxOptions) => (parent ? dialog.showMessageBox(parent, opts) : dialog.showMessageBox(opts))
+  try {
+    const current = app.getVersion()
+    let latest
+    try {
+      latest = await fetchNewestRelease()
+    } catch (err: any) {
+      if (manual) await show({ type: 'warning', message: 'Couldn’t check for updates', detail: `GitHub couldn’t be reached (${String(err?.message || err).slice(0, 160)}).` })
+      return
+    }
+    state.lastCheck = Date.now()
+    save()
+    if (!latest || compareVersions(latest.version, current) <= 0) {
+      if (manual) await show({ type: 'info', message: 'Proread is up to date', detail: `You have the newest version, ${current}.` })
+      return
+    }
+    if (!manual && state.dismissed === latest.version) return
+    const { response } = await show({
+      type: 'info',
+      buttons: ['Download', 'Later'],
+      defaultId: 0,
+      cancelId: 1,
+      message: `Proread ${latest.version} is available`,
+      detail: `You have ${current}. Download the new version, quit Proread, and drag it into Applications to replace this one.`,
+    })
+    if (response === 0 && latest.url) void shell.openExternal(latest.url)
+    else { state.dismissed = latest.version; save() }
+  } finally {
+    checkingForUpdates = false
+  }
+}
+
+function scheduleUpdateChecks(): void {
+  if (testRun || !app.isPackaged) return
+  const DAY = 24 * 60 * 60 * 1000
+  const due = (): void => {
+    let last = 0
+    try { last = JSON.parse(fs.readFileSync(updateStateFile(), 'utf-8')).lastCheck || 0 } catch {}
+    if (Date.now() - last > DAY) void checkForUpdates(false)
+  }
+  setTimeout(due, 15000)
+  setInterval(due, 60 * 60 * 1000)
+}
+
 
 /**
  * A new main window. With a folder that's already open in a main window,
@@ -722,6 +782,7 @@ function setupAppOnce(): void {
   initBrowsingSession()
   registerBrowserHandlers()
 
+  scheduleUpdateChecks()
 }
 
 function createWindow(init: WindowInit = {}): BrowserWindow {

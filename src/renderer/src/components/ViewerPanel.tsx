@@ -3,6 +3,7 @@ import { touchesBasename } from '../lib/fs-change'
 import { CodeEditor } from './viewers/CodeEditor'
 import { showToast } from '../lib/toast'
 import { getFileType } from '../lib/file-types'
+import type { TextWidth } from '../lib/text-width'
 import { MarkdownViewer } from './viewers/MarkdownViewer'
 import { ArtifactViewer } from './viewers/ArtifactViewer'
 import { PDFViewer } from './viewers/PDFViewer'
@@ -60,6 +61,7 @@ interface ViewerPanelProps {
   epubCitationTarget?: { chunkFile: string; divId?: string; requestId: number; hash?: string; blockId?: string; text?: string; href?: string }
   vimEnabled?: boolean
   mdViewMode?: 'editor' | 'preview'
+  textWidth?: TextWidth
   kmapViewMode?: 'map' | 'json'
   onCitationClick?: (hash: string, blockId: string) => void
   onClose?: () => void
@@ -311,7 +313,7 @@ function YouTubeLayout({ videoId, file, rootDir, onClose, onAskAgent, citationTa
   )
 }
 
-export function ViewerPanel({ readingZoom = 1, file, onAskAgent, onSetChatInput, onFileSelect, currentPage, onPageChange, onDocumentReady, highlightBboxes, highlightPageNumber, highlightRequestId, epubCitationTarget, vimEnabled, mdViewMode, kmapViewMode, onCitationClick, onClose, onGoBack, canGoBack, rootDir, onToggleNotes, onOpenPageInNewTab, onGoForward, canGoForward, onJump }: ViewerPanelProps) {
+export function ViewerPanel({ readingZoom = 1, file, onAskAgent, onSetChatInput, onFileSelect, currentPage, onPageChange, onDocumentReady, highlightBboxes, highlightPageNumber, highlightRequestId, epubCitationTarget, vimEnabled, mdViewMode, textWidth, kmapViewMode, onCitationClick, onClose, onGoBack, canGoBack, rootDir, onToggleNotes, onOpenPageInNewTab, onGoForward, canGoForward, onJump }: ViewerPanelProps) {
   const [content, setContent] = useState<string>('')
   const [contentError, setContentError] = useState<string | null>(null)
   const [kmapContent, setKmapContent] = useState<string>('')
@@ -1663,6 +1665,7 @@ export function ViewerPanel({ readingZoom = 1, file, onAskAgent, onSetChatInput,
           filePath={file.path}
           vimEnabled={vimEnabled}
           viewMode={mdViewMode}
+          textWidth={textWidth}
           onCitationClick={onCitationClick}
           onFileReferenceClick={handleFileReferenceClick}
           onOpenFile={(path, opts) => void openLinkedFile(path, opts)}

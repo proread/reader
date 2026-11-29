@@ -15,6 +15,7 @@ import TextWithReferences from '../TextWithReferences'
 import { savePosition, loadPosition } from '../../lib/scroll-memory'
 import { LINK_CITE_TOKEN_SOURCE } from '../../../../shared/cite'
 import { headingSlug, resolveMarkdownLink } from '../../lib/md-links'
+import { TEXT_MEASURE, type TextWidth } from '../../lib/text-width'
 
 // Pandoc's inline-math heuristic, which remark-math lacks: a $...$ span whose
 // closing $ is immediately followed by a digit is currency ("worth $100"), not
@@ -52,13 +53,15 @@ interface MarkdownViewerProps {
   onFileReferenceClick?: (refId: string) => void
   /** A link to another file (resolved path); newTab for ⌘-click / middle-click. */
   onOpenFile?: (path: string, opts: { newTab: boolean; fragment?: string }) => void
+  /** View → Text Width for the preview. */
+  textWidth?: TextWidth
 }
 
 // Matches the token grammar TextWithReferences renders: [cite:HASH:BLOCK_ID],
 // (ref_xxx)/(ext_xxx), and (https://...) citations.
 const CITATION_TOKEN_RE = new RegExp(`${LINK_CITE_TOKEN_SOURCE}|\\((?:ref_|ext_)[^)]+\\)|\\(https?:\\/\\/[^)]+\\)`)
 
-export function MarkdownViewer({ content, filePath, onChange, vimEnabled, viewMode = 'editor', onCitationClick, onFileReferenceClick, onOpenFile }: MarkdownViewerProps) {
+export function MarkdownViewer({ content, filePath, onChange, vimEnabled, viewMode = 'editor', onCitationClick, onFileReferenceClick, onOpenFile, textWidth = 'medium' }: MarkdownViewerProps) {
   const [dirty, setDirty] = useState(false)
   const editorRef = useRef<EditorView | null>(null)
   const currentContent = useRef(content)
@@ -219,7 +222,7 @@ export function MarkdownViewer({ content, filePath, onChange, vimEnabled, viewMo
           if (filePath) savePosition(filePath, { scrollTop: (e.target as HTMLDivElement).scrollTop })
         }}
       >
-        <div className="reading-prose max-w-[70ch] mx-auto px-8 py-10">
+        <div className="reading-prose md-flow px-8 py-10" data-text-width={textWidth} style={{ '--md-measure': TEXT_MEASURE[textWidth] } as React.CSSProperties}>
           <ReactMarkdown
             remarkPlugins={[remarkGfm, remarkMath]}
             rehypePlugins={[rehypeKatex]}
@@ -229,8 +232,8 @@ export function MarkdownViewer({ content, filePath, onChange, vimEnabled, viewMo
               h3: ({ children }) => <h3 id={headingSlug(textOf(children))} className="text-xl font-semibold mt-5 mb-2 text-foreground">{withCitations(children)}</h3>,
               h4: ({ children }) => <h4 id={headingSlug(textOf(children))} className="text-lg font-semibold mt-4 mb-2 text-foreground">{withCitations(children)}</h4>,
               p: ({ children }) => <p className="mb-3 leading-7 text-foreground">{withCitations(children)}</p>,
-              ul: ({ children }) => <ul className="mb-3 ml-6 list-disc text-foreground [&_li]:mb-1">{children}</ul>,
-              ol: ({ children }) => <ol className="mb-3 ml-6 list-decimal text-foreground [&_li]:mb-1">{children}</ol>,
+              ul: ({ children }) => <ul className="mb-3 pl-6 list-disc text-foreground [&_li]:mb-1">{children}</ul>,
+              ol: ({ children }) => <ol className="mb-3 pl-6 list-decimal text-foreground [&_li]:mb-1">{children}</ol>,
               li: ({ children }) => <li className="leading-7">{withCitations(children)}</li>,
               blockquote: ({ children }) => <blockquote className="border-l-4 border-primary/40 pl-4 my-3 text-muted-foreground italic">{withCitations(children)}</blockquote>,
               a: ({ children, href }) => (
@@ -246,7 +249,9 @@ export function MarkdownViewer({ content, filePath, onChange, vimEnabled, viewMo
               strong: ({ children }) => <strong className="font-bold text-foreground">{withCitations(children)}</strong>,
               em: ({ children }) => <em className="italic">{withCitations(children)}</em>,
               hr: () => <hr className="my-6 border-border" />,
-              table: ({ children }) => <div className="overflow-x-auto my-3"><table className="w-full border-collapse text-sm">{children}</table></div>,
+              // The block wrapper is what may run wider than the text (see .md-wide).
+              pre: ({ children }) => <div className="md-wide my-3">{children}</div>,
+              table: ({ children }) => <div className="md-wide my-3"><table className="w-full border-collapse text-sm">{children}</table></div>,
               thead: ({ children }) => <thead className="bg-muted">{children}</thead>,
               th: ({ children }) => <th className="border border-border px-3 py-1.5 text-left font-semibold text-foreground">{withCitations(children)}</th>,
               td: ({ children }) => <td className="border border-border px-3 py-1.5 text-foreground">{withCitations(children)}</td>,
@@ -257,7 +262,7 @@ export function MarkdownViewer({ content, filePath, onChange, vimEnabled, viewMo
                   return <code className="bg-muted px-1.5 py-0.5 rounded text-[13px] text-foreground" {...props}>{children}</code>
                 }
                 return (
-                  <div className="my-3 rounded-md overflow-hidden">
+                  <div className="rounded-md overflow-hidden">
                     <SyntaxHighlighter
                       style={oneDark}
                       language={match ? match[1] : 'text'}

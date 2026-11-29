@@ -600,6 +600,17 @@ function buildAppMenu(): void {
         { label: 'Terminal Full Screen', accelerator: 'Shift+Command+J', registerAccelerator: false, click: () => sendMenuCommand('terminal-fullscreen') },
         { label: 'Zen Mode  (⌘K Z)', click: () => sendMenuCommand('zen') },
         { type: 'separator' },
+        // How wide the markdown preview's text runs (tables and code may be wider).
+        {
+          label: 'Text Width',
+          submenu: [
+            { label: 'Narrow', click: () => sendMenuCommand('text-width:narrow') },
+            { label: 'Medium', click: () => sendMenuCommand('text-width:medium') },
+            { label: 'Wide', click: () => sendMenuCommand('text-width:wide') },
+            { label: 'Full Width', click: () => sendMenuCommand('text-width:full') },
+          ],
+        },
+        { type: 'separator' },
         // What has focus: the terminal's font, a book's text, a PDF, or the
         // reading pane.
         { label: 'Zoom In', accelerator: 'Command+Plus', registerAccelerator: false, click: () => sendMenuCommand('zoom-in') },

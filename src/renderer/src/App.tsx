@@ -2952,15 +2952,20 @@ export default function App() {
     document.body.style.userSelect = 'none'
   }, [])
 
+  // Neither side panel may squeeze the reading pane below a usable width
+  // (the terminal used to be able to cover it entirely).
+  const MIN_READING_WIDTH = 360
   const handleLeftResize = useCallback((e: React.MouseEvent) => {
     const startWidth = leftWidth
-    startPanelDrag(e, (dx) => setLeftWidth(Math.max(150, Math.min(500, startWidth + dx))))
-  }, [leftWidth, startPanelDrag])
+    const others = (rightCollapsed ? 0 : rightWidth) + MIN_READING_WIDTH
+    startPanelDrag(e, (dx) => setLeftWidth(Math.max(150, Math.min(500, window.innerWidth - others, startWidth + dx))))
+  }, [leftWidth, rightWidth, rightCollapsed, startPanelDrag])
 
   const handleRightResize = useCallback((e: React.MouseEvent) => {
     const startWidth = rightWidth
-    startPanelDrag(e, (dx) => setRightWidth(Math.max(300, Math.min(window.innerWidth - 200, startWidth - dx))))
-  }, [rightWidth, startPanelDrag])
+    const others = (leftCollapsed ? 0 : leftWidth) + MIN_READING_WIDTH
+    startPanelDrag(e, (dx) => setRightWidth(Math.max(300, Math.min(window.innerWidth - others, startWidth - dx))))
+  }, [rightWidth, leftWidth, leftCollapsed, startPanelDrag])
 
   // Top-bar ingredients. Normal mode composes them into one full-width bar;
   // with tabs.autoHide the sidebar and terminal keep their header rows

@@ -579,12 +579,54 @@ function buildAppMenu(): void {
         { role: 'quit' },
       ],
     },
-    { role: 'fileMenu' },
+    {
+      label: 'File',
+      submenu: [
+        // These keys are claimed in before-input-event (so they work with
+        // focus in the terminal or the book frame); the menu only shows them.
+        { label: 'New Window', accelerator: 'Shift+Command+N', registerAccelerator: false, click: () => openNewWindow() },
+        { label: 'Open Folder in New Window…', click: () => void openFolderInNewWindow() },
+        { type: 'separator' },
+        {
+          label: 'Close Tab', accelerator: 'Command+W', registerAccelerator: false,
+          click: () => BrowserWindow.getFocusedWindow()?.webContents.send('shortcut:close-tab'),
+        },
+        { label: 'Close Window', accelerator: 'Shift+Command+W', click: () => BrowserWindow.getFocusedWindow()?.close() },
+      ],
+    },
     { role: 'editMenu' },
     { role: 'viewMenu' },
     { role: 'windowMenu' },
     { role: 'help', submenu: [] },
   ]))
+  // Right-click on the Dock icon.
+  app.dock?.setMenu(Menu.buildFromTemplate([
+    { label: 'New Window', click: () => openNewWindow() },
+    { label: 'Open Folder in New Window…', click: () => void openFolderInNewWindow() },
+  ]))
+}
+
+/**
+ * A new main window. With a folder that's already open in a main window,
+ * that window is focused instead (one window per folder).
+ */
+function openNewWindow(rootDir?: string | null): { ok: boolean; focused: boolean } {
+  if (rootDir) {
+    const existing = mainWindowForFolder(rootDir)
+    if (existing) {
+      focusWindow(existing.win)
+      return { ok: true, focused: true }
+    }
+  }
+  createWindow({ kind: 'main', rootDir: rootDir || null, fresh: true })
+  return { ok: true, focused: false }
+}
+
+async function openFolderInNewWindow(): Promise<void> {
+  const result = await dialog.showOpenDialog({ properties: ['openDirectory'] })
+  if (result.canceled || !result.filePaths[0]) return
+  allowServableRoot(result.filePaths[0])
+  openNewWindow(result.filePaths[0])
 }
 
 // One-time app-level setup (IPC handlers and app events must register once,
@@ -624,11 +666,6 @@ function setupAppOnce(): void {
   initBrowsingSession()
   registerBrowserHandlers()
 
-  if (!testRun) {
-    app.dock?.setMenu(Menu.buildFromTemplate([
-      { label: 'New Window', click: () => createWindow({ kind: 'main', fresh: true }) },
-    ]))
-  }
 }
 
 function createWindow(init: WindowInit = {}): BrowserWindow {
@@ -766,7 +803,7 @@ function createWindow(init: WindowInit = {}): BrowserWindow {
     // the terminal or an iframe too).
     if (mod && input.shift && input.key.toLowerCase() === 'n') {
       _event.preventDefault()
-      createWindow({ kind: 'main', fresh: true })
+      openNewWindow()
     }
   })
 
@@ -791,19 +828,7 @@ function createWindow(init: WindowInit = {}): BrowserWindow {
   return win
 }
 
-// New main window. With a folder that's already open in a main window, that
-// window is focused instead (one window per folder).
-ipcMain.handle('window:new', (_event, rootDir?: string | null) => {
-  if (rootDir) {
-    const existing = mainWindowForFolder(rootDir)
-    if (existing) {
-      focusWindow(existing.win)
-      return { ok: true, focused: true }
-    }
-  }
-  createWindow({ kind: 'main', rootDir: rootDir || null, fresh: true })
-  return { ok: true, focused: false }
-})
+ipcMain.handle('window:new', (_event, rootDir?: string | null) => openNewWindow(rootDir))
 
 // A main window is about to show this folder. Refused (and the owning
 // window focused) when another main window already has it open.

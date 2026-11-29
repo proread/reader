@@ -721,6 +721,45 @@ function scheduleUpdateChecks(): void {
   setInterval(due, 60 * 60 * 1000)
 }
 
+// ── Running programs in terminals ───────────────────────────────────────────
+// A terminal is busy when something other than its shell is in the
+// foreground (an agent, a server, a long command). Quitting or closing a
+// window would stop it, so that asks first, as Terminal and Ghostty do.
+const tabPtyShells = new Map<number, string>()
+
+function busyTerminals(wcId?: number): string[] {
+  const out: string[] = []
+  for (const [id, p] of tabPtys) {
+    if (wcId != null && tabPtyOwners.get(id) !== wcId) continue
+    let fg = ''
+    try { fg = String(p.process || '') } catch {}
+    const shell = tabPtyShells.get(id)
+    if (fg && shell && fg !== shell && fg !== `-${shell}`) out.push(fg)
+  }
+  return out
+}
+
+/** True to go ahead. Tests answer through LOCAL_READER_E2E_CONFIRM (never a real dialog). */
+function confirmStopping(win: BrowserWindow | undefined, busy: string[], action: 'quit' | 'close'): boolean {
+  if (!busy.length) return true
+  const names = [...new Set(busy)].join(', ')
+  if (testRun) {
+    ;(globalThis as any).__proreadLastConfirm = { action, busy }
+    return process.env.LOCAL_READER_E2E_CONFIRM !== 'cancel'
+  }
+  const one = busy.length === 1
+  const opts: Electron.MessageBoxSyncOptions = {
+    type: 'warning',
+    buttons: [action === 'quit' ? 'Quit' : 'Close', 'Cancel'],
+    defaultId: 0,
+    cancelId: 1,
+    message: action === 'quit' ? 'Quit Proread?' : 'Close this window?',
+    detail: `${one ? 'A program is' : `${busy.length} programs are`} still running in the terminal (${names}). ${action === 'quit' ? 'Quitting' : 'Closing the window'} will stop ${one ? 'it' : 'them'}.`,
+  }
+  return (win ? dialog.showMessageBoxSync(win, opts) : dialog.showMessageBoxSync(opts)) === 0
+}
+
+let quitConfirmed = false
 
 /**
  * A new main window. With a folder that's already open in a main window,
@@ -783,6 +822,13 @@ function setupAppOnce(): void {
   registerBrowserHandlers()
 
   scheduleUpdateChecks()
+
+  // ⌘Q (or Quit from the Dock) with programs running in terminals asks first.
+  app.on('before-quit', (e) => {
+    if (quitConfirmed) return
+    if (!confirmStopping(BrowserWindow.getFocusedWindow() ?? undefined, busyTerminals(), 'quit')) e.preventDefault()
+    else quitConfirmed = true
+  })
 }
 
 function createWindow(init: WindowInit = {}): BrowserWindow {
@@ -922,6 +968,13 @@ function createWindow(init: WindowInit = {}): BrowserWindow {
       _event.preventDefault()
       openNewWindow()
     }
+  })
+
+  // Closing a window stops its terminals: ask first if a program is running
+  // in one (not while quitting — that asked already).
+  win.on('close', (e) => {
+    if (quitConfirmed) return
+    if (!confirmStopping(win, busyTerminals(wcId), 'close')) e.preventDefault()
   })
 
   win.on('closed', () => {
@@ -1764,6 +1817,7 @@ function killWindowPtys(wcId: number): void {
     if (owner !== wcId) continue
     try { tabPtys.get(id)?.kill() } catch {}
     tabPtys.delete(id)
+    tabPtyShells.delete(id)
     tabPtyOwners.delete(id)
   }
 }
@@ -1808,6 +1862,7 @@ ipcMain.handle('pty-tab:create', (event, options: { cwd?: string }) => {
     }
     const id = nextTabPtyId++
     tabPtys.set(id, proc)
+    try { tabPtyShells.set(id, basename(String(proc.process || shell))) } catch { tabPtyShells.set(id, basename(shell)) }
     tabPtyOwners.set(id, event.sender.id)
 
     // Coalesce output so a high-throughput child (an agent streaming a long
@@ -1835,6 +1890,7 @@ ipcMain.handle('pty-tab:create', (event, options: { cwd?: string }) => {
     proc.onExit(({ exitCode }: { exitCode: number }) => {
       flush()
       tabPtys.delete(id)
+    tabPtyShells.delete(id)
       tabPtyOwners.delete(id)
       if (!event.sender.isDestroyed()) {
         try { event.sender.send('pty-tab:exit', { id, exitCode }) } catch {}
@@ -1854,6 +1910,7 @@ ipcMain.on('pty-tab:resize', (_event, id: number, cols: number, rows: number) =>
 ipcMain.on('pty-tab:kill', (_event, id: number) => {
   try { tabPtys.get(id)?.kill() } catch {}
   tabPtys.delete(id)
+  tabPtyShells.delete(id)
   tabPtyOwners.delete(id)
 })
 
@@ -1941,8 +1998,17 @@ app.whenReady().then(() => {
   cleanupLegacyKmapMcp()
 })
 
+// On a Mac the app keeps running with no windows open, like any other: the
+// Dock icon brings back a window on the last folder.
 app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit()
+})
+
+app.on('activate', () => {
+  if (app.isReady() && !liveWindows().some((w) => w.kind === 'main')) createWindow()
+})
+
+app.on('will-quit', () => {
   for (const p of tabPtys.values()) try { p.kill() } catch {}
   db.closeAll()
-  app.quit()
 })

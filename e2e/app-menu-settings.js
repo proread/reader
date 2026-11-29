@@ -65,6 +65,7 @@ async function main() {
     assert.deepEqual(file, [
       ['New Window', 'Shift+Command+N'],
       ['Open Folder in New Window…', ''],
+      ['Open Recent', ''],
       ['Close Tab', 'Command+W'],
       ['Close Window', 'Shift+Command+W'],
     ])

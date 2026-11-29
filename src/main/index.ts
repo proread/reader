@@ -1,5 +1,5 @@
 import { app, BrowserWindow, Menu, ipcMain, dialog, globalShortcut, shell, clipboard, crashReporter, protocol, screen, net, nativeImage } from 'electron'
-import { join, relative } from 'path'
+import { join, relative, basename } from 'path'
 import * as fsPath from 'path'
 import * as fs from 'fs'
 import * as fsp from 'fs/promises'
@@ -586,6 +586,7 @@ function buildAppMenu(): void {
         // focus in the terminal or the book frame); the menu only shows them.
         { label: 'New Window', accelerator: 'Shift+Command+N', registerAccelerator: false, click: () => openNewWindow() },
         { label: 'Open Folder in New Window…', click: () => void openFolderInNewWindow() },
+        { label: 'Open Recent', submenu: recentMenuItems() },
         { type: 'separator' },
         {
           label: 'Close Tab', accelerator: 'Command+W', registerAccelerator: false,
@@ -600,11 +601,66 @@ function buildAppMenu(): void {
     { role: 'help', submenu: [] },
   ]))
   // Right-click on the Dock icon.
+  const recent = recentFolders().slice(0, 5)
   app.dock?.setMenu(Menu.buildFromTemplate([
+    ...recent.map((dir) => ({ label: basename(dir), click: () => openNewWindow(dir) })),
+    ...(recent.length ? [{ type: 'separator' as const }] : []),
     { label: 'New Window', click: () => openNewWindow() },
     { label: 'Open Folder in New Window…', click: () => void openFolderInNewWindow() },
   ]))
 }
+
+// ── Recent folders (File → Open Recent, the Dock menu) ──────────────────────
+// Kept by the main process, beside settings.json: the menu bar exists before
+// any window does, and belongs to no one window.
+const RECENT_MAX = 10
+const recentFile = (): string => join(app.getPath('userData'), 'recent-folders.json')
+
+function recentFolders(): string[] {
+  try {
+    const list = JSON.parse(fs.readFileSync(recentFile(), 'utf-8'))
+    return Array.isArray(list) ? list.filter((p): p is string => typeof p === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+function saveRecentFolders(list: string[]): void {
+  try {
+    fs.mkdirSync(app.getPath('userData'), { recursive: true })
+    fs.writeFileSync(recentFile(), JSON.stringify(list.slice(0, RECENT_MAX), null, 2))
+  } catch (err: any) {
+    console.warn('[main] could not save recent folders:', err?.message)
+  }
+  buildAppMenu()
+}
+
+function noteRecentFolder(dir: string): void {
+  const list = recentFolders()
+  if (list[0] === dir) return
+  saveRecentFolders([dir, ...list.filter((p) => p !== dir)])
+}
+
+function recentMenuItems(): Electron.MenuItemConstructorOptions[] {
+  const list = recentFolders()
+  const items: Electron.MenuItemConstructorOptions[] = list.map((dir) => ({
+    label: basename(dir) || dir,
+    // Same-named folders are told apart by their parent.
+    sublabel: dir.replace(app.getPath('home'), '~'),
+    toolTip: dir,
+    click: () => {
+      if (fs.existsSync(dir)) openNewWindow(dir)
+      else {
+        void dialog.showMessageBox({ type: 'info', message: `“${basename(dir)}” can’t be found`, detail: `${dir} was moved or deleted. It has been removed from Open Recent.` })
+        saveRecentFolders(recentFolders().filter((p) => p !== dir))
+      }
+    },
+  }))
+  if (!items.length) items.push({ label: 'No Recent Folders', enabled: false })
+  items.push({ type: 'separator' }, { label: 'Clear Menu', enabled: list.length > 0, click: () => saveRecentFolders([]) })
+  return items
+}
+
 
 /**
  * A new main window. With a folder that's already open in a main window,
@@ -849,6 +905,7 @@ ipcMain.handle('window:claimFolder', (event, rootDir: string) => {
     }
     info.rootDir = rootDir
     allowServableRoot(rootDir)
+    noteRecentFolder(rootDir)
   }
   return { ok: true }
 })

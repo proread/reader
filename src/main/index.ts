@@ -596,7 +596,7 @@ function buildAppMenu(): void {
         // Keys handled in the renderer (or before-input-event); shown here only.
         { label: 'Toggle Sidebar', accelerator: 'Command+B', registerAccelerator: false, click: () => sendMenuCommand('toggle-sidebar') },
         { label: 'Toggle Terminal', accelerator: 'Command+L', registerAccelerator: false, click: () => sendMenuCommand('toggle-terminal') },
-        { label: 'Split View', click: () => sendMenuCommand('split-view') },
+        { label: 'Split View', accelerator: 'Command+\\', registerAccelerator: false, click: () => sendMenuCommand('split-view') },
         { label: 'Terminal Full Screen', accelerator: 'Shift+Command+J', registerAccelerator: false, click: () => sendMenuCommand('terminal-fullscreen') },
         { label: 'Zen Mode  (⌘K Z)', click: () => sendMenuCommand('zen') },
         { type: 'separator' },
@@ -1022,6 +1022,12 @@ function createWindow(init: WindowInit = {}): BrowserWindow {
     if (mod && !input.shift && input.key.toLowerCase() === 'w') {
       _event.preventDefault()
       wc.send('shortcut:close-tab')
+    }
+    // ⌘\: split / unsplit the reading area, as in VS Code (claimed here so it
+    // works with focus in the terminal or the book frame too).
+    if (mod && !input.shift && !input.alt && input.key === '\\') {
+      _event.preventDefault()
+      wc.send('menu:command', 'split-view')
     }
     // Cmd+Shift+N: a new main window (claimed here so it works with focus in
     // the terminal or an iframe too).

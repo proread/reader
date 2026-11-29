@@ -3042,7 +3042,7 @@ export default function App() {
         <button
           onClick={toggleSplitView}
           className={`p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors ${splitView ? 'bg-secondary text-foreground' : ''}`}
-          title={splitView ? 'Single panel view' : 'Split view (two panels)'}
+          title={splitView ? 'Single panel view (⌘\\)' : 'Split view, two panels (⌘\\)'}
         >
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
             <rect x="3" y="3" width="18" height="18" rx="2" />

@@ -139,6 +139,20 @@ async function main() {
     assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.getZoomLevel()), 0)
     console.log('7. Zoom Whole App In / Actual Size set the window zoom level')
 
+    // ---- 8. ⌘\ splits and unsplits (a key event delivered to the window,
+    // so it goes through the main process like a real key press) ---------------
+    assert.equal(await app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.find((i) => i.label === 'View').submenu.items.find((i) => i.label === 'Split View').accelerator), 'Command+\\')
+    const press = () => app.evaluate(({ BrowserWindow }) => {
+      const wc = BrowserWindow.getAllWindows()[0].webContents
+      wc.sendInputEvent({ type: 'keyDown', keyCode: '\\', modifiers: ['meta'] })
+      wc.sendInputEvent({ type: 'keyUp', keyCode: '\\', modifiers: ['meta'] })
+    })
+    await press()
+    await page.locator('[data-reading-panel="2"]').waitFor({ timeout: 5000 })
+    await press()
+    await page.locator('[data-reading-panel="2"]').waitFor({ state: 'detached', timeout: 5000 })
+    console.log('8. ⌘\\ splits the reading area into two panels, and again back to one')
+
     console.log('\nPASS view-zoom')
   } catch (err) {
     console.error(err)

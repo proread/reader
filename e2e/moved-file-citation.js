@@ -136,7 +136,7 @@ async function main() {
     await citeToken.click({ modifiers: ['Meta'] })
     await page.getByTestId('pdf-file-name').waitFor({ state: 'visible', timeout: 15000 })
     console.log('Step 2a: Cmd+click on cite token in editor opened the PDF')
-    await page.getByTitle('Go back (previous file)').click()
+    await page.getByTitle('Back (⌘[)', { exact: true }).first().click()
     await page.getByText('Preview', { exact: true }).first().waitFor({ state: 'visible', timeout: 10000 })
 
     // Switch to preview mode

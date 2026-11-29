@@ -57,6 +57,7 @@ describe('reader → app messages are untrusted', () => {
     expect(key('Enter', { meta: true })).toBeNull()
     expect(key('a'.repeat(40))).toBeNull()
     expect(isForwardableKey('=', true, false)).toBe(true)
+    expect(isForwardableKey('9', true, false)).toBe(true) // ⌘1–9 switch tabs
   })
 
   it('offers only http(s) and mailto links to the app', () => {

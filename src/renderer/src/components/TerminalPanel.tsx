@@ -124,6 +124,14 @@ export function TerminalPanel({ cwd, onWriteRef, onFocusRef, onCloseTabRef, auto
     commit(tabsRef.current, next)
   }, [commit])
 
+  const jump = useCallback((n: number) => {
+    const tabs = tabsRef.current
+    const i = n === 9 ? tabs.length - 1 : n - 1
+    if (i < 0 || i >= tabs.length || i === activeRef.current) return
+    focusOnMount.current = tabs[i].ptyId
+    commit(tabs, i)
+  }, [commit])
+
   // A shell that exits (`exit`, ^D) closes its tab, as in Ghostty.
   useEffect(() => window.electronAPI.onPtyTabExit(({ id }) => {
     if (tabsRef.current.some((t) => t.ptyId === id)) removeTab(id)
@@ -157,7 +165,7 @@ export function TerminalPanel({ cwd, onWriteRef, onFocusRef, onCloseTabRef, auto
         <div
           key={t.ptyId}
           onClick={() => { focusOnMount.current = t.ptyId; commit(tabsRef.current, i) }}
-          title={`${t.title || `Shell ${t.num}`} — ⌘⇧[ / ⌘⇧] to switch`}
+          title={`${t.title || `Shell ${t.num}`} — ⌘1–9 or ⌘⇧[ / ⌘⇧] to switch`}
           data-testid="terminal-tab"
           data-active={i === active ? 'true' : 'false'}
           className={`group flex items-center gap-1 pl-2 pr-0.5 h-[20px] rounded text-[11px] cursor-default min-w-0 max-w-[140px] ${
@@ -217,6 +225,7 @@ export function TerminalPanel({ cwd, onWriteRef, onFocusRef, onCloseTabRef, auto
             onTitle={(title) => setTitle(t.ptyId, title)}
             onNewTab={() => void newTab()}
             onCycle={cycle}
+            onJump={jump}
           />
         ))}
       </div>
@@ -225,7 +234,7 @@ export function TerminalPanel({ cwd, onWriteRef, onFocusRef, onCloseTabRef, auto
 }
 
 /** One terminal tab of the panel: an xterm on the tab's own PTY. */
-function PanelTerminal({ ptyId, active, theme, autoLaunchClaude, onCitationClick, registerFocus, takeFocus, onTitle, onNewTab, onCycle }: {
+function PanelTerminal({ ptyId, active, theme, autoLaunchClaude, onCitationClick, registerFocus, takeFocus, onTitle, onNewTab, onCycle, onJump }: {
   ptyId: number
   active: boolean
   theme?: ITheme
@@ -236,6 +245,7 @@ function PanelTerminal({ ptyId, active, theme, autoLaunchClaude, onCitationClick
   onTitle: (title: string) => void
   onNewTab: () => void
   onCycle: (delta: number) => void
+  onJump: (n: number) => void
 }) {
   const containerRef = useRef<HTMLDivElement>(null)
   // Agent chooser: agent features route through this terminal, so nudge the
@@ -254,8 +264,8 @@ function PanelTerminal({ ptyId, active, theme, autoLaunchClaude, onCitationClick
   const onCitationClickRef = useRef(onCitationClick)
   const themeRef = useRef<ITheme>(theme ?? getTerminalTheme('claude').theme)
   // Latest callbacks for the key handler / title listener (set up once).
-  const cbRef = useRef({ onTitle, onNewTab, onCycle })
-  cbRef.current = { onTitle, onNewTab, onCycle }
+  const cbRef = useRef({ onTitle, onNewTab, onCycle, onJump })
+  cbRef.current = { onTitle, onNewTab, onCycle, onJump }
 
   useEffect(() => { onCitationClickRef.current = onCitationClick }, [onCitationClick])
 
@@ -327,6 +337,9 @@ function PanelTerminal({ ptyId, active, theme, autoLaunchClaude, onCitationClick
       if (!e.shiftKey && e.key.toLowerCase() === 't') { cbRef.current.onNewTab(); handled = true }
       else if (e.shiftKey && e.code === 'BracketRight') { cbRef.current.onCycle(1); handled = true }
       else if (e.shiftKey && e.code === 'BracketLeft') { cbRef.current.onCycle(-1); handled = true }
+      // ⌘1–⌘8: the Nth terminal tab, ⌘9: the last (the reading tabs' keys too,
+      // which is why they stop here while the terminal has focus)
+      else if (!e.shiftKey && /^Digit[1-9]$/.test(e.code)) { cbRef.current.onJump(Number(e.code.slice(5))); handled = true }
       if (!handled) return true
       e.preventDefault()
       e.stopPropagation()

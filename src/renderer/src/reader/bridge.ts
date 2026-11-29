@@ -188,7 +188,7 @@ function cleanToc(v: unknown, depth: number, budget: { left: number }): TocItem[
  * focus is inside the book. Anything else typed in the book stays there.
  */
 const PLAIN_KEYS = new Set(['j', 'k', 'J', 'K', 'a', 'e', 'h', 'n', 's', 'c', 'Escape'])
-const CHORD_KEYS = new Set(['k', 'j', 'l', 'b', 'p', 'f', 'w', 't', '=', '+', '-', '0', ',', '1', '2', 'Tab', '[', ']'])
+const CHORD_KEYS = new Set(['k', 'j', 'l', 'b', 'p', 'f', 'w', 't', '=', '+', '-', '0', ',', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'Tab', '[', ']'])
 
 export function isForwardableKey(key: string, meta: boolean, ctrl: boolean): boolean {
   return meta || ctrl ? CHORD_KEYS.has(key) || CHORD_KEYS.has(key.toLowerCase()) : PLAIN_KEYS.has(key)

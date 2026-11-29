@@ -88,6 +88,29 @@ async function main() {
     assert.equal(await readingTabCount(page), readingTabs, '⌘T in the terminal also opened a reading tab')
     console.log('Step 5: ⌘T in the terminal opened a terminal tab (no reading tab)')
 
+    // ⌘1–9 with the terminal focused: terminal tabs (⌘9 = last)
+    await page.keyboard.press('Meta+1')
+    await waitFor(async () => (await activeIndex(page)) === 0, '⌘1 to terminal tab 1')
+    await page.keyboard.press('Meta+2')
+    await waitFor(async () => (await activeIndex(page)) === 1, '⌘2 to terminal tab 2')
+    await page.keyboard.press('Meta+9')
+    await waitFor(async () => (await activeIndex(page)) === 2, '⌘9 to the last terminal tab')
+    assert.equal(await readingTabCount(page), readingTabs, '⌘1–9 in the terminal touched reading tabs')
+
+    // ⌘1–9 with the document focused: reading tabs, terminal untouched
+    await page.locator('.cm-content').first().click()
+    await page.keyboard.press('Meta+T')
+    await waitFor(async () => (await readingTabCount(page)) === readingTabs + 1, 'second reading tab')
+    await page.getByText('Select a file from the sidebar to start reading').waitFor({ timeout: 5000 })
+    await page.keyboard.press('Meta+1')
+    await page.locator('.cm-content').first().waitFor({ timeout: 5000 })
+    assert.equal(await activeIndex(page), 2, '⌘1 in the document switched the terminal tab')
+    await page.keyboard.press('Meta+9')
+    await page.getByText('Select a file from the sidebar to start reading').waitFor({ timeout: 5000 })
+    assert.equal(await activeIndex(page), 2, '⌘9 in the document switched the terminal tab')
+    await page.locator('[data-terminal-panel] .xterm:visible').first().click()
+    console.log('Step 5b: ⌘1–9 switch terminal tabs in the terminal, reading tabs in the document')
+
     await waitFor(async () => (await tabTexts(page))[2]?.trim().length > 0, 'third shell ready', 20000)
     // ⌘W is claimed in main (before-input-event, which synthetic test keys
     // never reach) and forwarded as shortcut:close-tab — send exactly that.
@@ -95,7 +118,7 @@ async function main() {
       BrowserWindow.getAllWindows().find((w) => w.webContents.getTitle().includes('ttabs-a'))?.webContents.send('shortcut:close-tab')
     })
     await waitFor(async () => (await tabCount(page)) === 2, '⌘W closed the terminal tab')
-    assert.equal(await readingTabCount(page), readingTabs, '⌘W in the terminal closed a reading tab')
+    assert.equal(await readingTabCount(page), readingTabs + 1, '⌘W in the terminal closed a reading tab') // + the one step 5b opened
     console.log('Step 6: ⌘W in the terminal closed the terminal tab, not a reading tab')
 
     // A shell that exits closes its tab

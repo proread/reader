@@ -1784,6 +1784,15 @@ export default function App() {
     selectTab(panel, (active + dir + tabs.length) % tabs.length)
   }, [splitView, activePanel, tabs1, tabs2, activeTab1, activeTab2, selectTab])
 
+  /** ⌘1–⌘8: the active panel's Nth tab; ⌘9: its last tab (as in Chrome). */
+  const jumpToTab = useCallback((n: number) => {
+    const panel: 1 | 2 = splitView && activePanel === 2 ? 2 : 1
+    const tabs = panel === 2 ? tabs2 : tabs1
+    if (!tabs.length) return
+    const i = n === 9 ? tabs.length - 1 : n - 1
+    if (i < tabs.length) selectTab(panel, i)
+  }, [splitView, activePanel, tabs1, tabs2, selectTab])
+
   /** Append an empty tab to a panel (defaults to the active one) and focus it. */
   const newTab = useCallback((panel?: 1 | 2) => {
     const p = panel ?? (splitView && activePanel === 2 ? 2 : 1)
@@ -2136,6 +2145,16 @@ export default function App() {
         return
       }
 
+      // ⌘1–9 — jump to a reading tab. With the terminal panel focused its
+      // own handler takes these keys (terminal tabs) and they never get here.
+      // (Keys forwarded from the EPUB frame carry no code, only the key.)
+      const digit = /^Digit[1-9]$/.test(e.code) ? Number(e.code.slice(5)) : /^[1-9]$/.test(e.key) ? Number(e.key) : 0
+      if (mod && !e.shiftKey && !e.altKey && digit) {
+        e.preventDefault()
+        jumpToTab(digit)
+        return
+      }
+
       if (mod && e.shiftKey && e.key === 'p') {
         e.preventDefault()
         if (paletteOpen) closePalette()
@@ -2222,7 +2241,7 @@ export default function App() {
       window.removeEventListener('keydown', handleKeyDown)
       window.removeEventListener('keyup', handleKeyUp)
     }
-  }, [paletteOpen, openPalette, closePalette, bufferSwitcherOpen, bufferSwitcherIndex, mruBuffers, selectBuffer, toggleTerminalFullscreen, newTab, openSidebarSearch, toggleSidebarSearch, splitView, activePanel, openFile, openFile2, historyGo, restoreTabs, cycleTab, popOutActiveTab, isPopout])
+  }, [paletteOpen, openPalette, closePalette, bufferSwitcherOpen, bufferSwitcherIndex, mruBuffers, selectBuffer, toggleTerminalFullscreen, newTab, openSidebarSearch, toggleSidebarSearch, splitView, activePanel, openFile, openFile2, historyGo, restoreTabs, cycleTab, jumpToTab, popOutActiveTab, isPopout])
 
   // Panel widths
   const [leftWidth, setLeftWidth] = useState(240)

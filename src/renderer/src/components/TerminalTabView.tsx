@@ -12,19 +12,22 @@ import type { ITheme } from '@xterm/xterm'
  * with display:none when another tab is active — so scrollback and the
  * running program (nvim, tmux, an agent) survive tab switches.
  */
-export function TerminalTabView({ ptyId, theme, active }: {
+export function TerminalTabView({ ptyId, theme, active, fontSize = 13 }: {
   ptyId: number
   theme: ITheme
   active: boolean
+  /** View → Zoom with a terminal in focus changes this (shared by all terminals). */
+  fontSize?: number
 }) {
   const containerRef = useRef<HTMLDivElement>(null)
+  const fontSizeRef = useRef(fontSize)
   const termRef = useRef<Terminal | null>(null)
   const fitRef = useRef<FitAddon | null>(null)
 
   useEffect(() => {
     if (!containerRef.current) return
     const term = new Terminal({
-      fontSize: 13,
+      fontSize: fontSizeRef.current,
       fontFamily: 'Menlo, Monaco, "Courier New", monospace',
       theme,
       cursorBlink: true,
@@ -70,6 +73,14 @@ export function TerminalTabView({ ptyId, theme, active }: {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ptyId])
+
+  useEffect(() => {
+    fontSizeRef.current = fontSize
+    const term = termRef.current
+    if (!term || term.options.fontSize === fontSize) return
+    term.options.fontSize = fontSize
+    try { fitRef.current?.fit() } catch {}
+  }, [fontSize])
 
   // Theme changes apply live
   useEffect(() => {

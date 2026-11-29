@@ -21,6 +21,8 @@ interface TerminalPanelProps {
   theme?: ITheme
   /** Where the tab strip renders (the panel's header row); inline when absent. */
   tabStripTarget?: HTMLElement | null
+  /** View → Zoom with a terminal in focus changes this (shared by all terminals). */
+  fontSize?: number
 }
 
 interface PanelTab {
@@ -45,7 +47,7 @@ const AGENT_PRESETS = [
  * agents, tmux and scrollback survive switching. With the terminal focused:
  * ⌘T new tab, ⌘W close tab (routed here by the app), ⌘⇧[ / ⌘⇧] switch.
  */
-export function TerminalPanel({ cwd, onWriteRef, onFocusRef, onCloseTabRef, autoLaunchClaude = false, onCitationClick, theme, tabStripTarget }: TerminalPanelProps) {
+export function TerminalPanel({ cwd, onWriteRef, onFocusRef, onCloseTabRef, autoLaunchClaude = false, onCitationClick, theme, tabStripTarget, fontSize = 13 }: TerminalPanelProps) {
   const [tabs, setTabs] = useState<PanelTab[]>([])
   const [active, setActive] = useState(0)
   const [error, setError] = useState<string | null>(null)
@@ -214,6 +216,7 @@ export function TerminalPanel({ cwd, onWriteRef, onFocusRef, onCloseTabRef, auto
             ptyId={t.ptyId}
             active={i === active}
             theme={theme}
+            fontSize={fontSize}
             autoLaunchClaude={autoLaunchClaude && t.num === 1}
             onCitationClick={onCitationClick}
             registerFocus={(fn) => { focusFns.current.set(t.ptyId, fn) }}
@@ -234,10 +237,11 @@ export function TerminalPanel({ cwd, onWriteRef, onFocusRef, onCloseTabRef, auto
 }
 
 /** One terminal tab of the panel: an xterm on the tab's own PTY. */
-function PanelTerminal({ ptyId, active, theme, autoLaunchClaude, onCitationClick, registerFocus, takeFocus, onTitle, onNewTab, onCycle, onJump }: {
+function PanelTerminal({ ptyId, active, theme, fontSize, autoLaunchClaude, onCitationClick, registerFocus, takeFocus, onTitle, onNewTab, onCycle, onJump }: {
   ptyId: number
   active: boolean
   theme?: ITheme
+  fontSize: number
   autoLaunchClaude: boolean
   onCitationClick?: (hash: string, blockId: string) => void
   registerFocus: (fn: () => void) => void
@@ -263,6 +267,7 @@ function PanelTerminal({ ptyId, active, theme, autoLaunchClaude, onCitationClick
   const fitAddonRef = useRef<FitAddon | null>(null)
   const onCitationClickRef = useRef(onCitationClick)
   const themeRef = useRef<ITheme>(theme ?? getTerminalTheme('claude').theme)
+  const fontSizeRef = useRef(fontSize)
   // Latest callbacks for the key handler / title listener (set up once).
   const cbRef = useRef({ onTitle, onNewTab, onCycle, onJump })
   cbRef.current = { onTitle, onNewTab, onCycle, onJump }
@@ -275,6 +280,14 @@ function PanelTerminal({ ptyId, active, theme, autoLaunchClaude, onCitationClick
     themeRef.current = theme
     if (termRef.current) termRef.current.options.theme = theme
   }, [theme])
+
+  useEffect(() => {
+    fontSizeRef.current = fontSize
+    const term = termRef.current
+    if (!term || term.options.fontSize === fontSize) return
+    term.options.fontSize = fontSize
+    try { fitAddonRef.current?.fit() } catch {}
+  }, [fontSize])
 
   const focus = useCallback(() => {
     const term = termRef.current
@@ -295,7 +308,7 @@ function PanelTerminal({ ptyId, active, theme, autoLaunchClaude, onCitationClick
   useEffect(() => {
     if (!containerRef.current) return
     const term = new Terminal({
-      fontSize: 13,
+      fontSize: fontSizeRef.current,
       fontFamily: 'Menlo, Monaco, "Courier New", monospace',
       theme: themeRef.current,
       cursorBlink: true,

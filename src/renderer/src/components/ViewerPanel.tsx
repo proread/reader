@@ -38,7 +38,14 @@ interface BboxHighlight {
   height: number
 }
 
+// Documents zoomed as a whole pane by View → Zoom. Books and PDFs zoom
+// themselves (text size, page zoom); the concept map and web pages have
+// their own zoom, which CSS zoom would fight.
+const PANE_ZOOMED_TYPES = new Set(['markdown', 'code', 'web-article', 'youtube'])
+
 interface ViewerPanelProps {
+  /** View → Zoom for documents that don't zoom themselves (markdown, code, articles): CSS zoom on the pane. */
+  readingZoom?: number
   file: OpenFile | null
   onAskAgent: (prompt: string) => void
   onSetChatInput?: (text: string) => void
@@ -303,7 +310,7 @@ function YouTubeLayout({ videoId, file, rootDir, onClose, onAskAgent, citationTa
   )
 }
 
-export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, currentPage, onPageChange, onDocumentReady, highlightBboxes, highlightPageNumber, highlightRequestId, epubCitationTarget, vimEnabled, mdViewMode, kmapViewMode, onCitationClick, onClose, onGoBack, canGoBack, rootDir, onToggleNotes, onOpenPageInNewTab, onGoForward, canGoForward, onJump }: ViewerPanelProps) {
+export function ViewerPanel({ readingZoom = 1, file, onAskAgent, onSetChatInput, onFileSelect, currentPage, onPageChange, onDocumentReady, highlightBboxes, highlightPageNumber, highlightRequestId, epubCitationTarget, vimEnabled, mdViewMode, kmapViewMode, onCitationClick, onClose, onGoBack, canGoBack, rootDir, onToggleNotes, onOpenPageInNewTab, onGoForward, canGoForward, onJump }: ViewerPanelProps) {
   const [content, setContent] = useState<string>('')
   const [contentError, setContentError] = useState<string | null>(null)
   const [kmapContent, setKmapContent] = useState<string>('')
@@ -1574,7 +1581,13 @@ export function ViewerPanel({ file, onAskAgent, onSetChatInput, onFileSelect, cu
   }
 
   return (
-    <div ref={containerRef} className="h-full relative" tabIndex={0} style={{ outline: 'none' }}>
+    <div
+      ref={containerRef}
+      className="h-full relative"
+      tabIndex={0}
+      data-reading-zoom={PANE_ZOOMED_TYPES.has(file.type) ? readingZoom : undefined}
+      style={{ outline: 'none', ...(PANE_ZOOMED_TYPES.has(file.type) && readingZoom !== 1 ? { zoom: readingZoom } : {}) }}
+    >
       {findBarOpen && <FindBar onClose={() => setFindBarOpen(false)} scopeRef={containerRef} />}
       {readingSupported && (
         <ReadingHintBar

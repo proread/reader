@@ -8,6 +8,7 @@ import { TerminalTabView } from './components/TerminalTabView'
 import { TERMINAL_THEMES, RECOMMENDED_TERMINAL_THEME, getTerminalTheme } from './lib/terminal-themes'
 import { savePosition, loadPosition } from './lib/scroll-memory'
 import { onToast, showToast } from './lib/toast'
+import { zoomViewerIn, stepReadingZoom, stepTerminalFont, TERMINAL_FONT_DEFAULT, type ZoomDir } from './lib/zoom'
 import { getFileType } from './lib/file-types'
 import {
   TRAFFIC_LIGHTS_CLEARANCE,
@@ -1784,6 +1785,63 @@ export default function App() {
     if (i < tabs.length) selectTab(panel, i)
   }, [splitView, activePanel, tabs1, tabs2, selectTab])
 
+  const toggleSplitView = useCallback(() => {
+    setSplitView(prev => {
+      const next = !prev
+      if (next) {
+        // Entering split: seed second panel with current file, focus it
+        setOpenFile2(openFile)
+        setActivePanel(2)
+      } else {
+        setOpenFile2(null)
+        setActivePanel(1)
+      }
+      return next
+    })
+  }, [openFile])
+
+  // View → Zoom In / Zoom Out / Actual Size (⌘+ / ⌘− / ⌘0) zoom what has
+  // focus: see lib/zoom.ts. The reading-pane zoom and the terminal font size
+  // are kept per app (both panels, all terminals), like a reading preference.
+  const [readingZoom, setReadingZoom] = useState<number>(() => {
+    try { const v = Number(localStorage.getItem('proread-reading-zoom')); return v >= 0.5 && v <= 3 ? v : 1 } catch { return 1 }
+  })
+  const [terminalFontSize, setTerminalFontSize] = useState<number>(() => {
+    try { const v = Number(localStorage.getItem('proread-terminal-font-size')); return v >= 8 && v <= 32 ? v : TERMINAL_FONT_DEFAULT } catch { return TERMINAL_FONT_DEFAULT }
+  })
+  useEffect(() => { try { localStorage.setItem('proread-reading-zoom', String(readingZoom)) } catch {} }, [readingZoom])
+  useEffect(() => { try { localStorage.setItem('proread-terminal-font-size', String(terminalFontSize)) } catch {} }, [terminalFontSize])
+
+  const zoomFocused = useCallback((dir: ZoomDir) => {
+    const el = document.activeElement as HTMLElement | null
+    if (el?.closest('.xterm')) {
+      setTerminalFontSize(f => stepTerminalFont(f, dir))
+      return
+    }
+    // In a reading pane: that pane. Anywhere else (file tree, nothing
+    // focused): the active pane, which is what the reader is looking at.
+    const own = el?.closest<HTMLElement>('[data-reading-panel]')?.dataset.readingPanel
+    const panel = own ?? (splitView && activePanel === 2 ? '2' : '1')
+    if (zoomViewerIn(document.querySelector(`[data-reading-panel="${panel}"]`), dir)) return
+    setReadingZoom(z => stepReadingZoom(z, dir))
+  }, [splitView, activePanel])
+
+  useEffect(() => window.electronAPI.onMenuCommand((command) => {
+    switch (command) {
+      case 'zoom-in': return zoomFocused(1)
+      case 'zoom-out': return zoomFocused(-1)
+      case 'zoom-reset': return zoomFocused(0)
+    }
+    if (isPopout) return // no sidebar, terminal or second panel in a popout
+    switch (command) {
+      case 'toggle-sidebar': return setLeftCollapsed(prev => !prev)
+      case 'toggle-terminal': return setRightCollapsed(prev => !prev)
+      case 'split-view': return toggleSplitView()
+      case 'terminal-fullscreen': return toggleTerminalFullscreen()
+      case 'zen': return setZenMode(prev => !prev)
+    }
+  }), [zoomFocused, toggleSplitView, toggleTerminalFullscreen, isPopout])
+
   /** Append an empty tab to a panel (defaults to the active one) and focus it. */
   const newTab = useCallback((panel?: 1 | 2) => {
     const p = panel ?? (splitView && activePanel === 2 ? 2 : 1)
@@ -2950,20 +3008,7 @@ export default function App() {
           </svg>
         </button>
         <button
-          onClick={() => {
-            setSplitView(prev => {
-              const next = !prev
-              if (next) {
-                // Entering split: seed second panel with current file, focus it
-                setOpenFile2(openFile)
-                setActivePanel(2)
-              } else {
-                setOpenFile2(null)
-                setActivePanel(1)
-              }
-              return next
-            })
-          }}
+          onClick={toggleSplitView}
           className={`p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors ${splitView ? 'bg-secondary text-foreground' : ''}`}
           title={splitView ? 'Single panel view' : 'Split view (two panels)'}
         >
@@ -3382,17 +3427,17 @@ export default function App() {
               </div>
             </div>
           )}
-          <div ref={mainAreaRef} tabIndex={-1} className="flex-1 min-h-0 overflow-hidden relative" style={{ outline: 'none' }}>
+          <div ref={mainAreaRef} tabIndex={-1} data-reading-panel="1" className="flex-1 min-h-0 overflow-hidden relative" style={{ outline: 'none' }}>
             {tabs1.filter(t => t.file?.type === 'terminal').map(t => (
               <div
                 key={t.file!.path}
                 className="absolute inset-0 z-10"
                 style={{ display: openFile?.path === t.file!.path ? 'block' : 'none' }}
               >
-                <TerminalTabView ptyId={t.file!.ptyId!} theme={effectiveTerminalTheme.theme} active={openFile?.path === t.file!.path} />
+                <TerminalTabView ptyId={t.file!.ptyId!} theme={effectiveTerminalTheme.theme} fontSize={terminalFontSize} active={openFile?.path === t.file!.path} />
               </div>
             ))}
-            <ViewerPanel file={openFile?.type === 'terminal' ? null : openFile} onAskAgent={handleAskAgent} onSetChatInput={handleSetChatInput} onFileSelect={handleFileSelect} currentPage={currentPage} onPageChange={setCurrentPage} onDocumentReady={handleDocumentReady} highlightBboxes={highlightBboxes} highlightPageNumber={highlightPageNumber} highlightRequestId={highlightRequestId} epubCitationTarget={epubCitationTarget} vimEnabled={vimEnabled} mdViewMode={mdViewMode} kmapViewMode={kmapViewMode} onCitationClick={handleCitationClick} onClose={() => (isPopout ? window.close() : setCenterCollapsed(true))} onGoBack={() => historyGo(1, -1)} canGoBack={(tabs1[activeTab1]?.back.length ?? 0) > 0} onGoForward={() => historyGo(1, 1)} canGoForward={(tabs1[activeTab1]?.forward.length ?? 0) > 0} onJump={(f, fromPage, fromLocator) => pushHistory(1, { file: f, page: fromPage, locator: fromLocator })} rootDir={rootDir || undefined} onToggleNotes={handleToggleNotes} onOpenPageInNewTab={(f, page) => { newTab(1); setOpenFile({ ...f, initialPage: page }) }} />
+            <ViewerPanel readingZoom={readingZoom} file={openFile?.type === 'terminal' ? null : openFile} onAskAgent={handleAskAgent} onSetChatInput={handleSetChatInput} onFileSelect={handleFileSelect} currentPage={currentPage} onPageChange={setCurrentPage} onDocumentReady={handleDocumentReady} highlightBboxes={highlightBboxes} highlightPageNumber={highlightPageNumber} highlightRequestId={highlightRequestId} epubCitationTarget={epubCitationTarget} vimEnabled={vimEnabled} mdViewMode={mdViewMode} kmapViewMode={kmapViewMode} onCitationClick={handleCitationClick} onClose={() => (isPopout ? window.close() : setCenterCollapsed(true))} onGoBack={() => historyGo(1, -1)} canGoBack={(tabs1[activeTab1]?.back.length ?? 0) > 0} onGoForward={() => historyGo(1, 1)} canGoForward={(tabs1[activeTab1]?.forward.length ?? 0) > 0} onJump={(f, fromPage, fromLocator) => pushHistory(1, { file: f, page: fromPage, locator: fromLocator })} rootDir={rootDir || undefined} onToggleNotes={handleToggleNotes} onOpenPageInNewTab={(f, page) => { newTab(1); setOpenFile({ ...f, initialPage: page }) }} />
           </div>
           {findOpen && <FindBar containerRef={mainAreaRef} onClose={() => setFindOpen(false)} />}
                   </div>
@@ -3451,17 +3496,18 @@ export default function App() {
                   </div>
                 </div>
               )}
-              <div className="flex-1 min-h-0 overflow-hidden relative">
+              <div data-reading-panel="2" className="flex-1 min-h-0 overflow-hidden relative">
                 {tabs2.filter(t => t.file?.type === 'terminal').map(t => (
                   <div
                     key={t.file!.path}
                     className="absolute inset-0 z-10"
                     style={{ display: openFile2?.path === t.file!.path ? 'block' : 'none' }}
                   >
-                    <TerminalTabView ptyId={t.file!.ptyId!} theme={effectiveTerminalTheme.theme} active={openFile2?.path === t.file!.path} />
+                    <TerminalTabView ptyId={t.file!.ptyId!} theme={effectiveTerminalTheme.theme} fontSize={terminalFontSize} active={openFile2?.path === t.file!.path} />
                   </div>
                 ))}
                 <ViewerPanel
+                  readingZoom={readingZoom}
                   file={openFile2?.type === 'terminal' ? null : openFile2}
                   onAskAgent={handleAskAgent}
                   onSetChatInput={handleSetChatInput}
@@ -3560,6 +3606,7 @@ export default function App() {
                   tabStripTarget={terminalFullscreen ? null : terminalStripEl}
                   autoLaunchClaude={false}
                   theme={effectiveTerminalTheme.theme}
+                  fontSize={terminalFontSize}
                   onCitationClick={(hash, blockId) => {
                     // Leave fullscreen so the viewer jump is actually visible
                     setTerminalFullscreen(false)

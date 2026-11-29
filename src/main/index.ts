@@ -275,14 +275,6 @@ ipcMain.handle('reading:set', async (_event, rootDir: string, docHash: string, s
   }
 })
 
-// Windows whose active view wants ⌘+ / ⌘− / ⌘0 as "text size" (an EPUB is
-// showing) instead of the default menu's whole-window zoom.
-const textSizeClaims = new Set<number>()
-ipcMain.on('view:claim-text-size', (event, on: boolean) => {
-  if (on) textSizeClaims.add(event.sender.id)
-  else textSizeClaims.delete(event.sender.id)
-})
-
 const userPath = resolveUserPath()
 process.env.PATH = userPath
 
@@ -598,7 +590,37 @@ function buildAppMenu(): void {
       ],
     },
     { role: 'editMenu' },
-    { role: 'viewMenu' },
+    {
+      label: 'View',
+      submenu: [
+        // Keys handled in the renderer (or before-input-event); shown here only.
+        { label: 'Toggle Sidebar', accelerator: 'Command+B', registerAccelerator: false, click: () => sendMenuCommand('toggle-sidebar') },
+        { label: 'Toggle Terminal', accelerator: 'Command+L', registerAccelerator: false, click: () => sendMenuCommand('toggle-terminal') },
+        { label: 'Split View', click: () => sendMenuCommand('split-view') },
+        { label: 'Terminal Full Screen', accelerator: 'Shift+Command+J', registerAccelerator: false, click: () => sendMenuCommand('terminal-fullscreen') },
+        { label: 'Zen Mode  (⌘K Z)', click: () => sendMenuCommand('zen') },
+        { type: 'separator' },
+        // What has focus: the terminal's font, a book's text, a PDF, or the
+        // reading pane.
+        { label: 'Zoom In', accelerator: 'Command+Plus', registerAccelerator: false, click: () => sendMenuCommand('zoom-in') },
+        { label: 'Zoom Out', accelerator: 'Command+-', registerAccelerator: false, click: () => sendMenuCommand('zoom-out') },
+        { label: 'Actual Size', accelerator: 'Command+0', registerAccelerator: false, click: () => sendMenuCommand('zoom-reset') },
+        { type: 'separator' },
+        // Everything at once: sidebar, tabs, panels, terminal.
+        { label: 'Zoom Whole App In', accelerator: 'Alt+Command+=', click: () => setAppZoom(appZoomLevel + 0.5) },
+        { label: 'Zoom Whole App Out', accelerator: 'Alt+Command+-', click: () => setAppZoom(appZoomLevel - 0.5) },
+        { label: 'Whole App Actual Size', accelerator: 'Alt+Command+0', click: () => setAppZoom(0) },
+        { type: 'separator' },
+        { role: 'togglefullscreen' },
+        // Reloading ends every terminal session: development builds only.
+        ...(app.isPackaged ? [] : [
+          { type: 'separator' as const },
+          { role: 'reload' as const },
+          { role: 'forceReload' as const },
+          { role: 'toggleDevTools' as const },
+        ]),
+      ],
+    },
     { role: 'windowMenu' },
     { role: 'help', submenu: [] },
   ]))
@@ -610,6 +632,30 @@ function buildAppMenu(): void {
     { label: 'New Window', click: () => openNewWindow() },
     { label: 'Open Folder in New Window…', click: () => void openFolderInNewWindow() },
   ]))
+}
+
+function sendMenuCommand(command: string): void {
+  const win = BrowserWindow.getFocusedWindow() ?? liveWindows().find((w) => w.kind === 'main')?.win
+  if (win && !win.isDestroyed()) win.webContents.send('menu:command', command)
+}
+
+// ── Whole-app zoom (View → Zoom Whole App, ⌥⌘+ / ⌥⌘− / ⌥⌘0) ─────────────────
+// One level for every window, kept across launches. Chromium zoom levels:
+// each step of 0.5 is about 10%.
+const viewStateFile = (): string => join(app.getPath('userData'), 'view-state.json')
+let appZoomLevel = (() => {
+  try {
+    const v = JSON.parse(fs.readFileSync(join(app.getPath('userData'), 'view-state.json'), 'utf-8')).appZoomLevel
+    return typeof v === 'number' && v >= -3 && v <= 4 ? v : 0
+  } catch {
+    return 0
+  }
+})()
+
+function setAppZoom(level: number): void {
+  appZoomLevel = Math.max(-3, Math.min(4, Math.round(level * 2) / 2))
+  for (const w of liveWindows()) if (!w.win.isDestroyed()) w.win.webContents.setZoomLevel(appZoomLevel)
+  try { fs.writeFileSync(viewStateFile(), JSON.stringify({ appZoomLevel })) } catch {}
 }
 
 // ── Recent folders (File → Open Recent, the Dock menu) ──────────────────────
@@ -941,6 +987,9 @@ function createWindow(init: WindowInit = {}): BrowserWindow {
     }
   })
 
+  // The whole-app zoom applies to every window, new ones included.
+  wc.on('did-finish-load', () => { if (appZoomLevel) wc.setZoomLevel(appZoomLevel) })
+
   // Intercept Cmd+F to prevent Electron's native find bar (we use our own)
   wc.on('before-input-event', (_event, input) => {
     if (input.type !== 'keyDown') return
@@ -949,11 +998,12 @@ function createWindow(init: WindowInit = {}): BrowserWindow {
       _event.preventDefault()
       wc.send('shortcut:find')
     }
-    // ⌘+ / ⌘− / ⌘0 change the book's text size while an EPUB is showing
-    // (claimed before the default menu zooms the whole window).
-    if (mod && textSizeClaims.has(wc.id) && ['=', '+', '-', '0'].includes(input.key)) {
+    // ⌘+ / ⌘− / ⌘0 (and ⇧⌘+ / ⇧⌘−): zoom whatever has focus — the renderer
+    // decides (terminal font, book text, PDF, reading pane). ⌥⌘ is the whole
+    // app's zoom and goes to the menu.
+    if (mod && !input.alt && ['=', '+', '-', '_', '0'].includes(input.key)) {
       _event.preventDefault()
-      wc.send('shortcut:text-size', input.key === '-' ? -1 : input.key === '0' ? 0 : 1)
+      wc.send('menu:command', input.key === '0' ? 'zoom-reset' : input.key === '-' || input.key === '_' ? 'zoom-out' : 'zoom-in')
     }
     // Cmd+W: the default menu's Close Window accelerator would close the whole
     // app; claim it here so the renderer can close just the active tab (it

@@ -6,7 +6,7 @@ import { ViewerPanel } from './components/ViewerPanel'
 import { TerminalPanel } from './components/TerminalPanel'
 import { TerminalTabView } from './components/TerminalTabView'
 import { TERMINAL_THEMES, RECOMMENDED_TERMINAL_THEME, getTerminalTheme } from './lib/terminal-themes'
-import { savePosition, loadPosition } from './lib/scroll-memory'
+import { savePosition, loadPosition, touchPosition } from './lib/scroll-memory'
 import { onToast, showToast } from './lib/toast'
 import { TEXT_WIDTHS, TEXT_WIDTH_LABEL, isTextWidth, type TextWidth } from './lib/text-width'
 import { zoomViewerIn, stepReadingZoom, stepTerminalFont, TERMINAL_FONT_DEFAULT, type ZoomDir } from './lib/zoom'
@@ -1804,6 +1804,10 @@ export default function App() {
     const i = n === 9 ? tabs.length - 1 : n - 1
     if (i < tabs.length) selectTab(panel, i)
   }, [splitView, activePanel, tabs1, tabs2, selectTab])
+
+  // Opening a file marks it as recently read (the empty tab's "Continue reading").
+  useEffect(() => { if (openFile?.path && openFile.type !== 'terminal') touchPosition(openFile.path) }, [openFile?.path, openFile?.type])
+  useEffect(() => { if (openFile2?.path && openFile2.type !== 'terminal') touchPosition(openFile2.path) }, [openFile2?.path, openFile2?.type])
 
   const toggleSplitView = useCallback(() => {
     setSplitView(prev => {

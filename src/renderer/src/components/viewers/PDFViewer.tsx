@@ -401,7 +401,7 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
         setCurrentPage(bestPage)
         setPageInput(String(bestPage))
         onPageChange?.(bestPage, numPages)
-        savePosition(filePath, { page: bestPage })
+        savePosition(filePath, { page: bestPage, pages: numPages, progress: bestPage / numPages })
       }
       const rangeStart = Math.max(1, bestPage - PAGE_BUFFER)
       const rangeEnd = Math.min(numPages, bestPage + PAGE_BUFFER)
@@ -477,6 +477,7 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
       setCurrentPage(startPage)
       setPageInput(String(startPage))
       onPageChange?.(startPage, total)
+      savePosition(filePath, { page: startPage, pages: total, progress: startPage / total })
       setVisibleRange({
         start: Math.max(1, startPage - PAGE_BUFFER),
         end: Math.min(total, startPage + PAGE_BUFFER),
@@ -599,7 +600,7 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
     setCurrentPage(target)
     setPageInput(String(target))
     onPageChange?.(target, numPages)
-    savePosition(filePath, { page: target })
+    savePosition(filePath, { page: target, pages: numPages, progress: target / numPages })
 
     // Ensure page is in visible range then scroll
     setVisibleRange({

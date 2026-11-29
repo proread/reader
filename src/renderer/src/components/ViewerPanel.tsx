@@ -3,6 +3,7 @@ import { touchesBasename } from '../lib/fs-change'
 import { CodeEditor } from './viewers/CodeEditor'
 import { showToast } from '../lib/toast'
 import { getFileType } from '../lib/file-types'
+import { ContinueReading } from './ContinueReading'
 import type { TextWidth } from '../lib/text-width'
 import { MarkdownViewer } from './viewers/MarkdownViewer'
 import { ArtifactViewer } from './viewers/ArtifactViewer'
@@ -1578,13 +1579,7 @@ export function ViewerPanel({ readingZoom = 1, file, onAskAgent, onSetChatInput,
   }, [file, openSelectionMenu, createHighlight])
 
   if (!file) {
-    return (
-      <div className="h-full flex items-center justify-center">
-        <p className="text-muted-foreground text-sm">
-          Select a file from the sidebar to start reading
-        </p>
-      </div>
-    )
+    return <ContinueReading rootDir={rootDir} onOpen={(path, name) => onFileSelect?.(path, name)} />
   }
 
   // The second clause closes a one-render race: on a path switch there is a

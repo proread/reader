@@ -257,7 +257,7 @@ export function FoliateEpubView({ filePath, fileName, rootDir, onClose, onGoBack
           lastLocatorRef.current = m.info.locator
           setInfo(m.info)
           const serialized = serializeLocator(m.info.locator)
-          savePosition(filePath, { locator: serialized })
+          savePosition(filePath, { locator: serialized, progress: m.info.fraction })
           window.clearTimeout(saveTimerRef.current)
           saveTimerRef.current = window.setTimeout(() => persist({ locator: serialized, progress: m.info.fraction }), 600)
           break

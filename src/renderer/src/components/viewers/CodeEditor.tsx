@@ -26,7 +26,7 @@ import {
   type ViewUpdate,
 } from '@codemirror/view'
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
-import { syntaxHighlighting, defaultHighlightStyle, HighlightStyle, bracketMatching, foldGutter, foldKeymap, LanguageDescription } from '@codemirror/language'
+import { syntaxHighlighting, defaultHighlightStyle, HighlightStyle, bracketMatching, foldGutter, foldKeymap, LanguageDescription, syntaxTree } from '@codemirror/language'
 import { tags as t } from '@lezer/highlight'
 import { markdown } from '@codemirror/lang-markdown'
 import { renumberOrderedLists, externalDocChange, letteredListKeymap } from '../../lib/md-list-renumber'
@@ -176,6 +176,18 @@ function initialLanguageExtension(language: 'markdown' | 'json' | 'auto', filePa
   return desc?.support ?? []
 }
 
+/** The href of the markdown link at `pos` (inline link, image, <autolink>, bare URL). */
+function markdownLinkAt(view: EditorView, pos: number): string | null {
+  for (let node: any = syntaxTree(view.state).resolveInner(pos, 1); node; node = node.parent) {
+    if (node.name === 'URL') return view.state.sliceDoc(node.from, node.to)
+    if (node.name === 'Link' || node.name === 'Image' || node.name === 'Autolink') {
+      const url = node.getChild('URL')
+      return url ? view.state.sliceDoc(url.from, url.to) : null
+    }
+  }
+  return null
+}
+
 export interface CodeEditorProps {
   value: string
   /** Constrain the text to a readable column instead of the full pane. */
@@ -189,6 +201,8 @@ export interface CodeEditorProps {
   onChange?: (value: string) => void
   onSave?: () => void
   onCitationClick?: (hash: string, blockId: string) => void
+  /** ⌘-click on a markdown link (`[text](href)`, `<href>`, a bare URL): its href. */
+  onLinkClick?: (href: string, event: MouseEvent) => void
   /** Receives the view, for callers that need to read or move the cursor. */
   onReady?: (view: EditorView) => void
 }
@@ -203,6 +217,7 @@ export function CodeEditor({
   onChange,
   onSave,
   onCitationClick,
+  onLinkClick,
   onReady,
 }: CodeEditorProps) {
   const hostRef = useRef<HTMLDivElement>(null)
@@ -212,10 +227,12 @@ export function CodeEditor({
   const onChangeRef = useRef(onChange)
   const onSaveRef = useRef(onSave)
   const onCitationRef = useRef(onCitationClick)
+  const onLinkRef = useRef(onLinkClick)
   useEffect(() => {
     onChangeRef.current = onChange
     onSaveRef.current = onSave
     onCitationRef.current = onCitationClick
+    onLinkRef.current = onLinkClick
   })
 
   const vimCompartment = useRef(new Compartment())
@@ -282,13 +299,19 @@ export function CodeEditor({
       }),
       EditorView.domEventHandlers({
         mousedown(event, view) {
-          if (!(event.metaKey || event.ctrlKey) || !onCitationRef.current) return false
+          if (!(event.metaKey || event.ctrlKey)) return false
           const pos = view.posAtCoords({ x: event.clientX, y: event.clientY })
           if (pos == null) return false
-          const cite = citationAt(view, pos)
-          if (!cite) return false
+          const cite = onCitationRef.current ? citationAt(view, pos) : null
+          if (cite) {
+            event.preventDefault()
+            onCitationRef.current!(cite.hash, cite.blockId)
+            return true
+          }
+          const href = onLinkRef.current ? markdownLinkAt(view, pos) : null
+          if (!href) return false
           event.preventDefault()
-          onCitationRef.current(cite.hash, cite.blockId)
+          onLinkRef.current!(href, event)
           return true
         },
       }),

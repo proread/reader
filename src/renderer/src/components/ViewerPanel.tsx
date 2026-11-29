@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { touchesBasename } from '../lib/fs-change'
 import { CodeEditor } from './viewers/CodeEditor'
 import { showToast } from '../lib/toast'
+import { getFileType } from '../lib/file-types'
 import { MarkdownViewer } from './viewers/MarkdownViewer'
 import { ArtifactViewer } from './viewers/ArtifactViewer'
 import { PDFViewer } from './viewers/PDFViewer'
@@ -330,6 +331,23 @@ export function ViewerPanel({ readingZoom = 1, file, onAskAgent, onSetChatInput,
 
   // (ref_filename) clicks in markdown preview: resolve against the md file's
   // directory, mirroring KmapViewer's resolution.
+  // A link in a note to another file: open it (⌘-click: in a new tab).
+  const openLinkedFile = useCallback(async (path: string, opts: { newTab: boolean }) => {
+    if (!onFileSelect) return
+    const name = path.slice(path.lastIndexOf('/') + 1)
+    const dir = path.slice(0, path.lastIndexOf('/')) || '/'
+    let entry: { name: string; isDirectory: boolean } | undefined
+    try { entry = (await window.electronAPI.readDir(dir)).find((e) => e.name === name) } catch {}
+    // "/notes/x.md" in a note usually means the library's notes folder.
+    if (!entry && rootDir && !path.startsWith(rootDir + '/')) {
+      return void openLinkedFile(rootDir + path, opts)
+    }
+    if (!entry) { showToast(`Can’t find ${name}`); return }
+    if (entry.isDirectory) { void window.electronAPI.revealInFinder(path); return }
+    if (!getFileType(name)) { showToast(`Proread can’t open ${name}`); return }
+    onFileSelect(path, name, { newTab: opts.newTab })
+  }, [onFileSelect, rootDir])
+
   const handleFileReferenceClick = useCallback((refId: string) => {
     if (!file || !onFileSelect) return
     const dir = file.path.substring(0, file.path.lastIndexOf('/'))
@@ -1647,6 +1665,7 @@ export function ViewerPanel({ readingZoom = 1, file, onAskAgent, onSetChatInput,
           viewMode={mdViewMode}
           onCitationClick={onCitationClick}
           onFileReferenceClick={handleFileReferenceClick}
+          onOpenFile={(path, opts) => void openLinkedFile(path, opts)}
         />
       )}
       {/* Local .html files render as live sandboxed artifacts (own CSS/JS,

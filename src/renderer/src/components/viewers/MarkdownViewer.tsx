@@ -14,6 +14,7 @@ import React from 'react'
 import TextWithReferences from '../TextWithReferences'
 import { savePosition, loadPosition } from '../../lib/scroll-memory'
 import { LINK_CITE_TOKEN_SOURCE } from '../../../../shared/cite'
+import { headingSlug, resolveMarkdownLink } from '../../lib/md-links'
 
 // Pandoc's inline-math heuristic, which remark-math lacks: a $...$ span whose
 // closing $ is immediately followed by a digit is currency ("worth $100"), not
@@ -33,6 +34,14 @@ function escapeCurrencyDollars(src: string): string {
     .join('')
 }
 
+/** Plain text of rendered children (for heading anchors). */
+function textOf(children: React.ReactNode): string {
+  if (typeof children === 'string' || typeof children === 'number') return String(children)
+  if (Array.isArray(children)) return children.map(textOf).join('')
+  if (React.isValidElement(children)) return textOf((children.props as { children?: React.ReactNode }).children)
+  return ''
+}
+
 interface MarkdownViewerProps {
   content: string
   filePath?: string
@@ -41,13 +50,15 @@ interface MarkdownViewerProps {
   viewMode?: 'editor' | 'preview'
   onCitationClick?: (hash: string, blockId: string) => void
   onFileReferenceClick?: (refId: string) => void
+  /** A link to another file (resolved path); newTab for ⌘-click / middle-click. */
+  onOpenFile?: (path: string, opts: { newTab: boolean; fragment?: string }) => void
 }
 
 // Matches the token grammar TextWithReferences renders: [cite:HASH:BLOCK_ID],
 // (ref_xxx)/(ext_xxx), and (https://...) citations.
 const CITATION_TOKEN_RE = new RegExp(`${LINK_CITE_TOKEN_SOURCE}|\\((?:ref_|ext_)[^)]+\\)|\\(https?:\\/\\/[^)]+\\)`)
 
-export function MarkdownViewer({ content, filePath, onChange, vimEnabled, viewMode = 'editor', onCitationClick, onFileReferenceClick }: MarkdownViewerProps) {
+export function MarkdownViewer({ content, filePath, onChange, vimEnabled, viewMode = 'editor', onCitationClick, onFileReferenceClick, onOpenFile }: MarkdownViewerProps) {
   const [dirty, setDirty] = useState(false)
   const editorRef = useRef<EditorView | null>(null)
   const currentContent = useRef(content)
@@ -152,6 +163,23 @@ export function MarkdownViewer({ content, filePath, onChange, vimEnabled, viewMo
     return children
   }, [onCitationClick, onFileReferenceClick])
 
+  // Links: files open in the app, web links in the browser, #anchors scroll
+  // the preview to the heading. Never left to the browser, which would try
+  // to navigate the whole window away.
+  const previewRef = useRef<HTMLDivElement | null>(null)
+  const followLink = useCallback((href: string | undefined, newTab: boolean): boolean => {
+    if (!filePath) return false
+    const target = resolveMarkdownLink(href, filePath)
+    if (!target) return false
+    if (target.kind === 'external') window.open(target.url)
+    else if (target.kind === 'anchor') {
+      const root = previewRef.current
+      const el = root?.querySelector(`[id="${CSS.escape(headingSlug(target.id))}"]`) ?? root?.querySelector(`[id="${CSS.escape(target.id)}"]`)
+      el?.scrollIntoView({ block: 'start' }) // jump, as browsers do for #anchors
+    } else onOpenFile?.(target.path, { newTab, ...(target.fragment ? { fragment: target.fragment } : {}) })
+    return true
+  }, [filePath, onOpenFile])
+
   if (viewMode === 'preview') {
     // Strip YAML frontmatter — otherwise an annotation sidecar renders its
     // own "source:/hash:" header as giant body text, which looks like garbage.
@@ -180,6 +208,7 @@ export function MarkdownViewer({ content, filePath, onChange, vimEnabled, viewMo
         tabIndex={0}
         style={{ outline: 'none' }}
         ref={(el) => {
+          previewRef.current = el
           if (!el || !filePath) return
           const saved = loadPosition(filePath)
           if (saved?.scrollTop && content) {
@@ -195,16 +224,25 @@ export function MarkdownViewer({ content, filePath, onChange, vimEnabled, viewMo
             remarkPlugins={[remarkGfm, remarkMath]}
             rehypePlugins={[rehypeKatex]}
             components={{
-              h1: ({ children }) => <h1 className="text-3xl font-bold mt-8 mb-5 text-foreground">{children}</h1>,
-              h2: ({ children }) => <h2 className="text-2xl font-semibold mt-8 mb-3 text-foreground">{children}</h2>,
-              h3: ({ children }) => <h3 className="text-xl font-semibold mt-5 mb-2 text-foreground">{withCitations(children)}</h3>,
-              h4: ({ children }) => <h4 className="text-lg font-semibold mt-4 mb-2 text-foreground">{withCitations(children)}</h4>,
+              h1: ({ children }) => <h1 id={headingSlug(textOf(children))} className="text-3xl font-bold mt-8 mb-5 text-foreground">{children}</h1>,
+              h2: ({ children }) => <h2 id={headingSlug(textOf(children))} className="text-2xl font-semibold mt-8 mb-3 text-foreground">{children}</h2>,
+              h3: ({ children }) => <h3 id={headingSlug(textOf(children))} className="text-xl font-semibold mt-5 mb-2 text-foreground">{withCitations(children)}</h3>,
+              h4: ({ children }) => <h4 id={headingSlug(textOf(children))} className="text-lg font-semibold mt-4 mb-2 text-foreground">{withCitations(children)}</h4>,
               p: ({ children }) => <p className="mb-3 leading-7 text-foreground">{withCitations(children)}</p>,
               ul: ({ children }) => <ul className="mb-3 ml-6 list-disc text-foreground [&_li]:mb-1">{children}</ul>,
               ol: ({ children }) => <ol className="mb-3 ml-6 list-decimal text-foreground [&_li]:mb-1">{children}</ol>,
               li: ({ children }) => <li className="leading-7">{withCitations(children)}</li>,
               blockquote: ({ children }) => <blockquote className="border-l-4 border-primary/40 pl-4 my-3 text-muted-foreground italic">{withCitations(children)}</blockquote>,
-              a: ({ children, href }) => <a href={href} className="text-primary underline hover:opacity-80">{children}</a>,
+              a: ({ children, href }) => (
+                <a
+                  href={href}
+                  className="text-primary underline hover:opacity-80"
+                  onClick={(e) => { e.preventDefault(); followLink(href, e.metaKey || e.ctrlKey) }}
+                  onAuxClick={(e) => { if (e.button === 1) { e.preventDefault(); followLink(href, true) } }}
+                >
+                  {children}
+                </a>
+              ),
               strong: ({ children }) => <strong className="font-bold text-foreground">{withCitations(children)}</strong>,
               em: ({ children }) => <em className="italic">{withCitations(children)}</em>,
               hr: () => <hr className="my-6 border-border" />,
@@ -252,6 +290,7 @@ export function MarkdownViewer({ content, filePath, onChange, vimEnabled, viewMo
           onChange={handleChange}
           onSave={saveFile}
           onCitationClick={onCitationClick}
+          onLinkClick={(href, e) => { followLink(href, e.shiftKey) }}
           onReady={(view) => { editorRef.current = view }}
         />
       </div>

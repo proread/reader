@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
 import { Document, Page, pdfjs } from 'react-pdf'
+import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import { Minus, Plus, ChevronLeft, ChevronRight, FileText, MoreVertical, Check } from 'lucide-react'
 import 'react-pdf/dist/Page/TextLayer.css'
 import 'react-pdf/dist/Page/AnnotationLayer.css'
@@ -7,7 +8,15 @@ import { savePosition, loadPosition } from '../../lib/scroll-memory'
 import { normalizeForMatch } from '../../lib/annotations'
 import { useZoomTarget, type ZoomDir } from '../../lib/zoom'
 
-pdfjs.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`
+// Everything pdf.js needs ships with the app: the worker, the character maps
+// and the standard fonts. Nothing is fetched from the internet (the worker
+// used to come from unpkg.com, so PDFs failed to open offline).
+pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl
+const PDF_OPTIONS = {
+  cMapUrl: new URL('pdfjs/cmaps/', document.baseURI).href,
+  cMapPacked: true,
+  standardFontDataUrl: new URL('pdfjs/standard_fonts/', document.baseURI).href,
+}
 
 // Custom fit icons matching Kerns
 function FitWidthIcon({ className }: { className?: string }) {
@@ -1134,6 +1143,7 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
       >
         <Document
           file={fileUrl}
+          options={PDF_OPTIONS}
           onLoadSuccess={onDocumentLoadSuccess}
           onLoadError={(err) => setError(err.message)}
           loading={

@@ -1,7 +1,44 @@
 import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
-import { resolve } from 'path'
+import { resolve, join, relative } from 'path'
+import { readdirSync, readFileSync, statSync } from 'fs'
+import type { Plugin } from 'vite'
+
+/**
+ * pdf.js's data files — character maps (CJK and other CID fonts) and the
+ * standard 14 fonts — shipped with the renderer under pdfjs/ so the viewer
+ * never fetches anything from the internet. Served from node_modules in dev,
+ * copied into the build otherwise.
+ */
+function pdfjsData(): Plugin {
+  const pkg = resolve('node_modules/pdfjs-dist')
+  const dirs = ['cmaps', 'standard_fonts']
+  const files = (dir: string): string[] => readdirSync(dir).flatMap((name) => {
+    const full = join(dir, name)
+    return statSync(full).isDirectory() ? files(full) : [full]
+  })
+  return {
+    name: 'proread-pdfjs-data',
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const m = /^\/pdfjs\/((?:cmaps|standard_fonts)\/[^?#]+)/.exec(req.url || '')
+        if (!m) return next()
+        const file = join(pkg, decodeURIComponent(m[1]))
+        if (!file.startsWith(pkg) || !statSync(file, { throwIfNoEntry: false })?.isFile()) return next()
+        res.setHeader('Content-Type', 'application/octet-stream')
+        res.end(readFileSync(file))
+      })
+    },
+    generateBundle() {
+      for (const dir of dirs) {
+        for (const file of files(join(pkg, dir))) {
+          this.emitFile({ type: 'asset', fileName: `pdfjs/${relative(pkg, file)}`, source: readFileSync(file) })
+        }
+      }
+    },
+  }
+}
 
 export default defineConfig({
   main: {
@@ -28,7 +65,7 @@ export default defineConfig({
         '@': resolve('src/renderer/src')
       }
     },
-    plugins: [react(), tailwindcss()],
+    plugins: [react(), tailwindcss(), pdfjsData()],
     build: {
       rollupOptions: {
         // reader.html is the EPUB reader page, served on its own origin

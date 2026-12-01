@@ -79,6 +79,30 @@ async function loadPdfjs(): Promise<any> {
 }
 
 /**
+ * pdf.js's own data files, from the installed package (inside app.asar in the
+ * packaged app; Electron's fs reads there). Without them, text in CID fonts
+ * (CJK, many older PDFs) comes out garbled or empty, and PDFs that don't embed
+ * the standard 14 fonts (Times, Helvetica, Courier…) get guessed glyph widths,
+ * so word positions drift.
+ */
+let dataOptions: { cMapUrl: string; cMapPacked: boolean; standardFontDataUrl: string } | null = null
+function pdfjsDataOptions(): { cMapUrl?: string; cMapPacked?: boolean; standardFontDataUrl?: string } {
+  if (!dataOptions) {
+    try {
+      const dir = path.dirname(require.resolve('pdfjs-dist/package.json'))
+      dataOptions = {
+        cMapUrl: path.join(dir, 'cmaps') + path.sep,
+        cMapPacked: true,
+        standardFontDataUrl: path.join(dir, 'standard_fonts') + path.sep,
+      }
+    } catch {
+      return {}
+    }
+  }
+  return dataOptions
+}
+
+/**
  * pdf.js reports a font name like "g_d0_f3"; the real name lives in the style
  * entry. Bold is inferred from the name, which is what viewers do — there is
  * no bold flag in the text layer.
@@ -575,6 +599,7 @@ export async function debugExtractPage(pdfPath: string, pageNum: number): Promis
     useSystemFonts: true,
     disableFontFace: true,
     isEvalSupported: false,
+    ...pdfjsDataOptions(),
   }).promise
   const page = await doc.getPage(pageNum)
   const { runs } = await pageRuns(page, pdfjs)
@@ -609,6 +634,7 @@ export async function extractPdfBlocks(
       // No canvas in the main process: we only ever read the text layer.
       disableFontFace: true,
       isEvalSupported: false,
+      ...pdfjsDataOptions(),
     }).promise
   } catch (err: any) {
     throw new PdfUnreadableError(`PDF is corrupted or unreadable: ${err?.message || err}`)

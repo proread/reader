@@ -323,6 +323,10 @@ async function main() {
     fs.rmSync(path.join(index.dir, 'blocks.json'))
     ;({ app, page } = await launch(rootDir, userData))
     await openBook(page)
+    // The book reopens where it was left (the endnotes): go to chapter 1.
+    await page.getByTestId('epub-toc-toggle').click()
+    await page.getByTestId('epub-toc-item').filter({ hasText: 'Chapter 1: Harbour' }).first().click()
+    await page.getByTestId('epub-toc-toggle').click()
     const again = await waitForSection(page, (t) => /Chapter 1: Harbour/.test(t))
     const q8 = await select(again, 'Chapter 1 opens with observation 101.')
     await page.locator('#selection-ask-menu').waitFor({ state: 'visible' })

@@ -119,7 +119,8 @@ async function main() {
     await waitFor(async () => /first version of alpha/.test(await pop1.locator('.cm-content').first().innerText().catch(() => '')), 'popout shows alpha.md')
     assert.equal(await pop1.locator('.xterm').count(), 0, 'popout has a terminal')
     assert.equal(await pop1.getByText('second.md', { exact: true }).count(), 0, 'popout has a file tree')
-    await waitFor(async () => (await win1.locator('[title="' + path.join(rootA, 'alpha.md') + '"]').count()) === 0, 'tab moved out of window 1')
+    // (Only the tab strip: the empty tab's "Continue reading" list also names the file.)
+    await waitFor(async () => (await win1.locator('[title="' + path.join(rootA, 'alpha.md') + '"]:not([data-testid="continue-reading-item"])').count()) === 0, 'tab moved out of window 1')
     await waitFor(async () => (await pop1.title()) === `alpha.md — ${path.basename(rootA)}`, 'popout title')
     console.log('Step 7: tab menu "Move to New Window ⌘K O" moved alpha.md into a popout (no tree, no terminal)')
 

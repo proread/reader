@@ -166,6 +166,31 @@ export function MarkdownViewer({ content, filePath, onChange, vimEnabled, viewMo
     return children
   }, [onCitationClick, onFileReferenceClick])
 
+  // The editor continues where you left it: cursor and scroll come back, and
+  // are saved as you move (scroll-memory keeps them across restarts).
+  const rememberEditorPosition = useCallback((view: EditorView) => {
+    if (!filePath) return
+    const saved = loadPosition(filePath)
+    if (saved?.editorCursor != null && saved.editorCursor <= view.state.doc.length) {
+      view.dispatch({ selection: { anchor: saved.editorCursor } })
+    }
+    if (saved?.editorScrollTop) {
+      requestAnimationFrame(() => { view.scrollDOM.scrollTop = saved.editorScrollTop! })
+    }
+    const save = (): void => {
+      const sc = view.scrollDOM
+      const room = sc.scrollHeight - sc.clientHeight
+      savePosition(filePath, {
+        editorCursor: view.state.selection.main.head,
+        editorScrollTop: sc.scrollTop,
+        progress: room > 0 ? sc.scrollTop / room : 0,
+      })
+    }
+    view.scrollDOM.addEventListener('scroll', save, { passive: true })
+    view.dom.addEventListener('keyup', save)
+    view.dom.addEventListener('mouseup', save)
+  }, [filePath])
+
   // Links: files open in the app, web links in the browser, #anchors scroll
   // the preview to the heading. Never left to the browser, which would try
   // to navigate the whole window away.
@@ -219,7 +244,10 @@ export function MarkdownViewer({ content, filePath, onChange, vimEnabled, viewMo
           }
         }}
         onScroll={(e) => {
-          if (filePath) savePosition(filePath, { scrollTop: (e.target as HTMLDivElement).scrollTop })
+          if (!filePath) return
+          const el = e.target as HTMLDivElement
+          const room = el.scrollHeight - el.clientHeight
+          savePosition(filePath, { scrollTop: el.scrollTop, progress: room > 0 ? el.scrollTop / room : 0 })
         }}
       >
         <div className="reading-prose md-flow px-8 py-10" data-text-width={textWidth} style={{ '--md-measure': TEXT_MEASURE[textWidth] } as React.CSSProperties}>
@@ -296,7 +324,7 @@ export function MarkdownViewer({ content, filePath, onChange, vimEnabled, viewMo
           onSave={saveFile}
           onCitationClick={onCitationClick}
           onLinkClick={(href, e) => { followLink(href, e.shiftKey) }}
-          onReady={(view) => { editorRef.current = view }}
+          onReady={(view) => { editorRef.current = view; rememberEditorPosition(view) }}
         />
       </div>
     </div>

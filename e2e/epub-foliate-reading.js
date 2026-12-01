@@ -237,6 +237,10 @@ async function main() {
     const again = await readState(rootDir)
     const tampered = { ...again.locator, cfi: 'epubcfi(/6/4!/4/2/2,/1:0,/1:4)' } // points at chapter 1
     fs.writeFileSync(again.file, JSON.stringify({ ...again.state, locator: JSON.stringify(tampered) }))
+    // Forget this Mac's remembered position (scroll-memory), which would
+    // otherwise reopen the book where it was and bypass the library's state.
+    const forget = () => page.evaluate(() => { try { localStorage.removeItem('proread-positions') } catch {} })
+    await forget()
     await app.close()
     ;({ app, page } = await launch(rootDir, userData))
     await openBook(page)
@@ -245,6 +249,7 @@ async function main() {
     assert.ok(samePage(await pageText(page)), 'the quote wins over a CFI that points elsewhere')
     await sleep(1200)
     fs.writeFileSync((await readState(rootDir)).file, '{ this is not json')
+    await forget()
     await app.close()
     ;({ app, page } = await launch(rootDir, userData))
     await openBook(page)

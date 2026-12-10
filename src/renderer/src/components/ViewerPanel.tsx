@@ -15,7 +15,7 @@ import { QUOTE_BLOCK_ID, formatCite } from '../../../shared/cite'
 import { citationLocator } from '../lib/citation-locator'
 import { KmapViewer } from './viewers/KmapViewer'
 import { BrowserViewer } from './viewers/BrowserViewer'
-import { savePosition, loadPosition } from '../lib/scroll-memory'
+import { savePosition, loadPosition, rememberEditorPosition } from '../lib/scroll-memory'
 import { EditorView } from '@codemirror/view'
 import { openSearchPanel } from '@codemirror/search'
 import { loadAnnotations, blocksForAnnotation, colorFor, sidecarPathFor, normalizeForMatch, quoteOverlapForBlock, ANNOTATION_COLORS, type Annotation, type IndexBlock } from '../lib/annotations'
@@ -1707,7 +1707,7 @@ export function ViewerPanel({ readingZoom = 1, file, onAskAgent, onSetChatInput,
             </div>
           </div>
         ) : (
-          <CodeEditor key={file.path} value={content} filePath={file.path} language="auto" vimEnabled={vimEnabled} onChange={handleCodeChange} />
+          <CodeEditor key={file.path} value={content} filePath={file.path} language="auto" vimEnabled={vimEnabled} onChange={handleCodeChange} onReady={(view) => rememberEditorPosition(view, file.path)} />
         )
       )}
       {file.type === 'epub' && rootDir && (

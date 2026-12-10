@@ -156,6 +156,10 @@ npx tsc --noEmit # type check
   These are scripted runners rather than a standard `playwright test` suite — check a
   script's own header/invocation before assuming how to run it. They run against the
   built app: `npx electron-vite build` first.
+- `e2e/smoke.js` is the quick tour (under a minute): every file type through the everyday
+  actions (open, selection menu, Quick Explain, find, zoom, coming back to the same place,
+  close). Run it before every local build or release; when a new file type or everyday
+  action is added, add it there too.
 - EPUB tests use a hash-pinned corpus (`e2e/fixtures/epub-corpus/`, fetched with
   `npm run corpus:fetch`, not committed) plus small synthetic books that are committed.
   `e2e/epub-scorecard.js` scores the reader over that corpus against the committed baseline

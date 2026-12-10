@@ -16,6 +16,8 @@ import { citationLocator } from '../lib/citation-locator'
 import { KmapViewer } from './viewers/KmapViewer'
 import { BrowserViewer } from './viewers/BrowserViewer'
 import { savePosition, loadPosition } from '../lib/scroll-memory'
+import { EditorView } from '@codemirror/view'
+import { openSearchPanel } from '@codemirror/search'
 import { loadAnnotations, blocksForAnnotation, colorFor, sidecarPathFor, normalizeForMatch, quoteOverlapForBlock, ANNOTATION_COLORS, type Annotation, type IndexBlock } from '../lib/annotations'
 import { splitForSpeech } from '../lib/speech'
 import { paintSpokenWord, clearSpokenWord, scrollSpokenWordIntoView } from '../lib/speech-highlight'
@@ -1243,9 +1245,14 @@ export function ViewerPanel({ readingZoom = 1, file, onAskAgent, onSetChatInput,
   // Cmd+F handler via Electron main process (blocks native find bar)
   useEffect(() => {
     const removeFind = window.electronAPI.onShortcutFind(() => {
-      // Let Monaco handle its own find
-      if (file?.type === 'markdown' && mdViewMode === 'editor') return
-      if (file?.type === 'kmap' && kmapViewMode === 'json') return
+      // An editor searches with its own panel. ⌘F never reaches it (the main
+      // process claims the key), so open the panel here.
+      if ((file?.type === 'markdown' && mdViewMode === 'editor') || (file?.type === 'kmap' && kmapViewMode === 'json')) {
+        const el = containerRef.current?.querySelector<HTMLElement>('.cm-editor')
+        const view = el ? EditorView.findFromDOM(el) : null
+        if (view) openSearchPanel(view)
+        return
+      }
       // The reader frame searches the whole book itself (it listens too).
       if (isEpub) return
       setFindBarOpen(prev => !prev)

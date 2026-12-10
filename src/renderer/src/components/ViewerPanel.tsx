@@ -1576,7 +1576,9 @@ export function ViewerPanel({ readingZoom = 1, file, onAskAgent, onSetChatInput,
       container.addEventListener('mouseup', handleMouseUp)
       return () => container.removeEventListener('mouseup', handleMouseUp)
     }
-  }, [file, openSelectionMenu, createHighlight])
+    // loading: while a text file loads, the pane shows "Loading..." and the
+    // container isn't mounted, so re-attach once it is.
+  }, [file, openSelectionMenu, createHighlight, loading])
 
   if (!file) {
     return <ContinueReading rootDir={rootDir} onOpen={(path, name) => onFileSelect?.(path, name)} />

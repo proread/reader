@@ -12,7 +12,7 @@ import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter'
 import { oneDark } from 'react-syntax-highlighter/dist/esm/styles/prism'
 import React from 'react'
 import TextWithReferences from '../TextWithReferences'
-import { savePosition, loadPosition } from '../../lib/scroll-memory'
+import { savePosition, loadPosition, rememberEditorPosition } from '../../lib/scroll-memory'
 import { LINK_CITE_TOKEN_SOURCE } from '../../../../shared/cite'
 import { headingSlug, resolveMarkdownLink } from '../../lib/md-links'
 import { TEXT_MEASURE, type TextWidth } from '../../lib/text-width'
@@ -166,30 +166,6 @@ export function MarkdownViewer({ content, filePath, onChange, vimEnabled, viewMo
     return children
   }, [onCitationClick, onFileReferenceClick])
 
-  // The editor continues where you left it: cursor and scroll come back, and
-  // are saved as you move (scroll-memory keeps them across restarts).
-  const rememberEditorPosition = useCallback((view: EditorView) => {
-    if (!filePath) return
-    const saved = loadPosition(filePath)
-    if (saved?.editorCursor != null && saved.editorCursor <= view.state.doc.length) {
-      view.dispatch({ selection: { anchor: saved.editorCursor } })
-    }
-    if (saved?.editorScrollTop) {
-      requestAnimationFrame(() => { view.scrollDOM.scrollTop = saved.editorScrollTop! })
-    }
-    const save = (): void => {
-      const sc = view.scrollDOM
-      const room = sc.scrollHeight - sc.clientHeight
-      savePosition(filePath, {
-        editorCursor: view.state.selection.main.head,
-        editorScrollTop: sc.scrollTop,
-        progress: room > 0 ? sc.scrollTop / room : 0,
-      })
-    }
-    view.scrollDOM.addEventListener('scroll', save, { passive: true })
-    view.dom.addEventListener('keyup', save)
-    view.dom.addEventListener('mouseup', save)
-  }, [filePath])
 
   // Links: files open in the app, web links in the browser, #anchors scroll
   // the preview to the heading. Never left to the browser, which would try
@@ -324,7 +300,7 @@ export function MarkdownViewer({ content, filePath, onChange, vimEnabled, viewMo
           onSave={saveFile}
           onCitationClick={onCitationClick}
           onLinkClick={(href, e) => { followLink(href, e.shiftKey) }}
-          onReady={(view) => { editorRef.current = view; rememberEditorPosition(view) }}
+          onReady={(view) => { editorRef.current = view; if (filePath) rememberEditorPosition(view, filePath) }}
         />
       </div>
     </div>

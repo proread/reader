@@ -115,9 +115,17 @@ under "not found" in the book's header rather than dropped.
 |-----|--------|
 | ⌘P | Find a file |
 | ⌘⇧P | Command palette — theme, folder, settings |
+| ⌘⇧F | Search the whole library |
+| ⌘F | Find in the open document |
 | ⌘B | Toggle the file sidebar |
 | ⌘L | Toggle the agent panel |
-| ⌘⇧F | Full-screen the terminal |
+| ⌘J | Move focus between the document and the terminal |
+| ⌘⇧J | Full-screen the terminal |
+| ⌘\\ | Split the reading area in two |
+| ⌘T / ⌘W | New tab / close tab |
+| ⌘1–⌘9 | Jump to a tab (document or terminal, whichever has focus) |
+| ⌘[ / ⌘] | Back / forward |
+| ⌘+ / ⌘− / ⌘0 | Zoom whatever has focus |
 | Ctrl+Tab | Switch between open documents |
 
 ### Read aloud
@@ -164,12 +172,12 @@ Anything you write outside that marked block is preserved.
 
 ## Building from source
 
-Requires Node 18+ and macOS on Apple Silicon.
+Requires Node 20.19+ or 22.12+ (`.nvmrc` says 22) and macOS on Apple Silicon (macOS 12 or later).
 
 ```bash
 git clone https://github.com/proread/reader.git
 cd reader
-npm install
+npm install      # also rebuilds the native modules for Electron
 npm run dev      # run in dev mode with hot reload
 npm run pack     # build Proread.app
 npm run dist     # build the .dmg

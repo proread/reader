@@ -1,0 +1,33 @@
+name: Bug report
+description: Something in Proread doesn't work the way it should
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you saw, and what you expected instead. Screenshots help.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: If it happens with a particular file, say what kind (PDF, EPUB, …) and, if you can share it, attach it.
+  - type: input
+    id: version
+    attributes:
+      label: Proread version
+      description: Proread → About Proread
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: Help → Show Logs in Finder opens it. Paste the end of main.log around when it happened.
+      render: text

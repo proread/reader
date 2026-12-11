@@ -5,15 +5,15 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Proread — read with your own agent</title>
 <meta name="description" content="A local-first reader for your own library. Open a folder of PDFs and EPUBs, highlight as you go, and ask the terminal agent you already use — with citations you can check in one click.">
+<meta property="og:type" content="website">
 <meta property="og:title" content="Proread — read with your own agent">
 <meta property="og:description" content="A local-first reader for your own library, with your own terminal agent beside the page. Free and open source.">
 <meta property="og:image" content="https://proread.ai/screenshot.jpg">
 <meta property="og:url" content="https://proread.ai">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" type="image/png" href="favicon.png">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&display=swap" rel="stylesheet">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="canonical" href="https://proread.ai/">
 <style>
   :root {
     --bg: #fbfaf7;
@@ -56,7 +56,7 @@
   nav a:hover { color: var(--fg); }
 
   .hero { padding: 64px 0 40px; text-align: center; }
-  h1, h2 { font-family: Newsreader, Georgia, serif; font-weight: 500; letter-spacing: -0.015em; }
+  h1, h2 { font-family: ui-serif, "New York", "Iowan Old Style", Charter, Georgia, serif; font-weight: 500; letter-spacing: -0.015em; }
   h1 { font-size: clamp(40px, 6vw, 64px); line-height: 1.05; margin: 0 0 20px; }
   h1 em { font-style: italic; }
   .lede { font-size: 19px; color: var(--muted); max-width: 600px; margin: 0 auto 32px; }
@@ -84,6 +84,7 @@
   section { padding: 72px 0; border-top: 1px solid var(--rule); }
   section:first-of-type { border-top: 0; }
   h2 { font-size: 34px; line-height: 1.15; margin: 0 0 18px; }
+  h2.center { text-align: center; margin-bottom: 40px; }
 
   .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 48px; }
   .pair h3 { font-size: 18px; margin: 0 0 8px; }
@@ -147,6 +148,7 @@
 
   <section id="how">
     <div class="wrap">
+      <h2 class="center">A reader built for asking questions</h2>
       <div class="pair">
         <div>
           <h3>Your agent, not ours</h3>

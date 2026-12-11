@@ -5,7 +5,8 @@
 import * as fs from 'fs'
 import * as path from 'path'
 import * as crypto from 'crypto'
-import { execSync } from 'child_process'
+import { execFile } from 'child_process'
+import { promisify } from 'util'
 import { JSDOM } from 'jsdom'
 import { Readability } from '@mozilla/readability'
 import { assignContentIds, updateCrosswalk, readOldBlocks } from './block-id'
@@ -311,7 +312,11 @@ function parseJson3Transcript(json3Path: string): Array<{ start: number; end: nu
 // Resolve it once across the usual suspects and verify it actually runs — a
 // pyenv shim can exist yet fail when pyenv isn't initialized in this env.
 let ytDlpPath: string | null | undefined
-function findYtDlp(): string | null {
+const execFileAsync = promisify(execFile)
+
+// Async and without a shell: these run inside an IPC handler, and a
+// synchronous call would freeze the whole app (terminal output included).
+async function findYtDlp(): Promise<string | null> {
   if (ytDlpPath !== undefined) return ytDlpPath
   const home = process.env.HOME || ''
   const candidates = [
@@ -323,7 +328,7 @@ function findYtDlp(): string | null {
   ]
   for (const c of candidates) {
     try {
-      execSync(`"${c}" --version`, { timeout: 8000, stdio: 'pipe' })
+      await execFileAsync(c, ['--version'], { timeout: 8000 })
       ytDlpPath = c
       return c
     } catch {}
@@ -353,7 +358,7 @@ async function indexYouTube(rootDir: string, url: string, videoId: string, destD
   }
 
   // Fetch transcript via yt-dlp (writes json3 subtitle file)
-  const ytDlp = findYtDlp()
+  const ytDlp = await findYtDlp()
   if (!ytDlp) {
     throw new Error('yt-dlp not found. Install it with `brew install yt-dlp` (searched PATH, Homebrew, pyenv shims, ~/.local/bin).')
   }
@@ -361,9 +366,10 @@ async function indexYouTube(rootDir: string, url: string, videoId: string, destD
   fs.mkdirSync(tmpDir, { recursive: true })
   const tmpBase = path.join(tmpDir, 'sub')
   try {
-    execSync(
-      `"${ytDlp}" --skip-download --write-auto-sub --write-sub --sub-lang en --sub-format json3 -o "${tmpBase}" "https://www.youtube.com/watch?v=${videoId}"`,
-      { timeout: 30000, stdio: 'pipe' }
+    await execFileAsync(
+      ytDlp,
+      ['--skip-download', '--write-auto-sub', '--write-sub', '--sub-lang', 'en', '--sub-format', 'json3', '-o', tmpBase, `https://www.youtube.com/watch?v=${videoId}`],
+      { timeout: 30000 }
     )
   } catch (err: any) {
     fs.rmSync(tmpDir, { recursive: true, force: true })

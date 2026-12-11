@@ -2327,8 +2327,8 @@ export default function App() {
   const [rightWidth, setRightWidth] = useState(480)
 
   // Refs
-  const terminalWriteRef = useRef<(text: string, opts?: { paste?: boolean }) => void>()
-  const terminalFocusRef = useRef<() => void>()
+  const terminalWriteRef = useRef<(text: string, opts?: { paste?: boolean }) => void>(undefined)
+  const terminalFocusRef = useRef<() => void>(undefined)
   const mainAreaRef = useRef<HTMLDivElement>(null)
 
   // A popout has no terminal: everything that would type into one (Ask,

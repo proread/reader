@@ -2,7 +2,7 @@
 
 - Source: https://github.com/johnfactotum/foliate-js
 - Commit: `78914ae` (2026-05-01)
-- License: MIT (see `LICENSE` in this directory). `vendor/zip.js` is zip.js, BSD-3-Clause.
+- License: MIT (see `LICENSE` in this directory). `vendor/zip.js` is zip.js, BSD-3-Clause (see `vendor/LICENSE-zip.txt`).
 
 foliate-js publishes no releases and declares its API unstable, so it is
 copied here at a pinned commit rather than installed. Only the modules Proread

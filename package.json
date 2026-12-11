@@ -1,7 +1,15 @@
 {
   "name": "proread",
   "version": "0.2.0-alpha.49",
-  "description": "Local-first reading app with embedded Claude Code",
+  "description": "A local-first reader for your own library, with your own terminal agent beside the page",
+  "homepage": "https://proread.ai",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/proread/reader.git"
+  },
+  "bugs": {
+    "url": "https://github.com/proread/reader/issues"
+  },
   "main": "./out/main/index.js",
   "scripts": {
     "dev": "electron-vite dev",

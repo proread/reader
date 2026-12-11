@@ -76,6 +76,7 @@ reintroduce an in-process agent SDK.
 | Search index (SQLite FTS5) | `src/main/search-index.ts` |
 | Settings/conversations/messages DB | `src/main/db.ts` |
 | Bundled CLI for terminal agents | `resources/proread.cjs` |
+| Website (proread.ai, static, deployed to GitHub Pages by `.github/workflows/pages.yml`) | `site/` |
 
 ## IPC Pattern
 All communication between renderer and main goes through IPC, namespaced by domain

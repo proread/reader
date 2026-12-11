@@ -54,6 +54,11 @@ async function main() {
 
     // Route agent prompts to the terminal so we can read them from xterm DOM
     await page.locator('.xterm').click()  // terminal is the only right-panel surface now
+    // Prompts only go to an agent, never a plain shell; `cat` stands in for
+    // one (it echoes what it is sent and runs nothing).
+    await page.waitForTimeout(1500)
+    await page.keyboard.type('cat')
+    await page.keyboard.press('Enter')
     await page.waitForTimeout(1200)
 
     // Opens with the root AUTO-activated and the seed question box showing

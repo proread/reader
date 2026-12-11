@@ -86,6 +86,13 @@ async function main() {
     const clipboard = () => app.evaluate(({ clipboard }) => clipboard.readText())
     await page.getByText('rich-book.epub', { exact: true }).first().waitFor({ state: 'visible', timeout: 15000 })
     const hash = await waitForIndex(rootDir)
+    // Ask only types into an agent, never a plain shell. `cat` stands in for
+    // one: whatever the app sends is echoed on screen, never run.
+    await page.locator('[data-terminal-panel] .xterm').first().click()
+    await sleep(1500)
+    await page.keyboard.type('cat')
+    await page.keyboard.press('Enter')
+    await sleep(500)
     await page.getByText('rich-book.epub', { exact: true }).first().click()
     await page.locator('[data-testid="foliate-epub-view"][data-status="ready"]').waitFor({ state: 'visible', timeout: 30000 })
     const ch1 = await waitForSection(page, (t) => /Chapter 1: Harbour/.test(t))

@@ -131,7 +131,11 @@ async function main() {
 
     // ---------- Ask from a popout lands in the main window's terminal ----------
     await waitFor(async () => (await termText(win1)).length > 0, 'window 1 terminal ready', 20000)
-    await pop1.evaluate(() => window.electronAPI.parentTerminalWrite("echo POPOUT_ASK'_'MARK\r"))
+    // Asks only go to an agent, never a plain shell; `cat` stands in for one.
+    await win1.locator('[data-terminal-panel] .xterm').first().click()
+    await win1.keyboard.type('cat\n')
+    await win1.waitForTimeout(500)
+    await pop1.evaluate(() => window.electronAPI.parentTerminalWrite('POPOUT_ASK_MARK\r'))
     await waitFor(async () => (await termText(win1)).includes('POPOUT_ASK_MARK'), 'popout text reached window 1 terminal')
     assert.ok(!(await termText(win2)).includes('POPOUT_ASK_MARK'))
     console.log("Step 9: a popout's agent hand-off types into its own main window's terminal")

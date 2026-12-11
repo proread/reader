@@ -75,14 +75,24 @@ const BRIDGE = `<script>(function(){
   }, true);
 })();</script>`
 
+// The page may load from the web (CDN scripts, fonts, images) but nothing
+// from this machine: library files are served on proread-file://, which this
+// policy leaves out, so a hostile page can't read your files and send them
+// off. No form submissions either. Placed first in the document (right after
+// the doctype), before any of the page's own scripts run; a page can only
+// add policies that restrict further, never loosen this one.
+const CSP = `<meta http-equiv="Content-Security-Policy" content="default-src https: data: blob: 'unsafe-inline' 'unsafe-eval'; form-action 'none'">`
+
 function withBridge(html: string, zoom: number): string {
   const bridge = BRIDGE.replace('__PROREAD_ZOOM__', String(zoom))
   const m = html.match(/<head[^>]*>/i)
+  let out = bridge + html
   if (m && m.index !== undefined) {
     const at = m.index + m[0].length
-    return html.slice(0, at) + bridge + html.slice(at)
+    out = html.slice(0, at) + bridge + html.slice(at)
   }
-  return bridge + html
+  const doctype = out.match(/^\s*<!doctype[^>]*>/i)
+  return doctype ? doctype[0] + CSP + out.slice(doctype[0].length) : CSP + out
 }
 
 // Same range/step as the PDF viewer's zoom.

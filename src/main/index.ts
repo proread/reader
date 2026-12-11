@@ -1,3 +1,4 @@
+import { devRendererUrl } from './ipc-guard' // first: guards every IPC handler registered below
 import { fetchNewestRelease, compareVersions } from './updates'
 import { app, BrowserWindow, Menu, ipcMain, dialog, globalShortcut, shell, clipboard, crashReporter, protocol, screen, net, nativeImage } from 'electron'
 import { join, relative, basename } from 'path'
@@ -116,7 +117,7 @@ protocol.registerSchemesAsPrivileged([
   // file:// so the window can run with webSecurity ON: a same-origin policy
   // again separates any hostile markup that reaches the DOM from the disk.
   // The handler only serves paths inside folders the user has opened.
-  { scheme: 'proread-file', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
+  { scheme: 'proread-file', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true } },
   // The EPUB reader page lives on its own origin (see serveReader below):
   // book content must never share an origin with the app window, which holds
   // electronAPI. `standard` gives it real origin semantics; nothing else.
@@ -126,14 +127,22 @@ protocol.registerSchemesAsPrivileged([
 // Roots the proread-file scheme may serve from: every folder opened this
 // session (plus the dev startup folder). Anything else is refused.
 const servableRoots = new Set<string>()
-function allowServableRoot(dir: string): void {
-  try { servableRoots.add(fsPath.resolve(dir)) } catch {}
+function realOrResolved(p: string): string {
+  try { return fs.realpathSync(p) } catch { return fsPath.resolve(p) }
 }
+function allowServableRoot(dir: string): void {
+  try { servableRoots.add(realOrResolved(dir)) } catch {}
+}
+/** `target`, after following symlinks, is inside `root` (also resolved). */
+function isInside(target: string, root: string): boolean {
+  const t = realOrResolved(target)
+  const r = realOrResolved(root)
+  return t === r || t.startsWith(r + fsPath.sep)
+}
+// Symlinks are followed before the check: a link inside a downloaded library
+// must not reach ~/.ssh.
 function isServablePath(target: string): boolean {
-  const resolved = fsPath.resolve(target)
-  for (const root of servableRoots) {
-    if (resolved === root || resolved.startsWith(root + fsPath.sep)) return true
-  }
+  for (const root of servableRoots) if (isInside(target, root)) return true
   return false
 }
 
@@ -213,7 +222,7 @@ async function serveReader(request: Request): Promise<Response> {
 
     let body: Uint8Array<ArrayBuffer>
     let type: string
-    const devServer = process.env.ELECTRON_RENDERER_URL
+    const devServer = devRendererUrl
     if (devServer) {
       if (!isAllowedDevReaderPath(pathname)) return notFound()
       const upstream = await net.fetch(new URL(pathname + url.search, devServer).toString())
@@ -633,7 +642,29 @@ function buildAppMenu(): void {
       ],
     },
     { role: 'windowMenu' },
-    { role: 'help', submenu: [] },
+    {
+      role: 'help',
+      submenu: [
+        { label: 'Proread Website', click: () => { void shell.openExternal('https://proread.ai') } },
+        {
+          label: 'Report an Issue…',
+          click: () => {
+            const body = `**What happened**\n\n\n**What you expected**\n\n\n---\nProread ${app.getVersion()} · macOS ${process.getSystemVersion()} · ${process.arch}`
+            void shell.openExternal(`https://github.com/proread/reader/issues/new?body=${encodeURIComponent(body)}`)
+          },
+        },
+        {
+          label: 'Show Logs in Finder',
+          click: () => {
+            const log = getLogFilePath()
+            if (log) shell.showItemInFolder(log)
+            else void shell.openPath(app.getPath('logs'))
+          },
+        },
+        { type: 'separator' },
+        { label: 'Third-Party Notices', click: () => { void shell.openExternal('https://github.com/proread/reader/blob/main/THIRD_PARTY_NOTICES.md') } },
+      ],
+    },
   ]))
   // Right-click on the Dock icon.
   const recent = recentFolders().slice(0, 5)
@@ -759,7 +790,7 @@ async function checkForUpdates(manual: boolean): Promise<void> {
       message: `Proread ${latest.version} is available`,
       detail: `You have ${current}. Download the new version, quit Proread, and drag it into Applications to replace this one.`,
     })
-    if (response === 0 && latest.url) void shell.openExternal(latest.url)
+    if (response === 0 && latest.url?.startsWith('https://github.com/proread/reader/')) void shell.openExternal(latest.url)
     else { state.dismissed = latest.version; save() }
   } finally {
     checkingForUpdates = false
@@ -941,6 +972,23 @@ function createWindow(init: WindowInit = {}): BrowserWindow {
   })
   const wc = win.webContents
   const wcId = wc.id
+  // The only <webview> is the inline YouTube player. Whatever the page asks
+  // for, it gets no preload, no Node and its own isolated world, and only a
+  // YouTube embed may load in it.
+  wc.on('will-attach-webview', (event, prefs, params) => {
+    delete (prefs as any).preload
+    prefs.nodeIntegration = false
+    prefs.nodeIntegrationInSubFrames = false
+    prefs.contextIsolation = true
+    prefs.sandbox = true
+    if (!params.src.startsWith('https://www.youtube.com/embed/')) event.preventDefault()
+  })
+  wc.on('did-attach-webview', (_event, guest) => {
+    guest.setWindowOpenHandler(({ url }) => {
+      if (url.startsWith('https://')) void shell.openExternal(url)
+      return { action: 'deny' }
+    })
+  })
   windows.set(wcId, {
     win,
     kind,
@@ -980,8 +1028,11 @@ function createWindow(init: WindowInit = {}): BrowserWindow {
   }
 
   wc.on('will-navigate', (event, url) => {
-    // Allow dev server hot reload URLs
-    if (url.startsWith('http://localhost')) return
+    // Dev server hot reload, in development builds only, and only the exact
+    // origin: a prefix test would also let http://localhost.example.com in.
+    if (devRendererUrl) {
+      try { if (new URL(url).origin === new URL(devRendererUrl).origin) return } catch {}
+    }
     if (url.startsWith('http://') || url.startsWith('https://')) {
       event.preventDefault()
       shell.openExternal(url)
@@ -1057,8 +1108,8 @@ function createWindow(init: WindowInit = {}): BrowserWindow {
     }
   })
 
-  if (process.env.ELECTRON_RENDERER_URL) {
-    win.loadURL(process.env.ELECTRON_RENDERER_URL)
+  if (devRendererUrl) {
+    win.loadURL(devRendererUrl)
   } else {
     win.loadFile(join(__dirname, '../renderer/index.html'))
   }
@@ -1742,9 +1793,10 @@ ipcMain.handle('index:epub-chunk', async (_event, rootDir: string, fileHash: str
 // Read EPUB image from index
 ipcMain.handle('index:epub-image', async (_event, rootDir: string, fileHash: string, imagePath: string) => {
   try {
-    const safe = imagePath.replace(/\.\./g, '').replace(/[^a-zA-Z0-9_./\\-]/g, '')
-    const fullPath = join(rootDir, '.proread', 'indexes', fileHash, 'chunks', safe)
-    if (!fs.existsSync(fullPath)) return null
+    if (!/^[a-f0-9]+$/i.test(fileHash)) return null
+    const chunks = join(rootDir, '.proread', 'indexes', fileHash, 'chunks')
+    const fullPath = fsPath.resolve(chunks, imagePath.replace(/[^a-zA-Z0-9_./\\-]/g, ''))
+    if (!isInside(fullPath, chunks) || !fs.existsSync(fullPath)) return null
     const data = fs.readFileSync(fullPath)
     const ext = fullPath.split('.').pop()?.toLowerCase() || 'png'
     const mimeMap: Record<string, string> = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', svg: 'image/svg+xml', webp: 'image/webp' }
@@ -1971,6 +2023,16 @@ ipcMain.handle('pty-tab:create', (event, options: { cwd?: string }) => {
 ipcMain.on('pty-tab:write', (_event, id: number, data: string) => {
   try { tabPtys.get(id)?.write(data) } catch {}
 })
+// Whether a plain shell (not an agent or other program) is in the foreground:
+// the app never types a prompt built from document text into a shell.
+const SHELLS = new Set(['zsh', 'bash', 'sh', 'fish', 'dash', 'ksh', 'tcsh', 'csh', 'nu', 'login'])
+ipcMain.handle('pty-tab:shell-in-foreground', (_event, id: number) => {
+  const p = tabPtys.get(id)
+  if (!p) return true
+  let fg = ''
+  try { fg = basename(String(p.process || '')).replace(/^-/, '') } catch {}
+  return !fg || SHELLS.has(fg) || fg === tabPtyShells.get(id)
+})
 ipcMain.on('pty-tab:resize', (_event, id: number, cols: number, rows: number) => {
   try { tabPtys.get(id)?.resize(cols, rows) } catch {}
 })
@@ -2017,8 +2079,10 @@ app.whenReady().then(() => {
   protocol.handle('proread-tts', (request) => {
     try {
       const target = decodeURIComponent(new URL(request.url).searchParams.get('p') || '')
-      // Only ever serve out of a document's own TTS cache.
-      if (!target || !target.includes('/.proread/tts/')) {
+      // Only ever serve out of a document's own TTS cache, inside an opened
+      // library (after resolving .. and symlinks).
+      const cache = target.lastIndexOf('/.proread/tts/')
+      if (!target || cache < 0 || !isServablePath(target) || !isInside(target, target.slice(0, cache) + '/.proread/tts')) {
         return new Response('forbidden', { status: 403 })
       }
       // Read and return the bytes rather than delegating to net.fetch: file:

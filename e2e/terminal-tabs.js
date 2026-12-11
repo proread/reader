@@ -61,15 +61,23 @@ async function main() {
     console.log('Step 2: + opened a second tab with its own shell, focused for typing')
 
     // Agent hand-off (from a popout) goes to the ACTIVE tab
+    // Hand-offs only go to an agent, never a plain shell; `cat` stands in for one.
+    await page.keyboard.type('cat\n')
+    await page.waitForTimeout(500)
     await page.getByText('note.md', { exact: true }).first().click()
     await page.locator('.cm-content').first().waitFor({ timeout: 10000 })
     let next = app.waitForEvent('window')
     await page.evaluate((p) => window.electronAPI.popoutFile({ path: p, name: 'note.md', type: 'markdown' }), path.join(rootA, 'note.md'))
     const pop = await next
     await pop.waitForLoadState('domcontentloaded')
-    await pop.evaluate(() => window.electronAPI.parentTerminalWrite("echo ASK_'TO'_ACTIVE\r"))
+    await pop.evaluate(() => window.electronAPI.parentTerminalWrite('ASK_TO_ACTIVE\r'))
     await waitFor(async () => (await tabTexts(page))[1].includes('ASK_TO_ACTIVE'), 'hand-off in the active tab')
     assert.ok(!(await tabTexts(page))[0].includes('ASK_TO_ACTIVE'), 'hand-off went to an inactive tab')
+    // Back to the shell for the steps that follow.
+    await page.bringToFront()
+    await page.locator('[data-terminal-panel] .xterm:visible').first().click()
+    await page.keyboard.press('Control+C')
+    await page.waitForTimeout(300)
     await pop.close().catch(() => {})
     console.log('Step 3: an agent hand-off typed into the active terminal tab')
 

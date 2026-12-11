@@ -19,34 +19,42 @@ click instead of trusting a summary.
 Everything stays on your disk. Your books are files, your highlights are markdown
 next to them, and the indexes live in a folder you can delete.
 
-> **Status: alpha.** macOS on Apple Silicon only. Builds are ad-hoc signed rather
-> than notarized, so first launch takes an extra step. Expect rough edges.
+> **Status: alpha.** macOS on Apple Silicon only, and expect rough edges. Builds
+> aren't notarized by Apple yet, so the first launch takes one extra step (below).
 
 ## Install
 
-Builds are published as `.dmg` files on this repo's [Releases](../../releases)
-page, so you need access to the repo. Download the newest one, open it, and drag
-Proread to Applications. Then, first launch only, because the build isn't
-notarized yet:
+Download the newest `.dmg` from [proread.ai](https://proread.ai) or this repo's
+[Releases](https://github.com/proread/reader/releases) page. Open it and drag
+Proread to Applications.
+
+**First launch.** Because the build isn't notarized yet, macOS will refuse to
+open it the first time. Either:
+
+- open **System Settings → Privacy & Security**, scroll down to the message about
+  Proread, and click **Open Anyway**; or
+- run this once in Terminal:
+
+  ```bash
+  xattr -cr /Applications/Proread.app
+  ```
+
+After that it opens normally. Proread checks GitHub for new releases and tells
+you when one is out (**Proread → Check for Updates…**).
+
+Or let a terminal agent install or update it for you: point it at this section,
+or run these steps yourself.
 
 ```bash
-xattr -cr /Applications/Proread.app
-```
-
-Or let a terminal agent do all of it: point it at this section, or run these
-steps yourself. They need the [GitHub CLI](https://cli.github.com) logged in
-(`gh auth login`) as an account that can see this repo. The same steps update
-an existing install.
-
-```bash
-# Newest release, alphas included (`gh release download` alone skips pre-releases)
-tag=$(gh release list --repo proread/reader --limit 1 --json tagName -q '.[0].tagName')
+# Newest release, alphas included
+url=$(curl -fsSL "https://api.github.com/repos/proread/reader/releases?per_page=1" \
+  | grep -o '"browser_download_url": *"[^"]*\.dmg"' | head -1 | sed 's/.*"\(https[^"]*\)"/\1/')
 dir=$(mktemp -d)
-gh release download "$tag" --repo proread/reader --pattern '*.dmg' --dir "$dir"
+curl -fsSL -o "$dir/Proread.dmg" "$url"
 
 # Quit Proread if it's running, then replace the app with the new build
 osascript -e 'quit app "Proread"' 2>/dev/null; sleep 2
-hdiutil attach -nobrowse -quiet -mountpoint "$dir/mnt" "$dir"/Proread-*.dmg
+hdiutil attach -nobrowse -quiet -mountpoint "$dir/mnt" "$dir/Proread.dmg"
 rm -rf /Applications/Proread.app
 ditto "$dir/mnt/Proread.app" /Applications/Proread.app
 hdiutil detach -quiet "$dir/mnt"
@@ -107,9 +115,17 @@ under "not found" in the book's header rather than dropped.
 |-----|--------|
 | ⌘P | Find a file |
 | ⌘⇧P | Command palette — theme, folder, settings |
+| ⌘⇧F | Search the whole library |
+| ⌘F | Find in the open document |
 | ⌘B | Toggle the file sidebar |
 | ⌘L | Toggle the agent panel |
-| ⌘⇧F | Full-screen the terminal |
+| ⌘J | Move focus between the document and the terminal |
+| ⌘⇧J | Full-screen the terminal |
+| ⌘\\ | Split the reading area in two |
+| ⌘T / ⌘W | New tab / close tab |
+| ⌘1–⌘9 | Jump to a tab (document or terminal, whichever has focus) |
+| ⌘[ / ⌘] | Back / forward |
+| ⌘+ / ⌘− / ⌘0 | Zoom whatever has focus |
 | Ctrl+Tab | Switch between open documents |
 
 ### Read aloud
@@ -156,12 +172,12 @@ Anything you write outside that marked block is preserved.
 
 ## Building from source
 
-Requires Node 18+ and macOS on Apple Silicon.
+Requires Node 20.19+ or 22.12+ (`.nvmrc` says 22) and macOS on Apple Silicon (macOS 12 or later).
 
 ```bash
 git clone https://github.com/proread/reader.git
 cd reader
-npm install
+npm install      # also rebuilds the native modules for Electron
 npm run dev      # run in dev mode with hot reload
 npm run pack     # build Proread.app
 npm run dist     # build the .dmg
@@ -215,5 +231,6 @@ whose whole point is reading alongside your agent.
 MIT. See [LICENSE](./LICENSE).
 
 PDF rendering and text extraction use [pdf.js](https://mozilla.github.io/pdf.js/)
-(Apache-2.0). The layout-analysis pass is a TypeScript port of the algorithm in
+(Apache-2.0). EPUBs are rendered by [foliate-js](https://github.com/johnfactotum/foliate-js)
+(MIT), vendored in `src/renderer/src/reader/vendor/foliate-js/`. The layout-analysis pass is a TypeScript port of the algorithm in
 [pdfminer.six](https://github.com/pdfminer/pdfminer.six) (MIT).

@@ -76,6 +76,7 @@ reintroduce an in-process agent SDK.
 | Search index (SQLite FTS5) | `src/main/search-index.ts` |
 | Settings/conversations/messages DB | `src/main/db.ts` |
 | Bundled CLI for terminal agents | `resources/proread.cjs` |
+| Website (proread.ai, static, deployed to GitHub Pages by `.github/workflows/pages.yml`) | `site/` |
 
 ## IPC Pattern
 All communication between renderer and main goes through IPC, namespaced by domain
@@ -120,10 +121,12 @@ npm run dev      # electron-vite dev — hot reload, do NOT restart for code cha
 npm run build    # electron-vite build
 npm run pack     # build + electron-builder --dir (unpacked)
 npm run dist     # build + electron-builder (.dmg, mac arm64 only)
-npx tsc --noEmit # type check
+npm run typecheck # type check (main + renderer; plain `npx tsc --noEmit` checks nothing)
 ```
 **Do NOT restart the dev server for code changes — electron-vite has HMR.**
 **Do not run `npm run dist`/`pack` unless explicitly asked.**
+After changing dependencies, regenerate `THIRD_PARTY_NOTICES.md` with
+`node scripts/third-party-notices.cjs` (it ships in the app and is linked from Help).
 
 ## EPUB Reading
 - An EPUB is rendered from the **original file** by foliate-js inside a sandboxed iframe on
@@ -152,7 +155,7 @@ npx tsc --noEmit # type check
   placement over the EPUB corpus.
 - `e2e/` contains Playwright-driven scenario scripts (`.js`, not `.spec.ts` — one file per
   scenario, e.g. `epub-foliate-reading.js`, `epub-foliate-highlights.js`, `pdf-indexing.js`,
-  `citation-flow.js`, `kmap-ask-node.js`, `search-cli.js`) plus shared `e2e/helpers/`.
+  `kmap-ask-node.js`, `search-cli.js`) plus shared `e2e/helpers/`.
   These are scripted runners rather than a standard `playwright test` suite — check a
   script's own header/invocation before assuming how to run it. They run against the
   built app: `npx electron-vite build` first.
@@ -160,6 +163,12 @@ npx tsc --noEmit # type check
   actions (open, selection menu, Quick Explain, find, zoom, coming back to the same place,
   close). Run it before every local build or release; when a new file type or everyday
   action is added, add it there too.
+  `PROREAD_APP=/path/to/Proread.app node e2e/smoke.js` runs it against a packaged build
+  (build that with `-c.electronFuses.enableNodeCliInspectArguments=true`: Playwright needs
+  the inspector, which the shipped fuses turn off).
+- `e2e/security.js` checks the security boundaries: the window can't be navigated away,
+  artifacts can't read library files, symlinks out of a library are refused, and Ask
+  never types into a plain shell.
 - EPUB tests use a hash-pinned corpus (`e2e/fixtures/epub-corpus/`, fetched with
   `npm run corpus:fetch`, not committed) plus small synthetic books that are committed.
   `e2e/epub-scorecard.js` scores the reader over that corpus against the committed baseline

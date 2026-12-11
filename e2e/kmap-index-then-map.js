@@ -83,6 +83,12 @@ async function main() {
     page = await app.firstWindow()
     await page.waitForLoadState('domcontentloaded')
     await page.locator('.xterm').click()  // prompts route to the terminal
+    // Prompts only go to an agent, never a plain shell; `cat` stands in for
+    // one (it echoes what it is sent and runs nothing).
+    await page.waitForTimeout(1500)
+    await page.keyboard.type('cat')
+    await page.keyboard.press('Enter')
+    await page.waitForTimeout(500)
     await page.waitForTimeout(1200)
 
     // The app background-indexes on folder open, so let that finish and then

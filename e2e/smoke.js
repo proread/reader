@@ -12,8 +12,10 @@
 // and finally ⌘W closes the tab. Every check runs even when an earlier one
 // fails; the summary lists them all.
 //
-// No agent, no network, no waiting for indexes: a couple of minutes.
+// No agent, no network, no waiting for indexes: under a minute.
 // Run after `npx electron-vite build`:  node e2e/smoke.js
+// Against a packaged build (what users get):
+//   PROREAD_APP=/path/to/Proread.app node e2e/smoke.js
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
@@ -77,8 +79,9 @@ async function main() {
   const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'proread-smoke-'))
   fixtures(rootDir)
   const userData = freshUserData()
+  const packaged = process.env.PROREAD_APP
   const app = await electron.launch({
-    cwd: APP, args: ['.'],
+    ...(packaged ? { executablePath: path.join(packaged, 'Contents', 'MacOS', 'Proread'), args: [] } : { cwd: APP, args: ['.'] }),
     env: { ...process.env, LOCAL_READER_E2E: '1', LOCAL_READER_E2E_ROOT_DIR: rootDir, LOCAL_READER_E2E_USER_DATA: userData },
   })
   const page = await app.firstWindow()
@@ -100,6 +103,12 @@ async function main() {
     const line = [...el.querySelectorAll('.cm-line')].find((l) => l.getBoundingClientRect().bottom > t + 1)
     return line ? `${line.textContent.slice(0, 40)} @${Math.round(line.getBoundingClientRect().top - t)}px` : ''
   })
+  // Same top line, within a couple of pixels (subpixel layout rounds either way).
+  const samePlace = (a, b) => {
+    const m = (x) => /^(.*) @(-?\d+)px$/s.exec(x || '')
+    const p = m(a), q = m(b)
+    return !!p && !!q && p[1] === q[1] && Math.abs(+p[2] - +q[2]) <= 2
+  }
 
   /** Drag across an element's text with the mouse, as a reader would. */
   async function dragAcross(locator) {
@@ -253,7 +262,7 @@ async function main() {
         await open('script.js'); await sleep(600)
         await open('note.md')
         let now
-        await until(async () => (now = await editorTop()) === before, () => `top of the editor is "${now}", was "${before}"`)
+        await until(async () => samePlace(now = await editorTop(), before), () => `top of the editor is "${now}", was "${before}"`)
       })
     }
     {
@@ -309,7 +318,7 @@ async function main() {
         await open('note.md'); await sleep(600)
         await open('script.js')
         let now
-        await until(async () => (now = await editorTop()) === before, () => `top of the editor is "${now}", was "${before}"`)
+        await until(async () => samePlace(now = await editorTop(), before), () => `top of the editor is "${now}", was "${before}"`)
       })
     }
 

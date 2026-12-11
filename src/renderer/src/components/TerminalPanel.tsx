@@ -6,6 +6,7 @@ import { FitAddon } from '@xterm/addon-fit'
 import { Unicode11Addon } from '@xterm/addon-unicode11'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import { getTerminalTheme } from '../lib/terminal-themes'
+import { showToast } from '../lib/toast'
 import '@xterm/xterm/css/xterm.css'
 import { linkCiteRegex } from '../../../shared/cite'
 
@@ -144,11 +145,26 @@ export function TerminalPanel({ cwd, onWriteRef, onFocusRef, onCloseTabRef, auto
 
   // Parent hooks: write/focus target the active tab; ⌘W closes it.
   useEffect(() => {
-    onWriteRef?.((text: string, opts?: { paste?: boolean }) => {
+    // Everything the app types for you (Ask, Explain, concept-map questions,
+    // popouts) comes through here, and it carries text from documents and web
+    // pages. So: control characters never reach the terminal (no smuggled
+    // Enter, ^C or escape sequence), and nothing is typed while a plain shell
+    // is in the foreground, where the text would run as a command.
+    let refusedAt = 0
+    onWriteRef?.(async (text: string, opts?: { paste?: boolean }) => {
       const t = tabsRef.current[activeRef.current]
-      const paste = opts?.paste && t ? pasteFns.current.get(t.ptyId) : undefined
-      if (paste) return paste(text)
-      if (t) window.electronAPI.ptyTabWrite(t.ptyId, text)
+      if (!t) return
+      if (await window.electronAPI.ptyTabShellInForeground(t.ptyId)) {
+        if (Date.now() - refusedAt > 2000) {
+          refusedAt = Date.now()
+          showToast('Start an agent first', 'Choose Claude Code, Codex or Gemini in the terminal, then try again.')
+        }
+        return
+      }
+      const clean = text === '\r' ? text : text.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
+      const paste = opts?.paste ? pasteFns.current.get(t.ptyId) : undefined
+      if (paste) return paste(clean)
+      window.electronAPI.ptyTabWrite(t.ptyId, clean)
     })
   }, [onWriteRef])
   useEffect(() => {

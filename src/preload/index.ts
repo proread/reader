@@ -142,6 +142,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   ptyTabCreate: (options: { cwd?: string }): Promise<{ id: number; error?: string }> =>
     ipcRenderer.invoke('pty-tab:create', options),
   ptyTabWrite: (id: number, data: string) => ipcRenderer.send('pty-tab:write', id, data),
+  ptyTabShellInForeground: (id: number): Promise<boolean> => ipcRenderer.invoke('pty-tab:shell-in-foreground', id),
   ptyTabResize: (id: number, cols: number, rows: number) => ipcRenderer.send('pty-tab:resize', id, cols, rows),
   ptyTabKill: (id: number) => ipcRenderer.send('pty-tab:kill', id),
   onPtyTabData: (callback: (payload: { id: number; data: string }) => void) => {

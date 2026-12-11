@@ -1,5 +1,10 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import DOMPurify from 'dompurify'
+
+// Web content shown in the app's own page. Anything that can navigate or
+// submit on its own (image maps, forms, buttons) is removed, along with
+// styles that could restyle the app around it; links are handled in onClick.
+const SANITIZE = { FORBID_TAGS: ['form', 'area', 'map', 'button', 'input', 'select', 'textarea', 'style', 'link', 'meta', 'base'], FORBID_ATTR: ['usemap', 'formaction', 'action'] }
 import { savePosition, loadPosition } from '../../lib/scroll-memory'
 
 interface EpubChunk {
@@ -92,9 +97,9 @@ export function EpubViewer({ filePath, fileName, rootDir, onClose, sendAgentMess
         img.setAttribute('data-epub-src', src)
         img.removeAttribute('src')
       })
-      return { __html: DOMPurify.sanitize(doc.body.innerHTML) }
+      return { __html: DOMPurify.sanitize(doc.body.innerHTML, SANITIZE) }
     } catch {
-      return { __html: DOMPurify.sanitize(chunkHtml) }
+      return { __html: DOMPurify.sanitize(chunkHtml, SANITIZE) }
     }
   }, [chunkHtml])
   const zoomBtnRef = useRef<HTMLButtonElement>(null)
@@ -462,7 +467,9 @@ export function EpubViewer({ filePath, fileName, rootDir, onClose, sendAgentMess
         return
       }
 
-      const link = target.closest('a')
+      // Anything with an href (not only <a>: SVG links, leftovers the
+      // sanitizer let through) is handled here, never by the browser.
+      const link = target.closest('[href]')
       if (!link) return
 
       const href = link.getAttribute('href')

@@ -27,6 +27,7 @@ interface ElectronAPI {
   onFsChanged: (callback: (data: { filename: string; filenames?: string[] }) => void) => () => void
   ptyTabCreate: (options: { cwd?: string }) => Promise<{ id: number; error?: string }>
   ptyTabWrite: (id: number, data: string) => void
+  ptyTabShellInForeground: (id: number) => Promise<boolean>
   ptyTabResize: (id: number, cols: number, rows: number) => void
   ptyTabKill: (id: number) => void
   onPtyTabData: (callback: (payload: { id: number; data: string }) => void) => () => void

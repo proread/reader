@@ -16,16 +16,14 @@ function chromeUA(): string {
     .replace(/\sElectron\/[^\s]+/, '')
 }
 
+// Granted to web pages without asking. Nothing that reads the clipboard or
+// opens the camera or microphone ('media' is getUserMedia, not playback,
+// which needs no permission).
 const ALLOWED_PERMISSIONS = new Set([
   'fullscreen',
   'clipboard-sanitized-write',
-  'clipboard-read',
-  'notifications',
   'pointerLock',
-  'media', // audio/video playback (not capture)
   'mediaKeySystem',
-  'background-sync',
-  'window-management',
 ])
 
 /**

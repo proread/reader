@@ -17,6 +17,13 @@ const fs = require('fs')
 const path = require('path')
 const crypto = require('crypto')
 
+// Titles and snippets come from documents, which are untrusted: never let
+// them put terminal control sequences on the screen of whoever runs this
+// (an agent's terminal, the app's). Newlines and tabs are kept.
+const rawWrite = process.stdout.write.bind(process.stdout)
+process.stdout.write = (chunk, ...rest) =>
+  rawWrite(typeof chunk === 'string' ? chunk.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '') : chunk, ...rest)
+
 // --- shared ---------------------------------------------------------------
 
 function die(msg) {

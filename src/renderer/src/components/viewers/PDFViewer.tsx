@@ -774,7 +774,17 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
     <div ref={containerRef} className="h-full flex flex-col" data-zoom-target>
       {/* Toolbar + drag region */}
       {numPages > 0 ? (
-        <div className="drag-region flex items-center justify-between px-3 h-8 bg-card shrink-0 gap-2">
+        <div
+          className="drag-region flex items-center justify-between px-3 h-8 bg-card shrink-0 gap-2"
+          // Toolbar buttons don't take keyboard focus: after Zoom In or Next
+          // Page, the arrow keys, Page Down and Space still move through the
+          // document (and Space doesn't press the button again).
+          onMouseDown={(e) => {
+            if (!(e.target as HTMLElement).closest('button')) return
+            e.preventDefault()
+            scrollRef.current?.focus({ preventScroll: true })
+          }}
+        >
           <div className="no-drag flex items-center gap-3 min-w-0">
             {onRegionSelected && !isCompactToolbar && (
               <button
@@ -1059,6 +1069,15 @@ export function PDFViewer({ filePath, fileName, onPageChange, onDocumentReady, h
         className="flex-1 overflow-auto bg-muted/30 min-h-0"
         tabIndex={0}
         style={{ outline: 'none' }}
+        onKeyDown={(e) => {
+          // ← / → turn pages, as in EPUBs, unless the page is zoomed wider
+          // than the pane (then they scroll sideways, as usual).
+          if ((e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return
+          const el = scrollRef.current
+          if (!el || el.scrollWidth > el.clientWidth + 1) return
+          e.preventDefault()
+          goToPage(currentPageRef.current + (e.key === 'ArrowRight' ? 1 : -1))
+        }}
         onClick={async (e) => {
           // Intercept annotation layer link clicks for internal PDF navigation
           const target = e.target as HTMLElement

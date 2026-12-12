@@ -24,7 +24,18 @@ next to them, and the indexes live in a folder you can delete.
 
 ## Install
 
-Download the newest `.dmg` from [proread.ai](https://proread.ai) or this repo's
+With [Homebrew](https://brew.sh):
+
+```bash
+brew install --cask proread/tap/proread
+```
+
+Update with `brew upgrade --cask proread`. The cask removes macOS's quarantine
+flag after installing, so Proread opens without the Gatekeeper warning: you are
+trusting [Proread's tap](https://github.com/proread/homebrew-tap) in place of
+Apple's notarization, which Proread doesn't have yet.
+
+Or download the newest `.dmg` from [proread.ai](https://proread.ai) or this repo's
 [Releases](https://github.com/proread/reader/releases) page. Open it and drag
 Proread to Applications.
 

@@ -3,11 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Proread — read with your own agent</title>
-<meta name="description" content="A local-first reader for your own library. Open a folder of PDFs and EPUBs, highlight as you go, and ask the terminal agent you already use — with citations you can check in one click.">
+<title>Proread · Read with your agent</title>
+<meta name="description" content="Ask questions about what you're reading with Claude Code, Codex or Gemini CLI beside the page. A free, open-source, local-first macOS reader for PDFs, EPUBs, web pages and YouTube videos.">
 <meta property="og:type" content="website">
-<meta property="og:title" content="Proread — read with your own agent">
-<meta property="og:description" content="A local-first reader for your own library, with your own terminal agent beside the page. Free and open source.">
+<meta property="og:title" content="Proread · Read with your agent">
+<meta property="og:description" content="Read, highlight and ask your own agent, with citations that take you back to the source. Your library stays in your folder. Free and open source for macOS.">
 <meta property="og:image" content="https://proread.ai/screenshot.jpg">
 <meta property="og:url" content="https://proread.ai">
 <meta name="twitter:card" content="summary_large_image">
@@ -16,217 +16,519 @@
 <link rel="canonical" href="https://proread.ai/">
 <style>
   :root {
-    --bg: #fbfaf7;
-    --fg: #1d1c1a;
-    --muted: #6b6760;
-    --rule: #e6e2da;
-    --card: #ffffff;
-    --accent: #1d1c1a;
-    --accent-fg: #fbfaf7;
-    --mark: #fbe7a1;
-    --code-bg: #f1eee8;
+    color-scheme: light dark;
+    --bg: #f8f6f0;
+    --fg: #292b25;
+    --muted: #62645b;
+    --rule: #d8d9ce;
+    --surface: #eeeee5;
+    --accent: #784732;
+    --button: #303d30;
+    --button-fg: #fcfaf3;
+    --code-bg: #e8e9df;
+    --paper: #fdfcf8;
+    --shelf: #29382e;
+    --shelf-fg: #f5f2e8;
+    --shelf-muted: #d0d5c7;
+    --shelf-rule: #647161;
+    --serif: ui-serif, "New York", "Iowan Old Style", Charter, Georgia, serif;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --bg: #161514;
-      --fg: #ece9e3;
-      --muted: #a09b92;
-      --rule: #2d2b28;
-      --card: #1e1d1b;
-      --accent: #ece9e3;
-      --accent-fg: #161514;
-      --mark: #6b5a1e;
-      --code-bg: #24221f;
+      --bg: #191c18;
+      --fg: #eeede3;
+      --muted: #b2b6a8;
+      --rule: #3c4338;
+      --surface: #232820;
+      --accent: #e2b39b;
+      --button: #d8e0c6;
+      --button-fg: #20271d;
+      --code-bg: #30372a;
+      --paper: #232820;
+      --shelf: #232f26;
+      --shelf-fg: #f5f2e8;
+      --shelf-muted: #d0d5c7;
+      --shelf-rule: #647161;
     }
   }
   * { box-sizing: border-box; }
-  html { -webkit-text-size-adjust: 100%; }
+  html { -webkit-text-size-adjust: 100%; scroll-padding-top: 24px; }
   body {
-    margin: 0; background: var(--bg); color: var(--fg);
-    font: 17px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font: 17px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
   }
-  a { color: inherit; }
-  .wrap { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
-  .narrow { max-width: 680px; }
-
-  header.top { display: flex; align-items: center; justify-content: space-between; padding: 22px 0; }
-  .brand { display: flex; align-items: center; gap: 10px; text-decoration: none; font-weight: 600; letter-spacing: -0.01em; }
-  .brand img { width: 28px; height: 28px; border-radius: 7px; }
-  nav a { color: var(--muted); text-decoration: none; margin-left: 22px; font-size: 15px; }
-  nav a:hover { color: var(--fg); }
-
-  .hero { padding: 64px 0 40px; text-align: center; }
-  h1, h2 { font-family: ui-serif, "New York", "Iowan Old Style", Charter, Georgia, serif; font-weight: 500; letter-spacing: -0.015em; }
-  h1 { font-size: clamp(40px, 6vw, 64px); line-height: 1.05; margin: 0 0 20px; }
-  h1 em { font-style: italic; }
-  .lede { font-size: 19px; color: var(--muted); max-width: 600px; margin: 0 auto 32px; }
-  .lede mark { background: var(--mark); color: var(--fg); padding: 0 2px; }
-
-  .cta { display: inline-flex; flex-direction: column; align-items: center; gap: 10px; }
-  .button {
-    display: inline-flex; align-items: center; gap: 10px;
-    background: var(--accent); color: var(--accent-fg); text-decoration: none;
-    padding: 13px 24px; border-radius: 10px; font-weight: 600; font-size: 16px;
+  ::selection { background: var(--fg); color: var(--bg); }
+  a { color: inherit; text-underline-offset: 4px; text-decoration-thickness: 1px; }
+  a:hover { text-decoration-thickness: 2px; }
+  a:focus-visible, pre:focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: 5px;
+    border-radius: 2px;
   }
-  .button:hover { opacity: 0.9; }
-  .button svg { width: 18px; height: 18px; }
+  img { max-width: 100%; }
+  p { margin: 0 0 1em; }
+  p:last-child { margin-bottom: 0; }
+  h1, h2, h3, h4 { text-wrap: balance; }
+  h1, h2, h3 { font-family: var(--serif); font-weight: 500; }
+  h1, h2 { letter-spacing: -0.035em; }
+  h2 { font-size: clamp(34px, 3.6vw, 48px); line-height: 1.14; margin: 0; }
+  h3 { font-size: 29px; letter-spacing: -0.02em; line-height: 1.2; margin: 0 0 16px; }
+  .wrap { width: min(100% - 96px, 1120px); margin-inline: auto; }
+  .eyebrow { font-size: 12px; font-weight: 600; letter-spacing: 0.13em; text-transform: uppercase; }
   .small { font-size: 14px; color: var(--muted); }
-  .small a { color: var(--muted); }
-
-  .shot { margin: 48px auto 0; max-width: 1080px; }
-  .shot img {
-    display: block; width: 100%; height: auto;
-    border-radius: 12px; border: 1px solid var(--rule);
-    box-shadow: 0 1px 2px rgba(0,0,0,.04), 0 24px 60px -20px rgba(0,0,0,.25);
+  .skip-link {
+    position: absolute; z-index: 2; top: 12px; left: 16px;
+    padding: 10px 16px; background: var(--bg); color: var(--fg);
+    transform: translateY(-150%);
   }
-  .shot p { text-align: center; margin-top: 14px; }
+  .skip-link:focus { transform: translateY(0); }
 
-  section { padding: 72px 0; border-top: 1px solid var(--rule); }
-  section:first-of-type { border-top: 0; }
-  h2 { font-size: 34px; line-height: 1.15; margin: 0 0 18px; }
-  h2.center { text-align: center; margin-bottom: 40px; }
+  .top {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 24px; min-height: 96px; border-bottom: 1px solid var(--rule);
+  }
+  .brand { display: inline-flex; align-items: center; gap: 11px; text-decoration: none; font: 600 26px/1 var(--serif); letter-spacing: -0.04em; }
+  .brand img { width: 30px; height: 30px; border-radius: 7px; }
+  nav { display: flex; align-items: center; gap: 28px; }
+  nav a { display: inline-flex; align-items: center; min-height: 44px; text-decoration: none; font-size: 14px; color: var(--muted); }
+  nav a:hover { color: var(--fg); text-decoration: underline; }
 
-  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 48px; }
-  .pair h3 { font-size: 18px; margin: 0 0 8px; }
-  .pair p { margin: 0; color: var(--muted); }
+  .hero { padding-top: 68px; padding-bottom: 68px; }
+  .hero > .eyebrow { color: var(--accent); margin-bottom: 24px; }
+  .hero-copy { display: grid; grid-template-columns: 1.65fr 1fr; align-items: start; gap: 56px; }
+  h1 { font-size: clamp(48px, 5.3vw, 76px); line-height: 1.04; margin: 0; }
+  h1 em { display: block; color: var(--accent); font-weight: 400; }
+  .hero-intro { padding-top: 4px; }
+  .lede { font-size: 18px; line-height: 1.65; color: var(--muted); margin-bottom: 24px; }
+  .lede strong { font-weight: 500; color: var(--fg); }
+  .button {
+    display: inline-flex; align-items: center; justify-content: center; gap: 12px;
+    background: var(--button); color: var(--button-fg); text-decoration: none;
+    padding: 13px 21px; min-height: 50px; border: 1px solid var(--button);
+    border-radius: 5px; font-size: 15px; font-weight: 600;
+  }
+  .button:hover { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+  .button:focus-visible { outline-color: var(--fg); }
+  .button svg { width: 18px; height: 18px; }
+  .download-note { font-size: 12px; line-height: 1.8; color: var(--muted); margin-top: 12px; }
+  .download-note span { display: block; }
+  .download-note #version { display: inline; }
+  .shot { margin: 48px 0 0; }
+  .shot-frame { padding: 9px; border: 1px solid var(--rule); border-radius: 10px; background: var(--surface); box-shadow: 0 18px 45px -28px rgba(0,0,0,.35); }
+  .shot img { display: block; width: 100%; height: auto; border: 1px solid var(--rule); border-radius: 4px; background: var(--paper); }
+  .shot figcaption { display: flex; justify-content: space-between; gap: 16px; margin-top: 16px; color: var(--muted); font-size: 13px; }
+  .shot figcaption span:last-child { white-space: nowrap; }
 
-  .features { display: grid; grid-template-columns: repeat(3, 1fr); gap: 32px 40px; margin-top: 36px; }
-  .features h3 { font-size: 16px; margin: 0 0 6px; }
-  .features p { margin: 0; color: var(--muted); font-size: 15px; }
+  .how { padding: 104px 0 104px; border-top: 1px solid var(--rule); }
+  .how-eyebrow { font: 600 12px/1.5 -apple-system, BlinkMacSystemFont, system-ui, sans-serif; letter-spacing: 0.13em; color: var(--accent); margin: 0; }
+  .feature-number { display: block; font: 12px/1.5 var(--mono); color: var(--accent); margin-bottom: 14px; }
+  .show { display: grid; grid-template-columns: 5fr 7fr; gap: 80px; align-items: center; padding: 64px 0; }
+  .show + .show { border-top: 1px solid var(--rule); }
+  .show.flip { grid-template-columns: 7fr 5fr; }
+  .show.flip .show-copy { order: 2; }
+  .show h3 { font-size: clamp(32px, 3.3vw, 44px); line-height: 1.1; letter-spacing: -0.03em; margin-bottom: 22px; }
+  .show-copy p { color: var(--muted); font-size: 18px; }
+  .show-copy p + p { margin-top: 14px; }
+  .show-copy strong { color: var(--fg); font-weight: 500; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; list-style: none; padding: 0; margin: 24px 0 0; }
+  .chips li { font: 12px/1 var(--mono); padding: 8px 10px; border: 1px solid var(--rule); border-radius: 99px; color: var(--fg); }
 
-  code, pre { font: 14px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
-  code { background: var(--code-bg); padding: 1px 5px; border-radius: 4px; }
-  pre { background: var(--code-bg); padding: 14px 16px; border-radius: 8px; overflow-x: auto; }
-  pre code { background: none; padding: 0; }
-  ol.steps { padding-left: 22px; }
-  ol.steps li { margin-bottom: 10px; }
+  /* Drawn app UI */
+  .ui { border: 1px solid var(--rule); border-radius: 12px; background: var(--surface); overflow: hidden;
+        box-shadow: 0 30px 60px -36px rgba(0,0,0,.45), 0 2px 6px -2px rgba(0,0,0,.08); }
+  .ui-bar { display: flex; justify-content: space-between; gap: 12px; padding: 11px 16px; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--rule); }
+  .ui-paper { position: relative; background: var(--paper); padding: 64px 40px 30px; font: 16px/1.62 var(--serif); color: var(--fg); text-align: justify; hyphens: auto; }
+  .ui-paper p { margin: 0; }
+  .ui mark { background: #c9cdf5; color: inherit; padding: 1px 0; }
+  .sel-menu { position: absolute; top: 16px; left: 40px; display: flex; gap: 4px; padding: 4px; font: 13px/1 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+              background: var(--bg); border: 1px solid var(--rule); border-radius: 9px; box-shadow: 0 8px 22px -10px rgba(0,0,0,.35); white-space: nowrap; }
+  .sel-menu span { display: inline-flex; align-items: center; gap: 7px; padding: 7px 9px; border-radius: 6px; }
+  .sel-menu span.on { background: var(--code-bg); }
+  .sel-menu kbd, .ui kbd { font-size: 10px; padding: 1px 4px; color: var(--muted); border-bottom-width: 1px; }
+  .term { background: #1d211c; color: #e6e4d8; font: 13px/1.65 var(--mono); padding: 18px 22px; }
+  .term p { margin: 0; }
+  .term p + p { margin-top: 10px; }
+  .term.big { padding: 24px 26px; }
+  .term.big p + p { margin-top: 4px; }
+  .term.big .t-hit { margin-top: 16px; }
+  .term.big .t-hit:nth-child(2) { margin-top: 14px; }
+  .t-prompt { color: #a8c28b; margin-right: 6px; }
+  .t-dot { color: #e2b39b; margin-right: 6px; }
+  .t-q { color: #f3e6c4; }
+  .t-c { color: #8e9586; }
+  .t-hit { color: #f1efe4; }
+  .t-hit u { color: #9fc2e6; text-decoration: none; }
+  .t-hit u.hover { text-decoration: underline; text-underline-offset: 3px; }
+  .t-snip { color: #a9ae9f; padding-left: 2ch; }
+  .t-snip b { color: #f3e6c4; font-weight: 600; }
+  .tabs { display: flex; gap: 2px; padding: 8px 10px 0; background: var(--surface); border-bottom: 1px solid var(--rule); font-size: 12px; }
+  .tabs span { padding: 7px 14px; color: var(--muted); border-radius: 6px 6px 0 0; }
+  .tabs span.on { background: #1d211c; color: #e6e4d8; }
+  .term-ui { background: #1d211c; border-color: #343a31; }
+  .jump { padding: 40px 28px 24px; font-size: 15px; border-top: 1px solid #343a31; }
+  .jump-label { position: absolute; top: 12px; left: 28px; font: 11px/1 var(--mono); color: var(--accent); letter-spacing: .04em; text-transform: uppercase; }
 
-  footer { border-top: 1px solid var(--rule); padding: 32px 0 48px; color: var(--muted); font-size: 14px; }
-  footer .wrap { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
-  footer a { color: var(--muted); }
+  .formats { padding: 72px 0 0; border-top: 1px solid var(--rule); }
+  .formats-head { display: grid; grid-template-columns: auto 1fr; column-gap: 24px; align-items: baseline; margin-bottom: 32px; }
+  .formats-head .feature-number { grid-row: span 2; margin: 0; }
+  .formats-head h3 { margin: 0 0 6px; font-size: clamp(28px, 2.8vw, 36px); }
+  .formats-head p { color: var(--muted); }
+  .format-list { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; list-style: none; padding: 0; margin: 0; }
+  .format-list li, .card { background: var(--surface); border: 1px solid var(--rule); border-radius: 10px; padding: 24px; }
+  .badge { display: inline-grid; place-items: center; min-width: 48px; height: 30px; padding: 0 9px; margin-bottom: 22px; border-radius: 6px;
+           background: var(--button); color: var(--button-fg); font: 600 11px/1 var(--mono); letter-spacing: .06em; }
+  .format-list h4 { margin: 0 0 6px; font-size: 16px; font-weight: 600; }
+  .format-list p { font-size: 15px; color: var(--muted); margin: 0; }
+  .features { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; padding-top: 16px; }
+  .card { display: flex; flex-direction: column; padding: 28px; min-width: 0; }
+  .card h3 { font-size: 25px; margin-bottom: 10px; }
+  .card p { font-size: 15px; color: var(--muted); margin-bottom: 22px; }
+  .mini { margin: auto 0 0; padding: 16px 18px; background: var(--paper); border: 1px solid var(--rule); border-radius: 7px; font: 12px/1.6 var(--mono); color: var(--fg); }
+  pre.mini { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .recent { list-style: none; }
+  .recent li { padding: 3px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .recent li + li { border-top: 1px solid var(--rule); padding-top: 6px; margin-top: 3px; }
+  .recent li::before { content: "↺ "; color: var(--accent); }
+  .keys { display: flex; flex-wrap: wrap; gap: 10px 20px; }
+  .keys div { display: flex; align-items: center; gap: 8px; }
+  .keys dt { white-space: nowrap; }
+  .keys dd { margin: 0; color: var(--muted); }
+  .keys kbd { font-size: 12px; background: var(--bg); }
+  @media (prefers-color-scheme: dark) {
+    .ui mark { background: #4a4f86; }
+    .term, .tabs span.on, .term-ui { background: #121510; }
+    .ui { border-color: #485044; }
+  }
 
+  .local { background: var(--shelf); color: var(--shelf-fg); padding: 72px 0; }
+  .local .wrap { display: grid; grid-template-columns: 1fr 1.1fr; gap: 80px; }
+  .local .eyebrow { color: var(--shelf-muted); margin-bottom: 20px; }
+  .local h2 { font-size: clamp(40px, 4.4vw, 56px); max-width: 440px; margin-bottom: 26px; }
+  .local-principle { color: var(--shelf-muted); max-width: 390px; }
+  .local-principle a { color: var(--shelf-fg); }
+  .local-details { padding-top: 3px; }
+  .local-details p { color: var(--shelf-muted); }
+  .local-details strong { color: var(--shelf-fg); font-weight: 500; }
+  .local-details code { color: var(--shelf-fg); background: #3d4b3c; }
+  .local-network { padding-top: 20px; border-top: 1px solid var(--shelf-rule); font-size: 15px; }
+
+  code, pre { font-family: var(--mono); font-size: 13px; }
+  code { padding: 2px 5px; background: var(--code-bg); border-radius: 3px; }
+  pre { margin: 16px 0; padding: 17px 20px; line-height: 1.6; background: var(--code-bg); border: 1px solid var(--rule); border-radius: 5px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  pre code { padding: 0; background: none; font-size: inherit; }
+  kbd { font: 13px/1.5 var(--mono); padding: 2px 5px; border: 1px solid var(--rule); border-bottom-width: 2px; border-radius: 4px; white-space: nowrap; }
+  .install { padding: 88px 0 72px; }
+  .install-grid { display: grid; grid-template-columns: 1fr 2fr; gap: 48px; }
+  .install-heading .eyebrow { color: var(--accent); margin-bottom: 20px; }
+  .install-heading h2 { margin-bottom: 20px; }
+  .install-heading .small { max-width: 230px; }
+  .brew { margin-bottom: 32px; }
+  .brew h3 { font-size: 28px; margin-bottom: 8px; }
+  .brew pre { font-size: 14px; }
+  .brew .small { line-height: 1.6; }
+  .steps { list-style: none; padding: 0; margin: 0; counter-reset: step; }
+  .steps > li { position: relative; counter-increment: step; padding: 23px 0 24px 40px; border-top: 1px solid var(--rule); color: var(--muted); font-size: 15px; }
+  .steps > li::before { content: counter(step, decimal-leading-zero); position: absolute; left: 0; top: 27px; font: 12px/1.5 var(--mono); color: var(--accent); }
+  .steps h3 { font-family: inherit; font-weight: 600; letter-spacing: 0; font-size: 16px; margin: 0 0 10px; color: var(--fg); }
+  .steps a { color: var(--fg); }
+  .steps pre { color: var(--fg); }
+  .steps li:last-child { padding-bottom: 0; }
+  footer { border-top: 1px solid var(--rule); padding: 28px 0 36px; color: var(--muted); font-size: 13px; }
+  footer .wrap { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+  footer a { display: inline-block; padding-block: 8px; }
+
+  @media (max-width: 1000px) {
+    .wrap { width: calc(100% - 64px); }
+    .hero-copy { grid-template-columns: 1.3fr 1fr; gap: 36px; }
+    .hero { padding-top: 52px; }
+    .show, .show.flip { gap: 44px; }
+    .ui-paper { padding-left: 28px; padding-right: 28px; }
+    .sel-menu { left: 28px; }
+    .format-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .features { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .local .wrap { gap: 48px; }
+  }
   @media (max-width: 760px) {
-    .wrap { padding: 0 16px; }
-    nav a { margin-left: 14px; }
-    nav a.hide-sm { display: none; }
-    .hero { padding: 40px 0 24px; }
-    .pair, .features { grid-template-columns: 1fr; gap: 28px; }
-    section { padding: 52px 0; }
-    h2 { font-size: 28px; }
+    .wrap { width: calc(100% - 40px); }
+    .top { min-height: 78px; gap: 16px; }
+    nav { gap: 20px; }
+    nav .hide-sm { display: none; }
+    .hero { padding-top: 40px; padding-bottom: 40px; }
+    .hero > .eyebrow { margin-bottom: 20px; }
+    .hero-copy { grid-template-columns: 1fr; gap: 24px; }
+    h1 { font-size: clamp(43px, 8.5vw, 64px); max-width: 630px; }
+    .hero-intro { max-width: 540px; padding-top: 0; }
+    .lede { font-size: 17px; margin-bottom: 22px; }
+    .shot { margin-top: 32px; }
+    .shot-frame { padding: 4px; border-radius: 6px; }
+    .shot figcaption { font-size: 12px; margin-top: 12px; }
+    .shot figcaption span:last-child { display: none; }
+    .how { padding: 56px 0 64px; }
+    .show, .show.flip { grid-template-columns: 1fr; gap: 28px; padding: 44px 0; }
+    .show.flip .show-copy { order: 0; }
+    .show-copy p { font-size: 17px; }
+    h3 { font-size: 27px; margin-bottom: 12px; }
+    .ui-paper { padding: 60px 18px 20px; font-size: 14px; }
+    .sel-menu { left: 12px; font-size: 12px; }
+    .sel-menu span:nth-child(n+3) { display: none; }
+    .term, .term.big { padding: 16px; font-size: 12px; overflow-wrap: anywhere; }
+    .jump { padding: 36px 18px 18px; }
+    .jump-label { left: 18px; }
+    .formats { padding-top: 48px; }
+    .features { grid-template-columns: minmax(0, 1fr); }
+    .local { padding: 48px 0; }
+    .local .wrap { grid-template-columns: 1fr; gap: 28px; }
+    .local h2 { margin-bottom: 20px; }
+    .local-principle { max-width: 540px; }
+    .install { padding: 52px 0; }
+    .install-grid { grid-template-columns: 1fr; gap: 32px; }
+    .install-heading .eyebrow { margin-bottom: 16px; }
+    .install-heading h2 { margin-bottom: 16px; }
+    .install-heading .small { max-width: 450px; }
+    .steps > li { padding-left: 32px; }
+    footer .wrap { display: block; }
+    footer .wrap > span { display: block; }
+    footer .wrap > span + span { margin-top: 8px; }
+  }
+  @media (max-width: 380px) {
+    .wrap { width: calc(100% - 32px); }
+    nav { gap: 16px; }
+    .brand { font-size: 24px; gap: 8px; }
+    .brand img { width: 26px; height: 26px; }
+    .format-list { grid-template-columns: minmax(0, 1fr); }
+    pre { padding: 14px; }
   }
 </style>
 </head>
 <body>
+<a class="skip-link" href="#main">Skip to content</a>
 <header class="wrap top">
-  <a class="brand" href="./"><img src="icon.png" alt="">Proread</a>
-  <nav>
+  <a class="brand" href="./" aria-label="Proread home"><img src="icon.png" width="30" height="30" alt="">Proread</a>
+  <nav aria-label="Main navigation">
     <a href="#how" class="hide-sm">How it works</a>
+    <a href="#your-files" class="hide-sm">Your files</a>
     <a href="#install">Install</a>
     <a href="https://github.com/proread/reader">GitHub</a>
   </nav>
 </header>
 
-<main>
+<main id="main" tabindex="-1">
   <div class="wrap hero">
-    <h1>Read with <em>your own</em> agent.</h1>
-    <p class="lede">
-      A local-first reader for your library of PDFs and EPUBs. Highlight as you go, and ask
-      Claude Code, Codex or Gemini questions about what you're reading, with
-      <mark>citations you can check in one click</mark>.
-    </p>
-    <div class="cta">
-      <a class="button" id="download" href="https://github.com/proread/reader/releases">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0l-5-5m5 5l5-5M4 21h16"/></svg>
-        <span>Download for Mac</span>
-      </a>
-      <span class="small"><span id="version">Free and open source</span> · Apple Silicon · <a href="#install">first-launch note</a></span>
+    <p class="eyebrow">A local-first reader for macOS</p>
+    <div class="hero-copy">
+      <h1>Read with <em>your agent.</em></h1>
+      <div class="hero-intro">
+        <p class="lede">Open a folder of PDFs, EPUBs, web pages and YouTube videos. Read, highlight and
+          <strong>ask questions with the agent you already use</strong>: Claude Code, Codex or Gemini CLI,
+          in a terminal beside the page.</p>
+        <a class="button" id="download" href="https://github.com/proread/reader/releases">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0l-5-5m5 5l5-5M4 21h16"/></svg>
+          <span>Download for Mac</span>
+        </a>
+        <p class="download-note">
+          <span>macOS 12 or later · Apple Silicon · Alpha</span>
+          <span><span id="version">Free and open source</span> · <a href="#install">Install &amp; first launch</a></span>
+        </p>
+      </div>
     </div>
-    <div class="shot">
-      <img src="screenshot.jpg" width="1440" height="874" alt="Proread with Moby-Dick open, a highlighted passage, and a terminal beside it where a library search returns cited passages">
-    </div>
+    <figure class="shot">
+      <div class="shot-frame">
+        <img src="screenshot.jpg" width="1440" height="874" fetchpriority="high" alt="Proread with Richard Feynman's Personal Observations on the Reliability of the Shuttle open as a PDF. A passage about failure estimates is selected, with the Ask, Quick Explain, Highlight and Note buttons above it. In the terminal beside it, Claude Code has the passage and the question, and answers by quoting the report.">
+      </div>
+      <figcaption><span>Your reading and your agent, side by side.</span><span>Free and open source · MIT</span></figcaption>
+    </figure>
   </div>
 
-  <section id="how">
+  <section class="how" id="how" aria-labelledby="how-title">
     <div class="wrap">
-      <h2 class="center">A reader built for asking questions</h2>
-      <div class="pair">
-        <div>
-          <h3>Your agent, not ours</h3>
-          <p>Proread doesn't ship a chatbot. It opens a terminal beside the page and launches the
-          coding agent you already use, pointed at your library. No second subscription, no new
-          assistant to evaluate, and no vendor choosing your model.</p>
+      <h2 id="how-title" class="eyebrow how-eyebrow">How it works</h2>
+
+      <div class="show">
+        <div class="show-copy">
+          <span class="feature-number" aria-hidden="true">01</span>
+          <h3>Ask questions as you read</h3>
+          <p>Select a passage and press <kbd>⌘⇧1</kbd>. Your agent gets the passage, the book and the
+            page along with your question, so you never copy and paste context again.</p>
+          <p>Short on time? <strong>Quick Explain</strong> (<kbd>⌘⇧2</kbd>) asks for a plain-language
+            explanation in one step.</p>
         </div>
-        <div>
-          <h3>Answers you can check</h3>
-          <p>Every passage the agent retrieves carries a citation that resolves to an exact place
-          in the source. Click it and the book scrolls to the paragraph and highlights it. When
-          the agent is wrong, you find out in one click.</p>
+        <div class="ui" aria-hidden="true">
+          <div class="ui-bar"><span>Feynman – Reliability of the Shuttle.pdf</span><span>1 / 12</span></div>
+          <div class="ui-paper">
+            <div class="sel-menu"><span class="on">Ask <kbd>⌘⇧1</kbd></span><span>Quick Explain <kbd>⌘⇧2</kbd></span><span>Highlight <kbd>H</kbd></span><span>Note <kbd>N</kbd></span></div>
+            <p><mark>It appears that there are enormous differences of opinion as to the probability of a failure
+              with loss of vehicle and of human life. The estimates range from roughly 1 in 100 to 1 in 100,000.</mark>
+              The higher figures come from the working engineers, and the very low figures from management.</p>
+          </div>
+          <div class="term">
+            <p><span class="t-prompt">❯</span> Why were the estimates so far apart, and whose did Feynman trust?</p>
+            <p><span class="t-dot">⏺</span> They split by who made them: <span class="t-q">“The higher figures come from
+              the working engineers, and the very low figures from management.”</span> Feynman sided with the
+              engineers…</p>
+          </div>
         </div>
+      </div>
+
+      <div class="show flip">
+        <div class="show-copy">
+          <span class="feature-number" aria-hidden="true">02</span>
+          <h3>Read with your own agent</h3>
+          <p>Claude Code, Codex or Gemini CLI runs in a terminal beside the page, exactly as you set it up.
+            Your settings, instructions, skills, MCP servers, model and subscription all come along.</p>
+          <p>There’s no new assistant to learn and nothing to configure twice.</p>
+        </div>
+        <div class="ui term-ui" aria-hidden="true">
+          <div class="tabs"><span class="on">Claude Code</span><span>Codex</span><span>Gemini CLI</span></div>
+          <div class="term big">
+            <p><span class="t-prompt">$</span> claude --permission-mode auto</p>
+            <p class="t-c"># your ~/.claude: settings, CLAUDE.md, skills, MCP servers</p>
+            <p><span class="t-prompt">$</span> codex --approve-for-me</p>
+            <p class="t-c"># your ~/.codex: config.toml, AGENTS.md, model</p>
+            <p><span class="t-prompt">$</span> gemini</p>
+            <p class="t-c"># your ~/.gemini: settings.json, GEMINI.md</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="show">
+        <div class="show-copy">
+          <span class="feature-number" aria-hidden="true">03</span>
+          <h3>Answers you can check, combined with search</h3>
+          <p>Your agent searches the whole library, and every passage it finds carries a citation.
+            Click one to open the exact place in the source, highlighted.</p>
+          <p>Search runs on lexical full-text indexes built on your machine. No embeddings, no vector
+            database, nothing uploaded.</p>
+          <ul class="chips" role="list"><li>SQLite FTS5</li><li>BM25 ranking</li><li>No embeddings</li><li>Local</li></ul>
+        </div>
+        <div class="ui term-ui" aria-hidden="true">
+          <div class="term big">
+            <p><span class="t-prompt">$</span> proread search "management"</p>
+            <p class="t-hit">Feynman – Reliability of the Shuttle · p1 <u>[cite:3fa2c1:pdf-block-4]</u></p>
+            <p class="t-snip">…and the very low figures from <b>management</b>. What are the causes…</p>
+            <p class="t-hit">Feynman – Reliability of the Shuttle · p3 <u class="hover">[cite:3fa2c1:pdf-block-19]</u></p>
+            <p class="t-snip">…while NASA <b>management</b>, to whom these engineers report, claims…</p>
+          </div>
+          <div class="ui-paper jump">
+            <span class="jump-label">Opened at page 3</span>
+            <p>Engineers at Rocketdyne, the manufacturer, estimate the total probability as 1/10,000. Engineers at
+              Marshal estimate it as 1/300, <mark>while NASA management, to whom these engineers report, claims it
+              is 1/100,000.</mark></p>
+          </div>
+        </div>
+      </div>
+
+      <div class="formats">
+        <div class="formats-head">
+          <span class="feature-number" aria-hidden="true">04</span>
+          <h3>PDFs, EPUBs, web pages and YouTube videos</h3>
+          <p>One library, one way to read, highlight and ask.</p>
+        </div>
+        <ul class="format-list" role="list">
+          <li><span class="badge">PDF</span><h4>PDFs</h4><p>Open offline, including Chinese, Japanese and Korean text.</p></li>
+          <li><span class="badge">EPUB</span><h4>EPUBs</h4><p>The book’s own layout, fonts and images, with its contents and footnotes.</p></li>
+          <li><span class="badge">WEB</span><h4>Web pages</h4><p>Articles saved as clean text, right in your library.</p></li>
+          <li><span class="badge">▶</span><h4>YouTube videos</h4><p>Read the transcript with the video alongside.</p></li>
+        </ul>
       </div>
 
       <div class="features">
-        <div>
-          <h3>Books as their publishers made them</h3>
-          <p>EPUBs keep their own layout, fonts and images, with a real table of contents and
-          footnotes that open in place.</p>
-        </div>
-        <div>
-          <h3>PDFs, notes and more</h3>
-          <p>PDFs (offline, CJK included), markdown notes with live preview, code, and web
-          articles, in tabs and side-by-side splits.</p>
-        </div>
-        <div>
-          <h3>Search the whole library</h3>
-          <p>Everything you open is indexed in the background. Your agent gets ranked search
-          across every book, not just the open one.</p>
-        </div>
-        <div>
+        <div class="card">
+          <span class="feature-number" aria-hidden="true">05</span>
           <h3>Highlights in plain markdown</h3>
-          <p>Notes and highlights live in a markdown file next to each book. Readable without the
-          app, friendly to git, and yours to keep.</p>
+          <p>Notes and highlights live in a markdown file next to each book. Readable anywhere, friendly to git.</p>
+          <pre class="mini" aria-hidden="true">&gt; The estimates range from roughly
+&gt; 1 in 100 to 1 in 100,000.
+[cite:3fa2c1:pdf-block-4] #risk
+
+Engineers vs management, see p3.</pre>
         </div>
-        <div>
+        <div class="card">
+          <span class="feature-number" aria-hidden="true">06</span>
           <h3>Pick up where you left off</h3>
-          <p>Every document reopens where you stopped, even after quitting, and an empty tab lists
-          what you were reading.</p>
+          <p>Every document reopens where you stopped, even after quitting. A new tab lists what you were reading.</p>
+          <ul class="mini recent" role="list" aria-hidden="true">
+            <li>Feynman – Reliability of the Shuttle.pdf</li>
+            <li>Moby-Dick.epub</li>
+            <li>Attention Is All You Need.pdf</li>
+          </ul>
         </div>
-        <div>
-          <h3>Reads from the keyboard, or aloud</h3>
-          <p>Move through a book a paragraph at a time and act on it with single keys, or have it
-          read to you with each word highlighted (with a free Unreal Speech key).</p>
+        <div class="card">
+          <span class="feature-number" aria-hidden="true">07</span>
+          <h3>Reads from the keyboard</h3>
+          <p>Move through a book a paragraph at a time, and act on it with single keys.</p>
+          <dl class="mini keys" aria-hidden="true">
+            <div><dt><kbd>j</kbd> <kbd>k</kbd></dt><dd>next, previous</dd></div>
+            <div><dt><kbd>a</kbd></dt><dd>ask</dd></div>
+            <div><dt><kbd>h</kbd></dt><dd>highlight</dd></div>
+            <div><dt><kbd>c</kbd></dt><dd>copy</dd></div>
+          </dl>
         </div>
       </div>
     </div>
   </section>
 
-  <section>
-    <div class="wrap narrow">
-      <h2>Everything stays on your disk</h2>
-      <p>Your books are files in a folder you choose. Indexes live in a <code>.proread</code>
-      folder inside it that you can delete any time. Nothing leaves your machine except what you
-      send to your agent, or to the speech service if you turn on read-aloud. Proread itself has
-      no account, no server and no telemetry; it only asks GitHub whether a newer version exists.</p>
+  <section class="local" id="your-files" aria-labelledby="local-title">
+    <div class="wrap">
+      <div>
+        <p class="eyebrow">Your library belongs to you</p>
+        <h2 id="local-title">Everything stays<br>on your disk.</h2>
+        <p class="local-principle">We believe in <a href="https://stephango.com/file-over-app">file over app</a>:
+          files you control, in formats you can retrieve and read long after the app is gone.</p>
+      </div>
+      <div class="local-details">
+        <p><strong>Your books are files in a folder you choose.</strong> Highlights and notes are
+          markdown files next to them. Search indexes live in a <code>.proread</code> folder inside
+          it. You can delete that folder any time.</p>
+        <p><strong>No account. No server. No telemetry.</strong></p>
+        <p class="local-network">The only network request Proread makes on its own is asking GitHub
+          whether a newer version exists. Documents only leave your machine when you send them to
+          your agent, or to an online service you turn on yourself.</p>
+      </div>
     </div>
   </section>
 
-  <section id="install">
-    <div class="wrap narrow">
-      <h2>Install</h2>
-      <ol class="steps">
-        <li><a href="https://github.com/proread/reader/releases" id="download2">Download the newest <code>.dmg</code></a>,
-        open it, and drag Proread to Applications.</li>
-        <li><strong>First launch:</strong> Proread isn't notarized by Apple yet, so macOS will refuse
-        to open it the first time. Open <strong>System Settings → Privacy &amp; Security</strong>,
-        scroll to the message about Proread, and click <strong>Open Anyway</strong>. Or run this
-        once in Terminal:
-<pre><code>xattr -cr /Applications/Proread.app</code></pre></li>
-        <li>Open a folder of books. To ask questions, install an agent CLI if you don't have one,
-        for example <code>npm install -g @anthropic-ai/claude-code</code>, and press
-        <code>⌘L</code> to open the terminal panel. Reading, highlighting and search all work
-        without one.</li>
-      </ol>
-      <p class="small">Requires macOS on Apple Silicon. Proread is in alpha: expect rough edges, and
-      please <a href="https://github.com/proread/reader/issues">report what you find</a>.</p>
+  <section class="install" id="install" aria-labelledby="install-title">
+    <div class="wrap install-grid">
+      <div class="install-heading">
+        <p class="eyebrow">Start with your library</p>
+        <h2 id="install-title">Install Proread</h2>
+        <p class="small">Requires macOS 12 or later on Apple Silicon.</p>
+        <p class="small">Proread is alpha software. Expect rough edges, and please
+          <a href="https://github.com/proread/reader/issues">report what you find</a>.</p>
+      </div>
+      <div>
+        <div class="brew">
+          <h3>With Homebrew</h3>
+          <pre><code>brew install --cask proread/tap/proread</code></pre>
+          <p class="small">The cask clears macOS’s quarantine flag after installing, so Proread opens
+            without the Gatekeeper warning. This means trusting Proread’s tap rather than Apple’s
+            notarization.</p>
+        </div>
+        <ol class="steps" role="list">
+          <li>
+            <h3>Or download directly</h3>
+            <p><a href="https://github.com/proread/reader/releases" id="download2">Download the newest <code>.dmg</code></a>,
+              open it, and drag Proread to Applications.</p>
+          </li>
+          <li>
+            <h3>First launch for the direct download</h3>
+            <p>Proread isn’t notarized by Apple yet, so macOS will refuse to open it the first time.
+              Open <strong>System Settings → Privacy &amp; Security</strong>, scroll to the message about
+              Proread, and click <strong>Open Anyway</strong>. Or run this once in Terminal:</p>
+            <pre><code>xattr -cr /Applications/Proread.app</code></pre>
+          </li>
+          <li>
+            <h3>Open your books. Bring your agent.</h3>
+            <p>Open a folder of books. To ask questions, install an agent CLI if you don’t have one,
+              for example <code>npm install -g @anthropic-ai/claude-code</code>, and press
+              <kbd>⌘L</kbd> to open the terminal panel. Reading, highlighting and search all work without one.</p>
+          </li>
+        </ol>
+      </div>
     </div>
   </section>
 </main>

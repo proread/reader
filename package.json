@@ -1,6 +1,6 @@
 {
   "name": "proread",
-  "version": "0.2.0-alpha.50",
+  "version": "0.2.0-alpha.51",
   "description": "A local-first reader for your own library, with your own terminal agent beside the page",
   "homepage": "https://proread.ai",
   "repository": {

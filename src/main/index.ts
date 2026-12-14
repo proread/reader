@@ -1298,6 +1298,36 @@ ipcMain.handle('capture:region', async (event, rect: { x: number; y: number; wid
   }
 })
 
+// Images pasted or dropped into a markdown note: saved into the library's
+// one root-level attachments/ folder (never overwriting — a taken name gets
+// -2, -3, …). Returns the root-relative path the note links to.
+const ATTACHMENT_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'tiff', 'heic', 'avif'])
+ipcMain.handle('fs:saveAttachment', async (_event, rootDir: string, data: Uint8Array, name: string) => {
+  try {
+    if (!isServablePath(rootDir)) return { ok: false, error: 'Not an open library' }
+    if (!data || data.byteLength > 50 * 1024 * 1024) return { ok: false, error: 'Image is empty or over 50 MB' }
+    const base = fsPath.basename(String(name || 'image.png'))
+    const ext = (fsPath.extname(base).slice(1) || 'png').toLowerCase()
+    if (!ATTACHMENT_EXTS.has(ext)) return { ok: false, error: `Not an image type: .${ext}` }
+    // Spaces and markdown-significant characters would need escaping in the link.
+    const stem = fsPath.basename(base, fsPath.extname(base)).replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '') || 'image'
+    const dir = join(rootDir, 'attachments')
+    await fsp.mkdir(dir, { recursive: true })
+    for (let n = 1; n < 1000; n++) {
+      const fileName = n === 1 ? `${stem}.${ext}` : `${stem}-${n}.${ext}`
+      try {
+        await fsp.writeFile(join(dir, fileName), Buffer.from(data), { flag: 'wx' })
+        return { ok: true, relPath: `attachments/${fileName}` }
+      } catch (err: any) {
+        if (err?.code !== 'EEXIST') throw err
+      }
+    }
+    return { ok: false, error: 'No free file name' }
+  } catch (err: any) {
+    return { ok: false, error: String(err?.message || err) }
+  }
+})
+
 // Create a file only if it doesn't exist ('wx' = fail on existing, so an
 // existing file can never be overwritten, race-free). Used by daily notes.
 ipcMain.handle('fs:createFileIfMissing', async (_event, filePath: string, content: string) => {
@@ -2107,13 +2137,22 @@ app.whenReady().then(() => {
       if (process.env.PROREAD_DEV_FOLDER) allowServableRoot(process.env.PROREAD_DEV_FOLDER)
       if (!target || !isServablePath(target)) return new Response('forbidden', { status: 403 })
       const bytes = fs.readFileSync(target)
-      const type = target.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'application/octet-stream'
+      // Images need their real type (an SVG served as octet-stream won't render).
+      const ext = fsPath.extname(target).slice(1).toLowerCase()
+      const type = ext === 'pdf' ? 'application/pdf'
+        : ext === 'svg' ? 'image/svg+xml'
+        : ext === 'jpg' ? 'image/jpeg'
+        : ATTACHMENT_EXTS.has(ext) ? `image/${ext}`
+        : 'application/octet-stream'
       return new Response(new Uint8Array(bytes), {
         status: 200,
         headers: {
           'Content-Type': type,
           'Content-Length': String(bytes.length),
           'Access-Control-Allow-Origin': '*',
+          // An SVG can carry script. In an <img> it never runs; this keeps it
+          // inert even if the file is ever loaded as a document.
+          ...(ext === 'svg' ? { 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data:" } : {}),
         },
       })
     } catch (err: any) {

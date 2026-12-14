@@ -1671,6 +1671,7 @@ export function ViewerPanel({ readingZoom = 1, file, onAskAgent, onSetChatInput,
           onCitationClick={onCitationClick}
           onFileReferenceClick={handleFileReferenceClick}
           onOpenFile={(path, opts) => void openLinkedFile(path, opts)}
+          rootDir={rootDir}
         />
       )}
       {/* Local .html files render as live sandboxed artifacts (own CSS/JS,

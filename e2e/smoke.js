@@ -188,6 +188,22 @@ async function main() {
         await open('paper.pdf')
         await until(async () => (await input.inputValue()) === '4', `back on page ${await input.inputValue().catch(() => '?')}, not 4`)
       })
+      await check(T, 'arrow keys', async () => {
+        // After a toolbar button, the keys still move through the document.
+        const input = page.getByTestId('pdf-page-input')
+        await page.getByTitle('Previous page').click()
+        await until(async () => (await input.inputValue()) === '3', `Previous page went to ${await input.inputValue()}`)
+        await sleep(800) // let the jump to page 3 finish
+        const top = () => page.evaluate(() => document.querySelector('[data-zoom-target] .overflow-auto[tabindex]').scrollTop)
+        const before = await top()
+        await page.keyboard.press('ArrowDown')
+        let focus = ''
+        await until(async () => { focus = await page.evaluate(() => `${document.activeElement?.tagName}.${document.activeElement?.className}`); return (await top()) > before }, () => `↓ did not scroll after a toolbar button (focus on ${focus})`)
+        await page.keyboard.press('ArrowRight')
+        await until(async () => (await input.inputValue()) === '4', `→ went to page ${await input.inputValue()}, not 4`)
+        await page.keyboard.press('ArrowLeft')
+        await until(async () => (await input.inputValue()) === '3', `← went to page ${await input.inputValue()}, not 3`)
+      })
     }
 
     // ---- EPUB ----------------------------------------------------------------

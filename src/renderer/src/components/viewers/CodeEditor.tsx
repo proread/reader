@@ -205,6 +205,32 @@ export interface CodeEditorProps {
   onLinkClick?: (href: string, event: MouseEvent) => void
   /** Receives the view, for callers that need to read or move the cursor. */
   onReady?: (view: EditorView) => void
+  /** Pasted/dropped image files: store each and return the text to insert
+   *  (e.g. a markdown image link), or null to insert nothing. */
+  onImage?: (file: File, how: 'paste' | 'drop') => Promise<string | null>
+}
+
+function imageFiles(dt: DataTransfer | null): File[] {
+  return Array.from(dt?.files ?? []).filter((f) => f.type.startsWith('image/'))
+}
+
+// Saving is async; insert once every image has a link. If the user typed in
+// the meantime the target range may have moved, so it's clamped to the doc.
+async function insertImages(
+  view: EditorView, files: File[], how: 'paste' | 'drop', from: number, to: number,
+  onImage: NonNullable<CodeEditorProps['onImage']>,
+): Promise<void> {
+  const parts: string[] = []
+  for (const f of files) {
+    const text = await onImage(f, how)
+    if (text) parts.push(text)
+  }
+  if (!parts.length || !view.dom.isConnected) return
+  const len = view.state.doc.length
+  const a = Math.min(from, len)
+  const b = Math.min(Math.max(to, a), len)
+  const insert = parts.join('\n')
+  view.dispatch({ changes: { from: a, to: b, insert }, selection: { anchor: a + insert.length }, scrollIntoView: true })
 }
 
 export function CodeEditor({
@@ -219,6 +245,7 @@ export function CodeEditor({
   onCitationClick,
   onLinkClick,
   onReady,
+  onImage,
 }: CodeEditorProps) {
   const hostRef = useRef<HTMLDivElement>(null)
   const viewRef = useRef<EditorView | null>(null)
@@ -228,11 +255,13 @@ export function CodeEditor({
   const onSaveRef = useRef(onSave)
   const onCitationRef = useRef(onCitationClick)
   const onLinkRef = useRef(onLinkClick)
+  const onImageRef = useRef(onImage)
   useEffect(() => {
     onChangeRef.current = onChange
     onSaveRef.current = onSave
     onCitationRef.current = onCitationClick
     onLinkRef.current = onLinkClick
+    onImageRef.current = onImage
   })
 
   const vimCompartment = useRef(new Compartment())
@@ -312,6 +341,24 @@ export function CodeEditor({
           if (!href) return false
           event.preventDefault()
           onLinkRef.current!(href, event)
+          return true
+        },
+        paste(event, view) {
+          const files = imageFiles(event.clipboardData)
+          const handler = onImageRef.current
+          if (!handler || !files.length || view.state.readOnly) return false
+          event.preventDefault()
+          const { from, to } = view.state.selection.main
+          void insertImages(view, files, 'paste', from, to, handler)
+          return true
+        },
+        drop(event, view) {
+          const files = imageFiles(event.dataTransfer)
+          const handler = onImageRef.current
+          if (!handler || !files.length || view.state.readOnly) return false
+          event.preventDefault()
+          const pos = view.posAtCoords({ x: event.clientX, y: event.clientY }) ?? view.state.selection.main.head
+          void insertImages(view, files, 'drop', pos, pos, handler)
           return true
         },
       }),

@@ -16,6 +16,7 @@ import { savePosition, loadPosition, rememberEditorPosition } from '../../lib/sc
 import { LINK_CITE_TOKEN_SOURCE } from '../../../../shared/cite'
 import { headingSlug, resolveMarkdownLink } from '../../lib/md-links'
 import { TEXT_MEASURE, type TextWidth } from '../../lib/text-width'
+import { showToast } from '../../lib/toast'
 
 // Pandoc's inline-math heuristic, which remark-math lacks: a $...$ span whose
 // closing $ is immediately followed by a digit is currency ("worth $100"), not
@@ -55,13 +56,49 @@ interface MarkdownViewerProps {
   onOpenFile?: (path: string, opts: { newTab: boolean; fragment?: string }) => void
   /** View → Text Width for the preview. */
   textWidth?: TextWidth
+  /** The open library — pasted images go to its attachments/ folder, and
+   *  "/…" image links resolve from it. */
+  rootDir?: string
+}
+
+// Image src → URL the preview can load. "/x.png" is library-root-relative
+// (how pasted images are linked, so moving a note never breaks them), other
+// relative paths resolve from the note's folder, and anything with a scheme
+// (https:, data:) passes through. Local files go through the scoped
+// proread-file:// server, which only serves the open library.
+export function resolveImageSrc(src: string | undefined, filePath?: string, rootDir?: string): string | undefined {
+  if (!src) return src
+  if (/^[a-z][a-z0-9+.-]*:/i.test(src)) return src
+  let rel: string
+  try { rel = decodeURI(src) } catch { rel = src }
+  let abs: string
+  if (rel.startsWith('/')) {
+    if (rootDir && !rel.startsWith(rootDir + '/')) abs = rootDir + rel
+    else abs = rel
+  } else {
+    const dir = filePath ? filePath.slice(0, filePath.lastIndexOf('/')) : rootDir
+    if (!dir) return src
+    abs = dir + '/' + rel
+  }
+  const parts: string[] = []
+  for (const seg of abs.split('/')) {
+    if (seg === '..') parts.pop()
+    else if (seg && seg !== '.') parts.push(seg)
+  }
+  return 'proread-file://local/' + parts.map(encodeURIComponent).join('/')
+}
+
+function timestamp(): string {
+  const d = new Date()
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`
 }
 
 // Matches the token grammar TextWithReferences renders: [cite:HASH:BLOCK_ID],
 // (ref_xxx)/(ext_xxx), and (https://...) citations.
 const CITATION_TOKEN_RE = new RegExp(`${LINK_CITE_TOKEN_SOURCE}|\\((?:ref_|ext_)[^)]+\\)|\\(https?:\\/\\/[^)]+\\)`)
 
-export function MarkdownViewer({ content, filePath, onChange, vimEnabled, viewMode = 'editor', onCitationClick, onFileReferenceClick, onOpenFile, textWidth = 'medium' }: MarkdownViewerProps) {
+export function MarkdownViewer({ content, filePath, onChange, vimEnabled, viewMode = 'editor', onCitationClick, onFileReferenceClick, onOpenFile, textWidth = 'medium', rootDir }: MarkdownViewerProps) {
   const [dirty, setDirty] = useState(false)
   const editorRef = useRef<EditorView | null>(null)
   const currentContent = useRef(content)
@@ -71,6 +108,22 @@ export function MarkdownViewer({ content, filePath, onChange, vimEnabled, viewMo
     currentContent.current = content
     setDirty(false)
   }, [content])
+
+  // Pasted / dropped images → the library's attachments/ folder, linked from
+  // the library root. Screenshots (clipboard "image.png") get a timestamped
+  // name; a real file keeps its own.
+  const handleImage = useCallback(async (file: File, _how: 'paste' | 'drop'): Promise<string | null> => {
+    if (!rootDir) return null
+    const ext = ({ 'image/jpeg': 'jpg', 'image/svg+xml': 'svg' } as Record<string, string>)[file.type] || file.type.split('/')[1] || 'png'
+    const generic = !file.name || /^image\.\w+$/i.test(file.name)
+    const name = generic ? `pasted-${timestamp()}.${ext}` : file.name
+    const r = await window.electronAPI.saveAttachment(rootDir, new Uint8Array(await file.arrayBuffer()), name)
+    if (!r.ok || !r.relPath) {
+      showToast('Could not save image', r.error || 'Unknown error', 5000)
+      return null
+    }
+    return `![](/${r.relPath})`
+  }, [rootDir])
 
   const saveFile = useCallback(async () => {
     if (!filePath) return
@@ -256,6 +309,13 @@ export function MarkdownViewer({ content, filePath, onChange, vimEnabled, viewMo
               // The block wrapper is what may run wider than the text (see .md-wide).
               pre: ({ children }) => <div className="md-wide my-3">{children}</div>,
               table: ({ children }) => <div className="md-wide my-3"><table className="w-full border-collapse text-sm">{children}</table></div>,
+              img: ({ src, alt }) => (
+                <img
+                  src={resolveImageSrc(typeof src === 'string' ? src : undefined, filePath, rootDir)}
+                  alt={alt || ''}
+                  className="max-w-full h-auto rounded my-3"
+                />
+              ),
               thead: ({ children }) => <thead className="bg-muted">{children}</thead>,
               th: ({ children }) => <th className="border border-border px-3 py-1.5 text-left font-semibold text-foreground">{withCitations(children)}</th>,
               td: ({ children }) => <td className="border border-border px-3 py-1.5 text-foreground">{withCitations(children)}</td>,
@@ -301,6 +361,7 @@ export function MarkdownViewer({ content, filePath, onChange, vimEnabled, viewMo
           onCitationClick={onCitationClick}
           onLinkClick={(href, e) => { followLink(href, e.shiftKey) }}
           onReady={(view) => { editorRef.current = view; if (filePath) rememberEditorPosition(view, filePath) }}
+          onImage={rootDir ? handleImage : undefined}
         />
       </div>
     </div>

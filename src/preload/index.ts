@@ -178,6 +178,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('artifact:setState', filePath, json),
   captureRegion: (rect: { x: number; y: number; width: number; height: number }, rootDir: string): Promise<{ ok: boolean; path?: string; error?: string }> =>
     ipcRenderer.invoke('capture:region', rect, rootDir),
+  saveAttachment: (rootDir: string, data: Uint8Array, name: string): Promise<{ ok: boolean; relPath?: string; error?: string }> =>
+    ipcRenderer.invoke('fs:saveAttachment', rootDir, data, name),
   // Windows: new main windows (one per folder), popouts attached to this
   // window's library, and the popout → main-window terminal handoff.
   newWindow: (rootDir?: string | null): Promise<{ ok: boolean; focused?: boolean }> =>

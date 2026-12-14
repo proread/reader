@@ -37,6 +37,7 @@ interface ElectronAPI {
   onShortcutAsk: (callback: () => void) => () => void
   onShortcutFind: (callback: () => void) => () => void
   onShortcutCloseTab: (callback: () => void) => () => void
+  saveAttachment: (rootDir: string, data: Uint8Array, name: string) => Promise<{ ok: boolean; relPath?: string; error?: string }>
   newWindow: (rootDir?: string | null) => Promise<{ ok: boolean; focused?: boolean }>
   claimFolder: (rootDir: string) => Promise<{ ok: boolean; focused?: boolean }>
   popoutFile: (file: unknown) => Promise<{ ok: boolean; error?: string }>

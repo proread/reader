@@ -1,5 +1,6 @@
 import { devRendererUrl } from './ipc-guard' // first: guards every IPC handler registered below
-import { fetchNewestRelease, compareVersions } from './updates'
+import { fetchNewestRelease, compareVersions, type ReleaseInfo } from './updates'
+import { appBundleOf, detectInstall, downloadVerified, updateScript } from './updater'
 import { app, BrowserWindow, Menu, ipcMain, dialog, globalShortcut, shell, clipboard, crashReporter, protocol, screen, net, nativeImage } from 'electron'
 import { join, relative, basename } from 'path'
 import * as fsPath from 'path'
@@ -782,23 +783,130 @@ async function checkForUpdates(manual: boolean): Promise<void> {
       return
     }
     if (!manual && state.dismissed === latest.version) return
+    const install = detectInstall(appBundleOf(process.execPath))
+    const oneClick = install.kind === 'brew' || (install.kind === 'direct' && !!latest.dmgUrl && !!latest.dmgSha256)
+    const openNotes = (): void => {
+      if (latest.url?.startsWith('https://github.com/proread/reader/')) void shell.openExternal(latest.url)
+    }
+    if (!oneClick) {
+      // A dev build, or an app in a folder we can't write to: the release page.
+      const { response } = await show({
+        type: 'info',
+        buttons: ['Download', 'Later'],
+        defaultId: 0,
+        cancelId: 1,
+        message: `Proread ${latest.version} is available`,
+        detail: `You have ${current}. Download the new version, quit Proread, and drag it into Applications to replace this one.`,
+      })
+      if (response === 0) openNotes()
+      else { state.dismissed = latest.version; save() }
+      return
+    }
     const { response } = await show({
       type: 'info',
-      buttons: ['Download', 'Later'],
+      buttons: ['Update and Restart', 'Release Notes', 'Later'],
       defaultId: 0,
-      cancelId: 1,
+      cancelId: 2,
       message: `Proread ${latest.version} is available`,
-      detail: `You have ${current}. Download the new version, quit Proread, and drag it into Applications to replace this one.`,
+      detail: install.kind === 'brew'
+        ? `You have ${current}. Proread will quit, update through Homebrew (brew upgrade --cask proread), and reopen where you left off.`
+        : `You have ${current}. Proread will download the update, quit, install it, and reopen where you left off.`,
     })
-    if (response === 0 && latest.url?.startsWith('https://github.com/proread/reader/')) void shell.openExternal(latest.url)
-    else { state.dismissed = latest.version; save() }
+    if (response === 1) { openNotes(); return }
+    if (response === 2) { state.dismissed = latest.version; save(); return }
+    await installUpdate(latest, install.kind === 'brew' ? { kind: 'brew', brew: install.brew } : { kind: 'direct' }, show)
   } finally {
     checkingForUpdates = false
   }
 }
 
+// Set once an update is ready; it's installed as Proread actually quits (the
+// quit can still be cancelled at the running-terminals prompt, in which case
+// it installs at the next quit).
+let pendingUpdate: { version: string; kind: 'brew' | 'direct'; brew?: string; dmg?: string } | null = null
+const pendingUpdateFile = (): string => join(app.getPath('userData'), 'update-pending.json')
+const updateLogFile = (): string => join(app.getPath('userData'), 'update.log')
+
+async function installUpdate(
+  latest: ReleaseInfo,
+  how: { kind: 'brew'; brew?: string } | { kind: 'direct' },
+  show: (opts: Electron.MessageBoxOptions) => Promise<Electron.MessageBoxReturnValue>,
+): Promise<void> {
+  if (how.kind === 'brew') {
+    pendingUpdate = { version: latest.version, kind: 'brew', brew: how.brew }
+    app.quit()
+    return
+  }
+  const dmg = join(app.getPath('temp'), `Proread-${latest.version}-update.dmg`)
+  const setProgress = (v: number): void => {
+    for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.setProgressBar(v)
+  }
+  try {
+    setProgress(0)
+    await downloadVerified(latest.dmgUrl!, latest.dmgSha256!, dmg, setProgress)
+  } catch (err: any) {
+    setProgress(-1)
+    const { response } = await show({
+      type: 'warning',
+      buttons: ['Open Release Page', 'OK'],
+      defaultId: 1,
+      message: 'Couldn’t download the update',
+      detail: `${String(err?.message || err).slice(0, 200)}\n\nYou can download it from the release page instead.`,
+    })
+    if (response === 0 && latest.url?.startsWith('https://github.com/proread/reader/')) void shell.openExternal(latest.url)
+    return
+  }
+  setProgress(-1)
+  pendingUpdate = { version: latest.version, kind: 'direct', dmg }
+  app.quit()
+}
+
+// Runs from will-quit: hand the install to a detached script that outlives us.
+function launchPendingUpdate(): void {
+  if (!pendingUpdate) return
+  const bundle = appBundleOf(process.execPath)
+  if (!bundle) return
+  try {
+    const script = updateScript({
+      kind: pendingUpdate.kind,
+      pid: process.pid,
+      app: bundle,
+      log: updateLogFile(),
+      brew: pendingUpdate.brew,
+      dmg: pendingUpdate.dmg,
+      relaunch: true,
+    })
+    const file = join(app.getPath('temp'), `proread-update-${process.pid}.sh`)
+    fs.writeFileSync(file, script, { mode: 0o700 })
+    fs.writeFileSync(pendingUpdateFile(), JSON.stringify({ version: pendingUpdate.version, at: Date.now() }))
+    spawn('/bin/bash', [file], { detached: true, stdio: 'ignore' }).unref()
+  } catch (err: any) {
+    console.error('[update] could not start the updater:', err?.message)
+  }
+  pendingUpdate = null
+}
+
+// After an update: if this isn't the version we were updating to, say so.
+function reportUnfinishedUpdate(): void {
+  let pending: { version?: string } | null = null
+  try { pending = JSON.parse(fs.readFileSync(pendingUpdateFile(), 'utf-8')) } catch { return }
+  try { fs.rmSync(pendingUpdateFile(), { force: true }) } catch {}
+  if (!pending?.version || compareVersions(app.getVersion(), pending.version) >= 0) return
+  setTimeout(async () => {
+    const { response } = await dialog.showMessageBox({
+      type: 'warning',
+      buttons: ['Show Log', 'OK'],
+      defaultId: 1,
+      message: `Proread ${pending!.version} didn’t install`,
+      detail: `You’re still on ${app.getVersion()}. Nothing was changed. The update log says what went wrong.`,
+    })
+    if (response === 0) shell.showItemInFolder(updateLogFile())
+  }, 3000)
+}
+
 function scheduleUpdateChecks(): void {
   if (testRun || !app.isPackaged) return
+  reportUnfinishedUpdate()
   const DAY = 24 * 60 * 60 * 1000
   const due = (): void => {
     let last = 0
@@ -2181,4 +2289,5 @@ app.on('activate', () => {
 app.on('will-quit', () => {
   for (const p of tabPtys.values()) try { p.kill() } catch {}
   db.closeAll()
+  launchPendingUpdate()
 })

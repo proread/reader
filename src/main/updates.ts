@@ -1,9 +1,9 @@
 /**
  * Check for updates: is there a newer Proread release on GitHub?
  *
- * Automatic install (Squirrel / electron-updater) needs an Apple-signed app,
- * so this only tells the user and opens the release page to download it.
- * Releases are read from the GitHub API; while the repository is private an
+ * Squirrel / electron-updater need an Apple-signed app, so installing is our
+ * own (updater.ts): each release's arm64 .dmg and the SHA-256 GitHub publishes
+ * for it come along here. Releases are read from the GitHub API; while the repository is private an
  * unauthenticated request can't see them, so it falls back to the `gh` CLI
  * (signed in as the user) when that is installed.
  */
@@ -15,6 +15,17 @@ export interface ReleaseInfo {
   version: string
   url: string
   name: string
+  /** The release's arm64 .dmg and its SHA-256 (from GitHub's asset digest). */
+  dmgUrl?: string
+  dmgSha256?: string
+}
+
+function dmgAsset(assets: unknown): { dmgUrl?: string; dmgSha256?: string } {
+  if (!Array.isArray(assets)) return {}
+  const a = assets.find((x) => /-arm64\.dmg$/.test(String(x?.name || '')))
+  if (!a) return {}
+  const sha = /^sha256:([0-9a-f]{64})$/.exec(String(a.digest || ''))?.[1]
+  return { dmgUrl: String(a.browser_download_url || ''), ...(sha ? { dmgSha256: sha } : {}) }
 }
 
 /** "v0.2.0-alpha.48" → comparable parts. Returns null for anything else. */
@@ -58,7 +69,7 @@ export function newestRelease(list: unknown): ReleaseInfo | null {
     const version = String((r as any).tag_name || '').replace(/^v/, '')
     if (!parse(version)) continue
     if (!best || compareVersions(version, best.version) > 0) {
-      best = { version, url: String((r as any).html_url || ''), name: String((r as any).name || version) }
+      best = { version, url: String((r as any).html_url || ''), name: String((r as any).name || version), ...dmgAsset((r as any).assets) }
     }
   }
   return best
